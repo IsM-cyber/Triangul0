@@ -57,6 +57,29 @@ const obstacleGrid = {
         return result;
     },
 
+    // Verifica si un punto está dentro de un obstáculo negro
+    isBlocked(x, y) {
+        const minCellX = Math.floor((x - 5) / this.cellSize);
+        const maxCellX = Math.floor((x + 5) / this.cellSize);
+        const minCellY = Math.floor((y - 5) / this.cellSize);
+        const maxCellY = Math.floor((y + 5) / this.cellSize);
+        
+        for (let cellX = minCellX; cellX <= maxCellX; cellX++) {
+            for (let cellY = minCellY; cellY <= maxCellY; cellY++) {
+                const cell = this.grid.get(`${cellX},${cellY}`);
+                if (cell) {
+                    for (let i = 0; i < cell.length; i++) {
+                        const obs = cell[i];
+                        if (obs.isBlack && x >= obs.left && x <= obs.right && y >= obs.top && y <= obs.bottom) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    },
+
     // Elimina un obstáculo del grid (necesario cuando se destruye un brick)
     removeObstacle(obstacle) {
         if (!obstacle) return;

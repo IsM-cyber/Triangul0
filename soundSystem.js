@@ -85,7 +85,6 @@ const SOUND_SYSTEM = {
         'shot_sniper': 2,
         'shot_bazooka': 2,
         'low_health_warn': 1,
-        'spawn_start': 1,
         'game_over': 1
     },
     defaultMaxVoices: 5,
@@ -152,19 +151,21 @@ const SOUND_SYSTEM = {
         // Guardar referencia (para sonidos únicos o controlados)
         this.activeSounds[name] = { source, gainNode };
         
-        source.onended = () => { 
-            // Decrementar contador de voces
-            this.voiceCounts[name] = Math.max(0, (this.voiceCounts[name] || 1) - 1);
+        if (!loop) {
+            source.onended = () => { 
+                // Decrementar contador de voces
+                this.voiceCounts[name] = Math.max(0, (this.voiceCounts[name] || 1) - 1);
 
-            // Limpiar referencia única si es esta la instancia
-            if (this.activeSounds[name] && this.activeSounds[name].source === source) {
-                this.releaseGainNode(gainNode);
-                delete this.activeSounds[name]; 
-            } else {
-                // Si ya no es la referencia activa, liberamos el nodo de igual forma
-                this.releaseGainNode(gainNode);
-            }
-        };
+                // Limpiar referencia única si es esta la instancia
+                if (this.activeSounds[name] && this.activeSounds[name].source === source) {
+                    this.releaseGainNode(gainNode);
+                    delete this.activeSounds[name]; 
+                } else {
+                    // Si ya no es la referencia activa, liberamos el nodo de igual forma
+                    this.releaseGainNode(gainNode);
+                }
+            };
+        }
         
         return { source, gainNode };
     },

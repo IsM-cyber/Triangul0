@@ -262,6 +262,14 @@
            
                         updateDynamicLoading();
            
+                        // Verificar aislamiento (burbuja) periódicamente
+                        if (!window.lastIsolationCheck || timestamp - window.lastIsolationCheck > 3000) {
+                            window.lastIsolationCheck = timestamp;
+                            if (typeof detectIsolation === 'function') {
+                                detectIsolation();
+                            }
+                        }
+           
                         if (shouldCreateGreenEnemy() && gameState.greenEnemiesCount === 0) {
                             createGreenEnemy();
                         }
@@ -274,6 +282,31 @@
                     // Render en canvas (enemigos + proyectiles) cuando está activo
                     if (USE_CANVAS_RENDER && window.CANVAS_RENDER) {
                         CANVAS_RENDER.render(deltaTime);
+                    }
+
+                    // T5: Detección de colisión con el triángulo de salida
+                    if (gameState.exitTriangle) {
+                        const dx = gameState.playerX - gameState.exitTriangle.x;
+                        const dy = gameState.playerY - gameState.exitTriangle.y;
+                        const distance = Math.sqrt(dx * dx + dy * dy);
+                        
+                        // ACTIVACIÓN DEL TURBO NEGRO (30px de radio)
+                        if (distance < 30) {
+                            console.log("¡Colisión con triángulo de escape! Activando Turbo Negro.");
+                            startBlackTurbo();
+                            
+                            // Limpiar triángulo
+                            if (gameState.exitTriangle.sound) SOUND_SYSTEM.stopSource(gameState.exitTriangle.sound.source);
+                            if (gameState.exitTriangle.element) gameState.exitTriangle.element.remove();
+                            gameState.exitTriangle = null;
+                        } else {
+                            // Actualizar volumen del sonido (Radar)
+                            if (gameState.exitTriangle.sound && gameState.exitTriangle.sound.gainNode) {
+                                const maxDist = 800; // Distancia máxima para oírlo
+                                const vol = Math.max(0.1, Math.min(1.0, 1 - (distance / maxDist)));
+                                gameState.exitTriangle.sound.gainNode.gain.value = vol;
+                            }
+                        }
                     }
         
                     // Flush render batch at end of frame
@@ -364,6 +397,12 @@
         
         if (e.key === 'm' || e.key === 'M') {
             toggleMinimap();
+        }
+        
+        // TECLA DE DEBUG: Forzar spawn inmediato de Triángulo de Escape
+        if (key === 'e') {
+            console.log("-> DEBUG: Tecla E presionada. Forzando spawn...");
+            triggerBubbleEvent({ x: gameState.playerX + 50, y: gameState.playerY + 50 });
         }
     });
     

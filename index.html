@@ -178,6 +178,18 @@
 
     <!-- Cargar módulos JavaScript -->
     <script src="soundSystem.js"></script>
+    <script>
+        // Hook console.log to our log server
+        const originalLog = console.log;
+        console.log = function(...args) {
+            originalLog.apply(console, args);
+            fetch('http://localhost:3456/api/logs', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ args: args, time: Date.now() })
+            }).catch(() => {});
+        };
+    </script>
     <script src="config.js"></script>
         <script src="canvasRender.js"></script>
         <script src="gameState.js"></script>
@@ -194,9 +206,9 @@
         <script src="renderBatching.js"></script>
         <script src="regionSystem.js"></script>
         <script src="collisionSystem.js"></script>
-    <script src="gameFunctions.js?v=4"></script>
+    <script src="gameFunctions.js?v=6"></script>
     <script src="aimClamp.js"></script>
     <script src="touch-controls.js" defer></script>
-    <script src="main.js"></script>
+    <script src="main.js?v=5"></script>
 </body>
 </html>

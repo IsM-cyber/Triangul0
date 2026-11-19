@@ -1,8 +1,20 @@
 // ========== SISTEMA DE REGIONES INFINITAS ==========
 const regionState = {
     loadedRegions: new Map(),
+    regionScales: new Map(), // T8: Guardar la escala original de cada región
     lastUpdate: 0
 };
+
+function resetAllRegions() {
+    console.log("Reseteando todas las regiones para Entropía Inversa...");
+    for (const [regionKey, regionData] of regionState.loadedRegions) {
+        unloadRegion(regionData.x, regionData.y);
+    }
+    regionState.loadedRegions.clear();
+    gameState.exploredRegions.clear();
+    // Limpiar el grid de obstáculos también para evitar colisiones fantasmas
+    obstacleGrid.clear();
+}
 
 function getRegionKey(x, y) {
     return `${x},${y}`;
@@ -41,8 +53,37 @@ function loadRegion(regionX, regionY) {
 }
 
 function getScaleFactorForRegion(regionX, regionY) {
-    const distanceFromOrigin = Math.abs(regionX) + Math.abs(regionY);
-    return 1.0 + (distanceFromOrigin * 0.5);
+    const regionKey = getRegionKey(regionX, regionY);
+    
+    // T8: Si la región ya tiene una escala asignada (porque ya se visitó), mantenerla.
+    // Esto garantiza que el territorio explorado no cambie con la entropía inversa.
+    if (regionState.regionScales.has(regionKey)) {
+        return regionState.regionScales.get(regionKey);
+    }
+
+    let scale;
+    if (gameState.decompressionMode && gameState.decompressionOrigin) {
+        // Lógica de Entropía Inversa (Descompresión Procedural Tenue)
+        const originRegion = getRegionFromWorldCoords(gameState.decompressionOrigin.x, gameState.decompressionOrigin.y);
+        
+        // Calculamos la escala base que tenía el origen (Entropía Estándar)
+        const distOriginFromCenter = Math.abs(originRegion.x) + Math.abs(originRegion.y);
+        const originBaseScale = 1.0 + (distOriginFromCenter * 0.5);
+        
+        const distanceToOrigin = Math.abs(regionX - originRegion.x) + Math.abs(regionY - originRegion.y);
+        
+        // En lugar de saltar a 1.0, empezamos desde la escala del origen y bajamos de forma más suave (0.05)
+        // Esto evita el salto abrupto en la topología.
+        scale = Math.max(0.4, originBaseScale / (1.0 + (distanceToOrigin * 0.05)));
+    } else {
+        // Lógica normal de compresión (Entropía Estándar)
+        const distanceFromOrigin = Math.abs(regionX) + Math.abs(regionY);
+        scale = 1.0 + (distanceFromOrigin * 0.5);
+    }
+    
+    // Sellar la escala para esta región para siempre
+    regionState.regionScales.set(regionKey, scale);
+    return scale;
 }
 
 function createRegionContent(regionX, regionY) {

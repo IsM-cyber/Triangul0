@@ -1912,3 +1912,8 @@ body {
     #tc-look-knob { width: 40px; height: 40px; }
     #tc-look-indicator { width: 60px; height: 60px; right: 10px; bottom: 10px; font-size: 18px; }
 }
+/* ESTADO FINAL DE DESCOMPRESIÓN */
+.blue-player {
+    border-bottom-color: #16213e !important;
+    filter: drop-shadow(0 0 10px rgba(22, 33, 62, 0.8)) !important;
+}

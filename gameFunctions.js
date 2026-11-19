@@ -296,6 +296,21 @@ let minimapPlayerEl = null;      // div del indicador del jugador (se mueve a ma
         ctx.strokeStyle = 'rgba(255,255,255,0.9)';
         ctx.lineWidth = 1;
         ctx.stroke();
+
+        // Exit Triangle
+        if (gameState.exitTriangle) {
+            const ex = MINIMAP_CENTER + (gameState.exitTriangle.x - px) * MINIMAP_SCALE;
+            const ey = MINIMAP_CENTER + (gameState.exitTriangle.y - py) * MINIMAP_SCALE;
+            if (ex >= -5 && ex <= MINIMAP_SIZE + 5 && ey >= -5 && ey <= MINIMAP_SIZE + 5) {
+                ctx.fillStyle = '#ffffff';
+                ctx.beginPath();
+                ctx.moveTo(ex, ey - 5);
+                ctx.lineTo(ex + 5, ey + 5);
+                ctx.lineTo(ex - 5, ey + 5);
+                ctx.closePath();
+                ctx.fill();
+            }
+        }
     }
 function updateCurrentRegion() {
     const regionX = Math.floor(gameState.playerX / REGION_WIDTH);
@@ -1705,6 +1720,42 @@ function detectAndApplyCorpseEffect() {
     }
 }
 
+function tryDestroyObstacle(obstacle, index) {
+    if (index === -1) index = gameState.obstacles.indexOf(obstacle);
+    if (index === -1) return;
+    
+    // Si NO es Turbo Negro y NO es destructible, no hacemos nada
+    if (!gameState.blackTurboActive && !obstacle.isDestructible) return;
+    
+    // alert('DEBUG: tryDestroyObstacle ejecutado');
+    // console.log("-> Destruyendo obstáculo. Índice recibido:", index, "Obstáculo:", obstacle);
+    
+    // Verificamos si en ese índice realmente está ese objeto
+    if (index !== -1 && gameState.obstacles[index] !== obstacle) {
+        index = gameState.obstacles.indexOf(obstacle);
+    }
+    
+    if (index === -1) return; // Ya no existe
+    
+    // Si tiene salud, bajamos a cero
+    if (obstacle.health !== undefined) obstacle.health = 0;
+    
+    if (typeof BRICK_SYSTEM !== 'undefined') {
+        BRICK_SYSTEM.createBrickImpactEffect(obstacle.x, obstacle.y, 999);
+        BRICK_SYSTEM.destroyBrick(obstacle, index);
+    } else {
+        // Fallback si no hay BRICK_SYSTEM
+        if (obstacle.element && obstacle.element.parentNode) {
+            obstacle.element.remove();
+        }
+        gameState.obstacles.splice(index, 1);
+        if (typeof obstacleGrid !== 'undefined' && obstacleGrid.removeObstacle) {
+            obstacleGrid.removeObstacle(obstacle);
+        }
+    }
+    // console.log("-> Longitud posterior de gameState.obstacles:", gameState.obstacles.length);
+}
+
 function detectPlayerObstacleCollision(
     prevX = gameState.playerPrevX ?? gameState.playerX,
     prevY = gameState.playerPrevY ?? gameState.playerY
@@ -1723,6 +1774,29 @@ function detectPlayerObstacleCollision(
     );
 
     if (!result.collision) return;
+
+    // T3: Destrucción de obstáculos durante el Turbo Negro
+    if (gameState.blackTurboActive && result.obstacle) {
+        const obstacle = result.obstacle;
+        const index = gameState.obstacles.indexOf(obstacle);
+        
+        if (index !== -1) {
+            console.log("Turbo Negro destruyendo obstáculo al chocar");
+            if (obstacle.isBrick && window.BRICK_SYSTEM) {
+                BRICK_SYSTEM.destroyBrick(obstacle, index);
+            } else {
+                if (obstacle.element && obstacle.element.parentNode) {
+                    obstacle.element.remove();
+                }
+                gameState.obstacles.splice(index, 1);
+                if (typeof obstacleGrid !== 'undefined' && obstacleGrid.removeObstacle) {
+                    obstacleGrid.removeObstacle(obstacle);
+                }
+            }
+            // No aplicamos la corrección de posición, permitiendo atravesar
+            return;
+        }
+    }
 
     gameState.playerX = result.x;
     gameState.playerY = result.y;
@@ -1851,6 +1925,11 @@ function updatePlayerPosition() {
     
     gameState.playerRotation = lookAngle * (180 / Math.PI) + 90;
     
+    // T5: Multiplicador de velocidad para Turbo Negro
+    if (gameState.blackTurboActive) {
+        currentSpeed *= 3.0;
+    }
+
     if (gameState.turboActive) {
         currentSpeed *= 6;
         player.classList.add('turbo-active');
@@ -1869,25 +1948,54 @@ function updatePlayerPosition() {
                 gameState.playerY
             );
 
+            // Bypass de colisión durante Turbo Negro para permitir atravesar a máxima velocidad
             if (collisionCheck.collided) {
-                gameState.playerX = collisionCheck.safeX;
-                gameState.playerY = collisionCheck.safeY;
+                console.log("-> Colisión detectada en Loop Turbo. Turbo Activo:", gameState.blackTurboActive, "Obstáculo:", collisionCheck.obstacle);
+                if (gameState.blackTurboActive) {
+                    if (collisionCheck.obstacle) {
+                        tryDestroyObstacle(collisionCheck.obstacle);
+                    } else {
+                        console.log("-> ¡Colisión en Turbo pero sin obstáculo de referencia!");
+                    }
+                    
+                    gameState.playerX = newX;
+                    gameState.playerY = newY;
+                } else {
+                    gameState.playerX = collisionCheck.safeX;
+                    gameState.playerY = collisionCheck.safeY;
 
-                createCollisionEffect(gameState.playerX, gameState.playerY);
+                    createCollisionEffect(gameState.playerX, gameState.playerY);
 
-                gameState.turboRunning = false;
-                gameState.turboActive = false;
-                gameState.turboMode = false;
-                player.classList.remove('turbo-active');
-                if (window.SOUND_SYSTEM) {
-                    console.log("Stopping turbo_on due to collision (segment)");
-                    SOUND_SYSTEM.stop('turbo_on');
+                    gameState.turboRunning = false;
+                    gameState.turboActive = false;
+                    gameState.turboMode = false;
+                    player.classList.remove('turbo-active');
+                    if (window.SOUND_SYSTEM) {
+                        console.log("Stopping turbo_on due to collision (segment)");
+                        SOUND_SYSTEM.stop('turbo_on');
+                    }
+
+                    break;
                 }
-
-                break;
             } else {
                 gameState.playerX = newX;
                 gameState.playerY = newY;
+            }
+
+            // Destrucción letal de enemigos (RUN ALWAYS during Turbo!)
+            if (gameState.blackTurboActive && gameState.enemies) {
+                for (let k = gameState.enemies.length - 1; k >= 0; k--) {
+                    const enemy = gameState.enemies[k];
+                    if (!enemy.active) continue;
+                    const dx = enemy.x - gameState.playerX;
+                    const dy = enemy.y - gameState.playerY;
+                    if (Math.hypot(dx, dy) < 12 + (enemy.radius || 15)) {
+                        if (handleEnemyHit(enemy, 999, 0)) {
+                            gameState.enemies.splice(k, 1);
+                            gameState.currentEnemyCount = Math.max(0, gameState.currentEnemyCount - 1);
+                        }
+                    }
+                }
             }
         }
         
@@ -1987,12 +2095,37 @@ function updatePlayerPosition() {
     const playerScreenX = gameState.playerX - gameState.cameraX;
     const playerScreenY = gameState.playerY - gameState.cameraY;
     
+    let borderColor = '#e94560';
+    let filterStyle = 'drop-shadow(0 0 6px rgba(233,69,96,0.8))';
+
+    if (gameState.blackTurboActive) {
+        borderColor = '#000000';
+        filterStyle = 'drop-shadow(0 0 15px rgba(0,0,0,1))';
+    } else if (gameState.decompressionMode) {
+        borderColor = '#00bfff';
+        filterStyle = 'drop-shadow(0 0 15px rgba(0,191,255,0.8))';
+    } else if (gameState.turboActive) {
+        borderColor = '#ffcc00';
+        filterStyle = 'drop-shadow(0 0 15px rgba(255,204,0,0.9))';
+    } else if (gameState.isOnRubble) {
+        borderColor = '#888888';
+        filterStyle = 'drop-shadow(0 0 8px rgba(136,136,136,0.7))';
+    } else if (gameState.isInCorpse) {
+        borderColor = '#ff6b9d';
+        filterStyle = 'drop-shadow(0 0 10px rgba(255,107,157,0.9))';
+    }
+
+    const finalStyle = `left:${playerScreenX}px;top:${playerScreenY}px;--player-rotation:${gameState.playerRotation}deg;border-bottom-color:${borderColor};filter:${filterStyle}`;
+    const transformStyle = `translate(-50%, -50%) rotate(${gameState.playerRotation}deg)`;
+
     if (gameState.useRenderBatching && window.RENDER_BATCH) {
         RENDER_BATCH.add(() => {
-            player.style.cssText = `left:${playerScreenX}px;top:${playerScreenY}px;--player-rotation:${gameState.playerRotation}deg`;
+            player.style.cssText = finalStyle;
+            player.style.transform = transformStyle;
         });
     } else {
-        player.style.cssText = `left:${playerScreenX}px;top:${playerScreenY}px;--player-rotation:${gameState.playerRotation}deg`;
+        player.style.cssText = finalStyle;
+        player.style.transform = transformStyle;
     }
     
     if (gameState.isOnRubble) {
@@ -2000,24 +2133,9 @@ function updatePlayerPosition() {
             player.classList.add('unstable');
         }
     } else {
-        player.style.transform = `translate(-50%, -50%) rotate(${gameState.playerRotation}deg)`;
         if (player.classList.contains('unstable')) {
             player.classList.remove('unstable');
         }
-    }
-    
-    if (gameState.turboActive) {
-        player.style.borderBottomColor = '#ffcc00';
-        player.style.filter = 'drop-shadow(0 0 15px rgba(255,204,0,0.9))';
-    } else if (gameState.isOnRubble) {
-        player.style.borderBottomColor = '#888888';
-        player.style.filter = 'drop-shadow(0 0 8px rgba(136,136,136,0.7))';
-    } else if (gameState.isInCorpse) {
-        player.style.borderBottomColor = '#ff6b9d';
-        player.style.filter = 'drop-shadow(0 0 10px rgba(255,107,157,0.9))';
-    } else {
-        player.style.borderBottomColor = '#e94560';
-        player.style.filter = 'drop-shadow(0 0 6px rgba(233,69,96,0.8))';
     }
 }
 
@@ -2109,7 +2227,7 @@ function handleEnemyHit(enemy, amount, impactAngle) {
             createEnemy('orange');
         }
         
-        if (gameState.hits % 25 === 0 && gameState.hits > 0) {
+        if (!gameState.blackTurboActive && gameState.hits % 25 === 0 && gameState.hits > 0) {
             startSpecialEvent();
         }
         
@@ -2134,7 +2252,7 @@ function handleEnemyHit(enemy, amount, impactAngle) {
                 createEnemy('fuchsia');
             }
             
-            if (gameState.hits % 25 === 0 && gameState.hits > 0) {
+            if (!gameState.blackTurboActive && gameState.hits % 25 === 0 && gameState.hits > 0) {
                 startSpecialEvent();
             }
             
@@ -2435,6 +2553,13 @@ function updateEnemies(deltaTime) {
         const distance = Math.sqrt(dx * dx + dy * dy);
         const collisionDistance = 12 + enemy.radius;
         
+        // T3: Inmunidad del jugador durante el Turbo Negro
+        if (gameState.blackTurboActive) {
+            // El jugador atraviesa enemigos sin recibir daño;
+            // la destrucción se maneja en el loop de movimiento de Turbo
+            continue;
+        }
+        
         if (distance < collisionDistance) {
             if (enemy.type === 'green') {
                 TENTACLE_SYSTEM.removeAllTentaclesForEnemy(enemy.id);
@@ -2671,4 +2796,194 @@ function findSafeStartPosition() {
     }
     
     return { x: 900, y: 900 };
+}
+
+function detectIsolation() {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    let regionsFound = false;
+    const startX = gameState.playerX;
+    const startY = gameState.playerY;
+
+    // regionState must be available in global scope (it is in main.js/gameFunctions context)
+    for (const key of regionState.loadedRegions.keys()) {
+        const [rx, ry] = key.split(',').map(Number);
+        regionsFound = true;
+        const rMinX = rx * REGION_WIDTH, rMaxX = (rx + 1) * REGION_WIDTH;
+        const rMinY = ry * REGION_HEIGHT, rMaxY = (ry + 1) * REGION_HEIGHT;
+        
+        if (rMinX < minX) minX = rMinX;
+        if (rMaxX > maxX) maxX = rMaxX;
+        if (rMinY < minY) minY = rMinY;
+        if (rMaxY > maxY) maxY = rMaxY;
+    }
+
+    if (!regionsFound) return;
+
+    const step = 40; // Resolución mucho más fina (antes 120)
+    const queue = [[startX, startY]];
+    const visited = new Set();
+    visited.add(`${Math.round(startX/step)},${Math.round(startY/step)}`);
+    
+    let isIsolated = true;
+    let maxDist = 0;
+    let furthestPoint = {x: startX, y: startY};
+
+    let count = 0;
+    // Aumentamos el límite de pasos para compensar la resolución más fina
+    const MAX_STEPS = 5000; 
+    
+    while(queue.length > 0 && count < MAX_STEPS) { 
+        count++;
+        const [currX, currY] = queue.shift();
+        
+        const dirs = [[0, step], [0, -step], [step, 0], [-step, 0]];
+        
+        for(const [dx, dy] of dirs) {
+            const nextX = currX + dx;
+            const nextY = currY + dy;
+            
+            if (nextX < minX || nextX > maxX || nextY < minY || nextY > maxY) {
+                isIsolated = false;
+                break;
+            }
+            
+            const key = `${Math.round(nextX/step)},${Math.round(nextY/step)}`;
+            
+            if (!visited.has(key)) {
+                // obstacleGrid.isBlocked ya solo considera bloques negros
+                if (!obstacleGrid.isBlocked(nextX, nextY)) {
+                    visited.add(key);
+                    queue.push([nextX, nextY]);
+                    
+                    const distSq = (nextX - startX)**2 + (nextY - startY)**2;
+                    if (distSq > maxDist) {
+                        maxDist = distSq;
+                        furthestPoint = {x: nextX, y: nextY};
+                    }
+                }
+            }
+        }
+        if (!isIsolated) break;
+    }
+    
+    // Solo disparamos si está aislado Y el espacio es realmente pequeño
+    // (Menos de 600 nodos a 40px es aproximadamente 1 región de área)
+    if (isIsolated && queue.length === 0 && visited.size < 600) {
+        console.log("-> ¡AISLAMIENTO CRÍTICO DETECTADO! (Área:", visited.size, "nodos). Lanzando triángulo.");
+        triggerBubbleEvent(furthestPoint);
+    }
+}
+
+function triggerBubbleEvent(targetPoint) {
+    if (gameState.exitTriangle) return; 
+
+    // T7: Validar accesibilidad
+    let finalTarget = targetPoint;
+    const isObstructed = () => {
+        for (let obstacle of gameState.obstacles) {
+            // T7: Verificar bloques negros, ladrillos y zonas azules (isSlow)
+            if (obstacle.isBlack || obstacle.isDestructible || obstacle.isSlow) {
+                if (finalTarget.x + 12 >= obstacle.left && finalTarget.x - 12 <= obstacle.right && 
+                    finalTarget.y + 12 >= obstacle.top && finalTarget.y - 12 <= obstacle.bottom) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    if (isObstructed()) {
+        console.log("Triángulo bloqueado, buscando posición alternativa...");
+        for (let i = 0; i < 20; i++) {
+            finalTarget = {
+                x: targetPoint.x + (Math.random() - 0.5) * 100,
+                y: targetPoint.y + (Math.random() - 0.5) * 100
+            };
+            if (!isObstructed()) break;
+        }
+    }
+
+    const exitTriangle = {
+        x: finalTarget.x,
+        y: finalTarget.y,
+        width: 24,
+        height: 24,
+        isExit: true,
+        type: 'exitTriangle',
+        color: '#000000',
+        radius: 12
+    };
+    
+    const element = document.createElement('div');
+    element.className = 'exit-triangle-spawned';
+    element.style.cssText = `
+        position: absolute;
+        width: 0;
+        height: 0;
+        border-left: 12px solid transparent;
+        border-right: 12px solid transparent;
+        border-bottom: 24px solid black;
+        left: ${exitTriangle.x - 12}px;
+        top: ${exitTriangle.y - 12}px;
+        z-index: 5000;
+        filter: drop-shadow(0 0 20px rgba(0,0,0,0.8));
+        animation: triangle-pulse 2s infinite alternate;
+    `;
+    worldContainer.appendChild(element);
+    exitTriangle.element = element;
+    
+    gameState.exitTriangle = exitTriangle;
+    
+    // T4: Sonido tipo radar (loop + volumen variable)
+    if (window.SOUND_SYSTEM) {
+        // Aumentamos volumen inicial y pitch para que sea más "intenso"
+        gameState.exitTriangle.sound = SOUND_SYSTEM.play('spawn_start', 1.0, 1.5, true, false);
+    }
+}
+
+function startBlackTurbo() {
+    if (gameState.blackTurboActive) return;
+
+    gameState.blackTurboActive = true;
+    gameState.decompressionMode = true; // T6: Iniciar entropía inversa al activar Turbo Negro
+    gameState.decompressionOrigin = { x: gameState.playerX, y: gameState.playerY };
+    console.log("Turbo Negro activado. Iniciando entropía inversa.");
+    
+    // T6: Disparo AUTOMÁTICO del Turbo hacia la mira
+    gameState.turboRequested = true;
+    gameState.turboRunning = true;
+    gameState.turboActive = true;
+    gameState.turboMode = true;
+    
+    const mouseWorldX = gameState.mouseX + gameState.cameraX;
+    const mouseWorldY = gameState.mouseY + gameState.cameraY;
+    const dx = mouseWorldX - gameState.playerX;
+    const dy = mouseWorldY - gameState.playerY;
+    gameState.turboAngle = Math.atan2(dy, dx);
+    
+    // SONIDO: Turbo
+    if (window.SOUND_SYSTEM) {
+        window.currentTurboSound = SOUND_SYSTEM.play('turbo_on', 0.5, 1.0, true, true);
+    }
+
+    const playerEl = document.getElementById('player');
+    if (playerEl) {
+        playerEl.style.borderBottomColor = '#000000';
+        playerEl.classList.add('black-turbo');
+    }
+
+    // Duración de 25 segundos para el Turbo Negro
+    setTimeout(() => {
+        gameState.blackTurboActive = false;
+        // gameState.decompressionMode = true; // T6: Ya activado al inicio del Turbo
+        // gameState.decompressionOrigin = { x: gameState.playerX, y: gameState.playerY };
+        console.log("Turbo Negro finalizado.");
+
+        if (playerEl) {
+            // Color azul profundo del mapa (#16213e) al finalizar
+            playerEl.style.borderBottomColor = '#16213e';
+            playerEl.classList.remove('black-turbo');
+            playerEl.classList.add('blue-player');
+        }
+    }, 25000);
 }
