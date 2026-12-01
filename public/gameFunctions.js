@@ -120,17 +120,26 @@ function updateHealthBar() {
     }, 200);
 }
 
+let _lastTurboPct = -1;
+let _lastTurboBgTier = -1;
+
 function updateTurboBar() {
     if (!turboBar) return;
-    const turboPercent = (gameState.turboCurrent / gameState.turboMax) * 100;
+    const turboPercent = Math.round(((gameState.turboCurrent / gameState.turboMax) * 100) * 10) / 10;
+    if (turboPercent === _lastTurboPct) return;
+    _lastTurboPct = turboPercent;
     turboBar.style.width = `${turboPercent}%`;
     
-    if (turboPercent > 50) {
-        turboBar.style.background = 'linear-gradient(to right, #ffcc00, #ff9900)';
-    } else if (turboPercent > 20) {
-        turboBar.style.background = 'linear-gradient(to right, #ff9900, #ff6600)';
-    } else {
-        turboBar.style.background = 'linear-gradient(to right, #ff6600, #ff3300)';
+    const tier = turboPercent > 50 ? 2 : (turboPercent > 20 ? 1 : 0);
+    if (tier !== _lastTurboBgTier) {
+        _lastTurboBgTier = tier;
+        if (tier === 2) {
+            turboBar.style.background = 'linear-gradient(to right, #ffcc00, #ff9900)';
+        } else if (tier === 1) {
+            turboBar.style.background = 'linear-gradient(to right, #ff9900, #ff6600)';
+        } else {
+            turboBar.style.background = 'linear-gradient(to right, #ff6600, #ff3300)';
+        }
     }
 }
 
@@ -138,10 +147,12 @@ function updateTurbo() {
     const now = Date.now();
     const deltaTime = (now - gameState.lastTurboUpdate) / 1000;
     gameState.lastTurboUpdate = now;
+    let changed = false;
     
     if (gameState.turboRunning) {
         if (gameState.turboCurrent > 0) {
             gameState.turboCurrent -= gameState.turboDepletionRate * deltaTime;
+            changed = true;
             if (gameState.turboCurrent <= 0) {
                 gameState.turboCurrent = 0;
                 gameState.turboRunning = false;
@@ -154,8 +165,6 @@ function updateTurbo() {
                     if (window.currentTurboSound) { try { window.currentTurboSound.source.stop(); } catch (e) {} window.currentTurboSound = null; }
                 }
             }
-        } else {
-            // Already handled exhausted condition
         }
     } else {
         if (gameState.turboCurrent < gameState.turboMax) {
@@ -163,10 +172,13 @@ function updateTurbo() {
             if (gameState.turboCurrent > gameState.turboMax) {
                 gameState.turboCurrent = gameState.turboMax;
             }
+            changed = true;
         }
     }
     
-    updateTurboBar();
+    if (changed) {
+        updateTurboBar();
+    }
 }
 
 function formatScore(score) {
@@ -1709,11 +1721,15 @@ function detectSlowZones() {
     // con muchos solapados (antes llegaba a 6 = 1.56% velocidad = "no se mueve").
     if (gameState.playerSlowZonesCount > 3) gameState.playerSlowZonesCount = 3;
     
-    player.classList.remove('slowed', 'slowed2');
-    if (gameState.playerSlowZonesCount >= 3) {
-        player.classList.add('slowed2');
-    } else if (gameState.playerSlowZonesCount >= 1) {
-        player.classList.add('slowed');
+    const nextSlowTier = gameState.playerSlowZonesCount >= 3 ? 2 : (gameState.playerSlowZonesCount >= 1 ? 1 : 0);
+    if (window._lastPlayerSlowTier !== nextSlowTier) {
+        window._lastPlayerSlowTier = nextSlowTier;
+        player.classList.remove('slowed', 'slowed2');
+        if (nextSlowTier === 2) {
+            player.classList.add('slowed2');
+        } else if (nextSlowTier === 1) {
+            player.classList.add('slowed');
+        }
     }
     
     const activeEnemies = getActiveEnemies();
@@ -2183,12 +2199,12 @@ function updatePlayerPosition() {
     if (gameState.blackTurboActive) {
         borderColor = '#000000';
         filterStyle = 'drop-shadow(0 0 15px rgba(0,0,0,1))';
-    } else if (gameState.decompressionMode) {
-        borderColor = '#00bfff';
-        filterStyle = 'drop-shadow(0 0 15px rgba(0,191,255,0.8))';
     } else if (gameState.turboActive) {
         borderColor = '#ffcc00';
         filterStyle = 'drop-shadow(0 0 15px rgba(255,204,0,0.9))';
+    } else if (gameState.bluePlayerActive) {
+        borderColor = '#16213e';
+        filterStyle = 'drop-shadow(0 0 10px rgba(22,33,62,0.8))';
     } else if (gameState.isOnRubble) {
         borderColor = '#888888';
         filterStyle = 'drop-shadow(0 0 8px rgba(136,136,136,0.7))';
@@ -2197,17 +2213,12 @@ function updatePlayerPosition() {
         filterStyle = 'drop-shadow(0 0 10px rgba(255,107,157,0.9))';
     }
 
-    const finalStyle = `left:${playerScreenX}px;top:${playerScreenY}px;--player-rotation:${gameState.playerRotation}deg;border-bottom-color:${borderColor};filter:${filterStyle}`;
     const transformStyle = `translate(-50%, -50%) rotate(${gameState.playerRotation}deg)`;
+    const finalStyle = `left:${playerScreenX}px;top:${playerScreenY}px;--player-rotation:${gameState.playerRotation}deg;border-bottom-color:${borderColor};filter:${filterStyle};transform:${transformStyle}`;
 
-    if (gameState.useRenderBatching && window.RENDER_BATCH) {
-        RENDER_BATCH.add(() => {
-            player.style.cssText = finalStyle;
-            player.style.transform = transformStyle;
-        });
-    } else {
+    if (window._lastPlayerCss !== finalStyle) {
+        window._lastPlayerCss = finalStyle;
         player.style.cssText = finalStyle;
-        player.style.transform = transformStyle;
     }
     
     if (gameState.isOnRubble) {
@@ -2446,10 +2457,8 @@ function updateProjectiles() {
             const enemy = gameState.enemies[j];
             // La bala penetrante no vuelve a golpear al mismo enemigo
             if (projectile.hitEnemies && projectile.hitEnemies.has(enemy)) continue;
-            const dx = projectile.x - enemy.x;
-            const dy = projectile.y - enemy.y;
-            const distance = Math.sqrt(dx * dx + dy * dy);
             const collisionDistance = (projectile.weaponType === "shotgun" ? 1.5 : 0.5) + enemy.radius;
+            const collisionDistSq = collisionDistance * collisionDistance;
             
             let impactado = false;
             if (projectile.penetrating) {
@@ -2463,13 +2472,13 @@ function updateProjectiles() {
                 pr = Math.max(0, Math.min(1, pr));
                 const closerX = prevX + segDx * pr;
                 const closerY = prevY + segDy * pr;
-                const dx = enemy.x - closerX;
-                const dy = enemy.y - closerY;
-                impactado = dx * dx + dy * dy < collisionDistance * collisionDistance;
+                const sdx = enemy.x - closerX;
+                const sdy = enemy.y - closerY;
+                impactado = sdx * sdx + sdy * sdy < collisionDistSq;
             } else {
                 const dx = projectile.x - enemy.x;
                 const dy = projectile.y - enemy.y;
-                impactado = Math.sqrt(dx * dx + dy * dy) < collisionDistance;
+                impactado = dx * dx + dy * dy < collisionDistSq;
             }
             
             if (impactado) {
@@ -2630,18 +2639,17 @@ function updateEnemies(deltaTime) {
             TENTACLE_SYSTEM.updateTentacles(enemy, deltaTime);
         }
         
-        const dx = gameState.playerX - enemy.x;
-        const dy = gameState.playerY - enemy.y;
-        const distance = Math.sqrt(dx * dx + dy * dy);
-        const collisionDistance = 12 + enemy.radius;
-        
         // T3: Inmunidad del jugador durante el Turbo Negro o protección breve al aparecer
         if (gameState.blackTurboActive || (gameState.spawnInvulnerableUntil && Date.now() < gameState.spawnInvulnerableUntil)) {
             // El jugador atraviesa enemigos sin recibir daño durante protección de spawn o Turbo Negro
             continue;
         }
+
+        const dx = gameState.playerX - enemy.x;
+        const dy = gameState.playerY - enemy.y;
+        const collisionDistance = 12 + enemy.radius;
         
-        if (distance < collisionDistance) {
+        if (dx * dx + dy * dy < collisionDistance * collisionDistance) {
             if (enemy.type === 'green') {
                 TENTACLE_SYSTEM.removeAllTentaclesForEnemy(enemy.id);
                 gameState.playerLives = 0;
@@ -2723,6 +2731,15 @@ function endGame() {
     }
     
     gameState.gameActive = false;
+    if (gameState.blackTurboTimer) {
+        clearTimeout(gameState.blackTurboTimer);
+        gameState.blackTurboTimer = null;
+    }
+    gameState.blackTurboActive = false;
+    gameState.bluePlayerActive = false;
+    if (player) {
+        player.classList.remove('black-turbo', 'blue-player', 'turbo-active');
+    }
     
     // SONIDO: Detener sonido de vida baja si estaba activo
     if (gameState.lowHealthSoundActive) {

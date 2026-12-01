@@ -14,34 +14,49 @@ const RUBBLE_SYSTEM = {
         const now = Date.now();
         let onRubble = false;
         this.activeRubbleEffects = [];
-        
-        for (let stain of gameState.stains) {
+        const radius = this.UNSTABLE_RADIUS;
+        const radiusSq = radius * radius;
+        const stains = gameState.stains;
+
+        for (let i = 0; i < stains.length; i++) {
+            const stain = stains[i];
             if (stain.type === 'brick' || stain.type === 'brick-fragment') {
                 const dx = stain.x - playerX;
+                if (dx >= radius || dx <= -radius) {
+                    if (stain.element && stain.element.classList.contains('player-on-rubble')) {
+                        stain.element.classList.remove('player-on-rubble');
+                    }
+                    continue;
+                }
                 const dy = stain.y - playerY;
-                const distance = Math.sqrt(dx * dx + dy * dy);
-                
-                if (distance < this.UNSTABLE_RADIUS) {
-                                onRubble = true;
-                                this.lastRubbleContact = now;
-                    
-                                this.activeRubbleEffects.push({
-                                    stain: stain,
-                                    distance: distance,
-                                    intensity: 1 - (distance / this.UNSTABLE_RADIUS)
-                                });
-                    
-                                if (stain.element && !stain.element.classList.contains('player-on-rubble')) {
-                                    stain.element.classList.add('player-on-rubble');
-                                    this.createRubbleEffectIndicator(stain.x, stain.y);
-                                } else if (!stain.element) {
-                                    // Canvas stain: crear indicador de partícula cada poco
-                                    if (Math.random() < 0.15) this.createRubbleEffectIndicator(stain.x, stain.y);
-                                }
-                            } else {
-                                if (stain.element && stain.element.classList.contains('player-on-rubble')) {
-                                    stain.element.classList.remove('player-on-rubble');
-                                }
+                if (dy >= radius || dy <= -radius) {
+                    if (stain.element && stain.element.classList.contains('player-on-rubble')) {
+                        stain.element.classList.remove('player-on-rubble');
+                    }
+                    continue;
+                }
+                const distSq = dx * dx + dy * dy;
+                if (distSq < radiusSq) {
+                    const distance = Math.sqrt(distSq);
+                    onRubble = true;
+                    this.lastRubbleContact = now;
+
+                    this.activeRubbleEffects.push({
+                        stain: stain,
+                        distance: distance,
+                        intensity: 1 - (distance / radius)
+                    });
+
+                    if (stain.element && !stain.element.classList.contains('player-on-rubble')) {
+                        stain.element.classList.add('player-on-rubble');
+                        this.createRubbleEffectIndicator(stain.x, stain.y);
+                    } else if (!stain.element) {
+                        if (Math.random() < 0.15) this.createRubbleEffectIndicator(stain.x, stain.y);
+                    }
+                } else {
+                    if (stain.element && stain.element.classList.contains('player-on-rubble')) {
+                        stain.element.classList.remove('player-on-rubble');
+                    }
                 }
             }
         }

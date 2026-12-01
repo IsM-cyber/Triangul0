@@ -1284,7 +1284,6 @@ body {
     pointer-events: none;
     z-index: 29;
     box-shadow: 0 0 8px rgba(0, 255, 0, 0.4);
-    transition: all 0.2s ease-out;
 }
 
 .tentacle-segment.base {

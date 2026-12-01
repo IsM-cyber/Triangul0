@@ -41,6 +41,14 @@ class TouchControls {
         this._minimapLastTouch = 0;
         this._weaponLastTouch = 0;
 
+        // Cloud save button (touch equivalent of 'G')
+        this.saveZone = null;
+        this.saveLabel = null;
+        this._saveLastTouch = 0;
+
+        // Cached gameContainer rect for zero-reflow aim updates
+        this._cachedContainerRect = null;
+
         // Testing methodology: track touch state
         this.testResults = {
             joyTouchReceived: false,
@@ -59,22 +67,26 @@ class TouchControls {
 
     init() {
         if (!this.detectTouchDevice()) {
-            console.log('[TouchControls] No touch device, skipping');
             return;
         }
         this.enabled = true;
-        console.log('[TouchControls] Enabled:', { hasTouch: 'ontouchstart' in window, maxTouchPoints: navigator.maxTouchPoints });
         this.createElements();
         this.bindEvents();
-        // Start disabled so start button works
         this.setEnabled(false);
-        console.log('[TouchControls] Ready - 2 fixed joysticks (multitouch)');
-        this.runSelfTest();
+    }
+
+    refreshContainerRect() {
+        const gc = document.getElementById('game-container');
+        this._cachedContainerRect = gc ? gc.getBoundingClientRect() : null;
+        return this._cachedContainerRect;
     }
 
     // Enable/disable touch zones
     setEnabled(state) {
         this.enabled = state;
+        if (state) {
+            this.refreshContainerRect();
+        }
         if (this.joyZone) {
             this.joyZone.style.pointerEvents = state ? 'auto' : 'none';
             this.joyZone.style.display = state ? 'block' : 'none';
@@ -83,18 +95,19 @@ class TouchControls {
             this.lookZone.style.pointerEvents = state ? 'auto' : 'none';
             this.lookZone.style.display = state ? 'block' : 'none';
         }
-        // Also handle extra controls (fire, turbo, weapon, minimap buttons)
-        const fireZone = document.getElementById('tc-fire');
-        const turboZone = document.getElementById('tc-turbo');
-        const weaponZone = document.getElementById('tc-weapon');
-        const minimapZone = document.getElementById('tc-minimap');
-        const minimapBtn = document.getElementById('tc-minimap-btn');
+        // Also handle extra controls (fire, turbo, weapon, minimap, save buttons)
+        const fireZone = this.fireZone || document.getElementById('tc-fire');
+        const turboZone = this.turboZone || document.getElementById('tc-turbo');
+        const weaponZone = this.weaponZone || document.getElementById('tc-weapon');
+        const minimapZone = this.minimapZone || document.getElementById('tc-minimap');
+        const minimapBtn = this.minimapBtn || document.getElementById('tc-minimap-btn');
+        const saveZone = this.saveZone || document.getElementById('tc-save');
         if (fireZone) fireZone.style.setProperty('display', state ? 'block' : 'none', 'important');
         if (turboZone) turboZone.style.setProperty('display', state ? 'block' : 'none', 'important');
         if (weaponZone) weaponZone.style.setProperty('display', state ? 'block' : 'none', 'important');
         if (minimapZone) minimapZone.style.setProperty('display', state ? 'flex' : 'none', 'important');
         if (minimapBtn) minimapBtn.style.setProperty('display', state ? 'block' : 'none', 'important');
-        console.log('[TouchControls] setEnabled:', state ? 'ON' : 'OFF');
+        if (saveZone) saveZone.style.setProperty('display', state ? 'flex' : 'none', 'important');
     }
 
     runSelfTest() {
@@ -441,7 +454,35 @@ class TouchControls {
         this.minimapZone.appendChild(this.minimapBtn);
         document.body.appendChild(this.minimapZone);
 
-        console.log('[TouchControls] createElements DONE - bases anchored to corners + 4 extra controls');
+        // ========== CLOUD SAVE BUTTON - next to minimap toggle ==========
+        this.saveZone = document.createElement('button');
+        this.saveZone.type = 'button';
+        this.saveZone.id = 'tc-save';
+        this.saveZone.setAttribute('aria-label', 'Guardar partida en la nube');
+        this.saveZone.style.cssText = `
+            position: fixed !important;
+            left: 62px !important;
+            bottom: 160px !important;
+            width: 32px !important;
+            height: 32px !important;
+            padding: 0 !important;
+            z-index: 3000 !important;
+            touch-action: none !important;
+            border-radius: 50% !important;
+            background: rgba(10, 22, 46, 0.85) !important;
+            border: 2px solid #0cc0df !important;
+            color: #0cc0df !important;
+            font-family: monospace !important;
+            font-size: 13px !important;
+            font-weight: bold !important;
+            display: none !important;
+            align-items: center !important;
+            justify-content: center !important;
+            pointer-events: auto !important;
+            box-shadow: 0 0 8px rgba(12, 192, 223, 0.45) !important;
+        `;
+        this.saveZone.textContent = 'G';
+        document.body.appendChild(this.saveZone);
     }
 
     bindEvents() {
@@ -507,6 +548,15 @@ class TouchControls {
         // MINIMAP TOGGLE - tap to toggle visibility
         this.minimapZone.addEventListener('touchstart', this.onMinimapToggle.bind(this), { passive: false });
         this.minimapZone.addEventListener('mousedown', this.onMinimapToggle.bind(this));
+
+        // CLOUD SAVE BUTTON - tap to save game state in cloud
+        this.saveZone.addEventListener('touchstart', this.onSavePress.bind(this), { passive: false });
+        this.saveZone.addEventListener('mousedown', this.onSavePress.bind(this));
+        this.saveZone.addEventListener('click', this.onSavePress.bind(this));
+
+        window.addEventListener('resize', () => {
+            if (this.enabled) this.refreshContainerRect();
+        });
     }
 
     // ========== LEFT JOYSTICK (Movement) - zone: left half of screen ==========
@@ -556,10 +606,7 @@ class TouchControls {
 
         // Base is FIXED at bottom-left (CSS handles position)
         this.knob.style.transform = 'translate(-50%, -50%)';
-        
-        // TEST: Track
         this.testResults.joyTouchReceived = true;
-        this.logTestResult('JoyStart - touch in left zone', true, { touchId: this.activeTouchId, clientX: touch.clientX, clientY: touch.clientY });
     }
 
     onJoyMove(e) {
@@ -747,7 +794,6 @@ class TouchControls {
 
         // TEST: Track
         this.testResults.lookTouchReceived = true;
-        this.logTestResult('LookStart - touch in right zone', true, { touchId: this.lookTouchId, clientX: touch.clientX, clientY: touch.clientY });
     }
 
     onLookMove(e) {
@@ -843,12 +889,6 @@ class TouchControls {
         if (state.mouseX !== centerX || state.mouseY !== centerY) {
             this.testResults.aimPositionUpdated = true;
         }
-
-        this.logTestResult('LookMove - aim updated', true, {
-            touchClient: { x: touch.clientX, y: touch.clientY },
-            delta: { x: deltaX, y: deltaY },
-            aim: { x: state.mouseX, y: state.mouseY }
-        });
     }
 
     onLookEnd(e) {
@@ -1009,7 +1049,6 @@ class TouchControls {
 
     // ========== TURBO BUTTON ==========
     onTurboStart(e) {
-        console.log('[TouchControls] onTurboStart:', e.type);
         e.preventDefault();
         if (this.turboTouchId !== null) return;
 
@@ -1062,7 +1101,6 @@ class TouchControls {
     }
 
     onTurboEnd(e) {
-        console.log('[TouchControls] onTurboEnd:', e.type, 'turboTouchId:', this.turboTouchId);
         let touch = null;
 
         if (e.changedTouches && e.changedTouches.length > 0) {
@@ -1078,7 +1116,6 @@ class TouchControls {
             touch = e;
         }
         if (this.turboTouchId === null || !touch) {
-            console.log('[TouchControls] onTurboEnd: RETURN EARLY - no touch found');
             return;
         }
 
@@ -1103,14 +1140,41 @@ class TouchControls {
         }
     }
 
+    // ========== CLOUD SAVE BUTTON ==========
+    onSavePress(e) {
+        e.preventDefault();
+        const now = performance.now();
+        if (now - this._saveLastTouch < 400) return;
+        this._saveLastTouch = now;
+
+        const state = window.gameState;
+        if (!state || !state.gameStarted || !state.gameActive) return;
+
+        if (this.saveZone) {
+            this.saveZone.style.borderColor = '#00ff88';
+            this.saveZone.style.color = '#00ff88';
+            this.saveZone.style.transform = 'scale(1.15)';
+            setTimeout(() => {
+                if (this.saveZone) {
+                    this.saveZone.style.borderColor = '#0cc0df';
+                    this.saveZone.style.color = '#0cc0df';
+                    this.saveZone.style.transform = 'scale(1)';
+                }
+            }, 350);
+        }
+
+        if (window.TRIANGUL0_PERSISTENCE && typeof window.TRIANGUL0_PERSISTENCE.saveGame === 'function') {
+            window.TRIANGUL0_PERSISTENCE.saveGame('manual');
+        }
+    }
+
     // ========== AIM CLAMP: la mira nunca sale de la pantalla ==========
     // El game-container está escalado con overflow, así que sus bordes lógicos
     // (0..600) quedan FUERA del viewport. La lógica de límites vive en aimClamp.js
     // (cargado como global) y está testeada por node --test.
     clampAimToVisibleScreen(state) {
-        const gameContainer = document.getElementById('game-container');
-        if (!gameContainer) return;
-        const rect = gameContainer.getBoundingClientRect();
+        const rect = this._cachedContainerRect || this.refreshContainerRect();
+        if (!rect) return;
         const r = window.clampAim(state.mouseX, state.mouseY, rect, window.innerWidth, window.innerHeight);
         if (!r) return;
         state.mouseX = r.x;

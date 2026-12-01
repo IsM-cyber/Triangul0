@@ -57,12 +57,23 @@
     
     // ========== INICIALIZACIÓN ==========
     
+    let _lastTeleExplored = '';
+    let _lastTeleLevel = '';
+    let _lastTeleSpawnX = '';
+    let _lastTeleSpawnY = '';
+    let _lastTeleScore = '';
+
     function syncBodyTelemetry() {
-        document.body.dataset.exploredCount = String(gameState.exploredRegions ? gameState.exploredRegions.size : 0);
-        document.body.dataset.level = String(gameState.currentLevel || 0);
-        document.body.dataset.spawnX = String(Math.round(gameState.playerX || 900));
-        document.body.dataset.spawnY = String(Math.round(gameState.playerY || 900));
-        document.body.dataset.score = String(gameState.score || 0);
+        const explored = String(gameState.exploredRegions ? gameState.exploredRegions.size : 0);
+        const level = String(gameState.currentLevel || 0);
+        const spawnX = String(Math.round(gameState.playerX || 900));
+        const spawnY = String(Math.round(gameState.playerY || 900));
+        const score = String(gameState.score || 0);
+        if (explored !== _lastTeleExplored) { _lastTeleExplored = explored; document.body.dataset.exploredCount = explored; }
+        if (level !== _lastTeleLevel) { _lastTeleLevel = level; document.body.dataset.level = level; }
+        if (spawnX !== _lastTeleSpawnX) { _lastTeleSpawnX = spawnX; document.body.dataset.spawnX = spawnX; }
+        if (spawnY !== _lastTeleSpawnY) { _lastTeleSpawnY = spawnY; document.body.dataset.spawnY = spawnY; }
+        if (score !== _lastTeleScore) { _lastTeleScore = score; document.body.dataset.score = score; }
     }
 
     function requestGameplayFullscreen() {
@@ -303,6 +314,9 @@
         WEAPON_SYSTEM.updateWeaponDisplay();
         WEAPON_SYSTEM.updateAmmoDisplay();
 
+        window._lastPlayerCss = '';
+        window._lastPlayerSlowTier = -1;
+
         if (player) {
             player.classList.remove('slowed', 'slowed2', 'turbo-active', 'unstable', 'pestilent', 'splash-hit', 'black-turbo', 'blue-player');
             player.style.borderBottomColor = '';
@@ -409,14 +423,17 @@
         }
     
         let lastTime = 0;
+        let _pausedFrameRendered = false;
     
         function gameLoop(timestamp) {
                     if (!lastTime) lastTime = timestamp;
                     const rawDeltaTime = (timestamp - lastTime) / 1000;
                     const deltaTime = Math.min(Math.max(rawDeltaTime, 0), 0.05);
                     lastTime = timestamp;
+                    window._triangul0FrameId = (window._triangul0FrameId || 0) + 1;
        
                     if (gameState.gameStarted && gameState.gameActive && !gameState.isPaused) {
+                        _pausedFrameRendered = false;
                         updateTurbo();
                         updatePlayerPosition();
                         updateProjectiles();
@@ -443,9 +460,14 @@
                         syncBodyTelemetry();
                     }
         
-                    // Render en canvas (enemigos + proyectiles) cuando está activo
-                    if (USE_CANVAS_RENDER && window.CANVAS_RENDER) {
-                        CANVAS_RENDER.render(deltaTime);
+                    // Render en canvas (enemigos + proyectiles) solo durante gameplay activo (o 1 frame al pausar)
+                    if (gameState.gameStarted && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+                        if (!gameState.isPaused) {
+                            CANVAS_RENDER.render(deltaTime);
+                        } else if (!_pausedFrameRendered) {
+                            CANVAS_RENDER.render(0);
+                            _pausedFrameRendered = true;
+                        }
                     }
 
                     // T5: Detección de colisión con el triángulo de salida
@@ -630,8 +652,8 @@
             if (window.TouchControls && window.TouchControls.enabled && window.TouchControls.lookTouchId !== null) {
                 return;
             }
-            const rect = gameContainer.getBoundingClientRect();
-            const scale = Math.max(window.innerWidth, window.innerHeight) / 600 * 1.15;
+            const rect = cachedGameContainerRect || gameContainer.getBoundingClientRect();
+            const scale = cachedViewportScale || (Math.max(window.innerWidth, window.innerHeight) / 600 * 1.15);
             gameState.mouseX = (e.clientX - rect.left) / scale;
             gameState.mouseY = (e.clientY - rect.top) / scale;
             if (cursor) cursor.style.cssText = `left:${gameState.mouseX}px;top:${gameState.mouseY}px;display:block`;
@@ -646,8 +668,8 @@
                 // Allow single-touch mouse emulation for desktop-like behavior (only when touch controls disabled)
                 if (e.touches.length === 1) {
                     const touch = e.touches[0];
-                    const rect = gameContainer.getBoundingClientRect();
-                    const scale = Math.max(window.innerWidth, window.innerHeight) / 600 * 1.15;
+                    const rect = cachedGameContainerRect || gameContainer.getBoundingClientRect();
+                    const scale = cachedViewportScale || (Math.max(window.innerWidth, window.innerHeight) / 600 * 1.15);
                     gameState.mouseX = (touch.clientX - rect.left) / scale;
                     gameState.mouseY = (touch.clientY - rect.top) / scale;
                     if (cursor) cursor.style.cssText = `left:${gameState.mouseX}px;top:${gameState.mouseY}px;display:block`;
@@ -765,6 +787,7 @@
         }
 
         initGame(hydratedSave);
+        handleResize();
     }
 
     function returnToTitle() {
@@ -953,12 +976,19 @@
     updateTurboBar();
     
     // ========== RESPONSIVE: zoom IN to cover full screen ==========
+    let cachedGameContainerRect = null;
+    let cachedViewportScale = 1;
+
     function handleResize() {
         // Scale to cover entire screen (overflow on all 4 sides)
         const scale = Math.max(window.innerWidth, window.innerHeight) / 600 * 1.15;
+        cachedViewportScale = scale;
         if (gameWrapper) {
             gameWrapper.style.transform = `scale(${scale})`;
             gameWrapper.style.transformOrigin = 'center center';
+        }
+        if (gameContainer) {
+            cachedGameContainerRect = gameContainer.getBoundingClientRect();
         }
     }
     window.addEventListener('resize', handleResize);

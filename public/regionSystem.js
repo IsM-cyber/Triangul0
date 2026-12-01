@@ -175,24 +175,19 @@ function createBrickWallFromDefinition(wallDef, regionX, regionY, scaleFactor, w
             return;
         }
 
-        const brick = document.createElement('div');
-        brick.className = 'obstacle brick';
-        brick.classList.add(wallDef.orientation);
-        
-        if (wallDef.wallType === 'principal') {
-            brick.style.zIndex = '6';
-        } else {
-            brick.style.zIndex = '5';
-        }
-        
+        const useCanvasBricks = typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER;
+        let brick = null;
         const left = brickData.x - brickData.width / 2;
         const top = brickData.y - brickData.height / 2;
-        
-        brick.style.cssText = `width:${brickData.width}px;height:${brickData.height}px;left:${left}px;top:${top}px`;
-        brick.style.backgroundColor = BRICK_SYSTEM.DAMAGE_COLORS[0];
-        brick.classList.add('damaged-1');
-        
-        worldContainer.appendChild(brick);
+
+        if (!useCanvasBricks) {
+            brick = document.createElement('div');
+            brick.className = 'obstacle brick';
+            brick.classList.add(wallDef.orientation);
+            brick.style.cssText = `width:${brickData.width}px;height:${brickData.height}px;left:${left}px;top:${top}px;z-index:${wallDef.wallType === 'principal' ? 6 : 5};background-color:${BRICK_SYSTEM.DAMAGE_COLORS[0]}`;
+            brick.classList.add('damaged-1');
+            worldContainer.appendChild(brick);
+        }
         
         const brickObj = {
             element: brick,
@@ -330,6 +325,9 @@ function unloadRegion(regionX, regionY) {
     gameState.obstacles = gameState.obstacles.filter(obstacle => {
         const obstacleRegion = getRegionFromWorldCoords(obstacle.x, obstacle.y);
         if (obstacleRegion.x === regionX && obstacleRegion.y === regionY) {
+            if (typeof obstacleGrid !== 'undefined' && obstacleGrid && typeof obstacleGrid.removeObstacle === 'function') {
+                obstacleGrid.removeObstacle(obstacle);
+            }
             // Canvas guard: some obstacles might not have DOM elements
             if (obstacle.element && worldContainer.contains(obstacle.element)) {
                 obstacle.element.remove();
@@ -400,11 +398,16 @@ function updateDynamicLoading() {
     }
 }
 
+let _cachedActiveEnemies = [];
+let _cachedActiveFrame = -1;
+let _cachedActiveEnemyCount = -1;
+
 function updateEnemyActivity() {
     const playerRegionX = Math.floor(gameState.playerX / REGION_WIDTH);
     const playerRegionY = Math.floor(gameState.playerY / REGION_HEIGHT);
     
-    gameState.enemies.forEach(enemy => {
+    for (let i = 0; i < gameState.enemies.length; i++) {
+        const enemy = gameState.enemies[i];
         const enemyRegionX = Math.floor(enemy.x / REGION_WIDTH);
         const enemyRegionY = Math.floor(enemy.y / REGION_HEIGHT);
         
@@ -416,9 +419,22 @@ function updateEnemyActivity() {
         if (enemy.element) {
             enemy.element.style.display = shouldBeActive ? 'block' : 'none';
         }
-    });
+    }
+    _cachedActiveFrame = -1;
 }
 
 function getActiveEnemies() {
-    return gameState.enemies.filter(enemy => enemy.active);
+    const frameId = window._triangul0FrameId || 0;
+    const len = gameState.enemies.length;
+    if (frameId > 0 && _cachedActiveFrame === frameId && _cachedActiveEnemyCount === len) {
+        return _cachedActiveEnemies;
+    }
+    _cachedActiveEnemies.length = 0;
+    for (let i = 0; i < len; i++) {
+        const e = gameState.enemies[i];
+        if (e.active) _cachedActiveEnemies.push(e);
+    }
+    _cachedActiveFrame = frameId;
+    _cachedActiveEnemyCount = len;
+    return _cachedActiveEnemies;
 }

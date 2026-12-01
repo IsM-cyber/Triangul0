@@ -896,16 +896,19 @@
 
             // 3b) Bricks (paredes destructibles)
             if (gameState.obstacles) {
+                const maxBrickRange = range + 60;
                 for (let i = gameState.obstacles.length - 1; i >= 0; i--) {
                     const obs = gameState.obstacles[i];
                     if (!obs.isBrick) continue;
+                    if (Math.abs(obs.x - originX) > maxBrickRange || Math.abs(obs.y - originY) > maxBrickRange) continue;
                     // Punto más cercano del rectángulo al origen
                     const closestX = Math.max(obs.left, Math.min(originX, obs.right));
                     const closestY = Math.max(obs.top, Math.min(originY, obs.bottom));
                     const dx = closestX - originX;
                     const dy = closestY - originY;
-                    const dist = Math.hypot(dx, dy);
-                    if (dist > range + 2) continue;
+                    const distSq = dx * dx + dy * dy;
+                    if (distSq > (range + 2) * (range + 2)) continue;
+                    const dist = Math.sqrt(distSq);
                     // Ángulo desde el origen al punto más cercano del brick
                     const dot = (dx * Math.cos(angle) + dy * Math.sin(angle)) / (dist || 1);
                     if (dot < cosHalf) continue; // fuera del cono
@@ -926,16 +929,19 @@
         applyBazookaAreaDamage(x, y, radius, areaDamage) {
             const explosion = this.createBazookaExplosion(x, y, radius);
     
+            const maxExplosionBox = radius + 60;
             for (let i = gameState.obstacles.length - 1; i >= 0; i--) {
                 const obstacle = gameState.obstacles[i];
                 if (!obstacle.isDestructible) continue;
                 
                 const dx = obstacle.x - x;
+                if (dx > maxExplosionBox || dx < -maxExplosionBox) continue;
                 const dy = obstacle.y - y;
-                const distance = Math.sqrt(dx * dx + dy * dy);
+                if (dy > maxExplosionBox || dy < -maxExplosionBox) continue;
                 const halfSize = Math.max(obstacle.width || 8, obstacle.height || 8) / 2;
+                const hitRadius = radius + halfSize;
                 
-                if (distance < radius + halfSize) {
+                if (dx * dx + dy * dy < hitRadius * hitRadius) {
                     obstacle.health -= areaDamage;
                     BRICK_SYSTEM.createBrickImpactEffect(obstacle.x, obstacle.y, BRICK_SYSTEM.BRICK_HEALTH - obstacle.health);
                     BRICK_SYSTEM.applyDamageVisual(obstacle.element, BRICK_SYSTEM.BRICK_HEALTH - obstacle.health);

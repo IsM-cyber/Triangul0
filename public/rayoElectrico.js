@@ -221,17 +221,15 @@ const RAYO = (function() {
         // 2) halo medio azul claro
         // 3) nucleo blanco brillante
         const passes = [
-            { color: bolt.color,           w: bolt.strokeWidth * 6, blur: 14, a: 0.35 },
-            { color: CFG.COLOR_MEDIO,      w: bolt.strokeWidth * 2.5, blur: 6, a: 0.8 },
-            { color: CFG.COLOR_BLANCO,     w: bolt.strokeWidth, blur: 3, a: 1 },
+            { color: bolt.color,           w: bolt.strokeWidth * 6, a: 0.28 },
+            { color: CFG.COLOR_MEDIO,      w: bolt.strokeWidth * 2.5, a: 0.72 },
+            { color: CFG.COLOR_BLANCO,     w: bolt.strokeWidth, a: 1 },
         ];
 
         for (const pass of passes) {
             ctx.globalAlpha = vidaRatio * pass.a;
             ctx.strokeStyle = pass.color;
             ctx.lineWidth = pass.w;
-            ctx.shadowColor = pass.color;
-            ctx.shadowBlur = pass.blur;
             trazar(bolt.points);
 
             if (hayRamas) {

@@ -229,8 +229,12 @@ test('bluePlayerActive persists on manual G save and resets on Game Over', () =>
   });
   assert.equal(hydrated.bluePlayerActive, true);
 
-  const afterDeath = buildGameOverWorldSave({ bluePlayerActive: true }, world);
+  const afterDeath = buildGameOverWorldSave(
+    { bluePlayerActive: true, blackTurboActive: true, decompressionMode: true },
+    world,
+  );
   assert.equal(afterDeath.savedRun.bluePlayerActive, false);
+  assert.equal(afterDeath.savedRun.blackTurboActive, false);
 });
 
 

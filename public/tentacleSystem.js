@@ -5,9 +5,9 @@ const TENTACLE_SYSTEM = {
     BASE_SEGMENT_SIZE: 10,
     TIP_SEGMENT_SIZE: 4,
     TENTACLE_LENGTH: 60,
-    WAVE_SPEED: 2.0,
-    WAVE_AMPLITUDE: 10,
-    SEGMENT_FOLLOW_SPEED: 0.25,
+    WAVE_SPEED: 4.5,
+    WAVE_AMPLITUDE: 13,
+    SEGMENT_FOLLOW_SPEED: 0.32,
     
     GRAB_DAMAGE: 2,
     GRAB_DAMAGE_INTERVAL: 1000,
@@ -39,23 +39,26 @@ const TENTACLE_SYSTEM = {
                 segmentHealths: []
             };
             
+            const useCanvas = typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER;
             for (let j = 0; j < this.SEGMENTS_PER_TENTACLE; j++) {
-                const segment = document.createElement('div');
                 const segmentSize = this.BASE_SEGMENT_SIZE - 
                     (this.BASE_SEGMENT_SIZE - this.TIP_SEGMENT_SIZE) * 
                     (j / (this.SEGMENTS_PER_TENTACLE - 1));
-                
-                segment.className = 'tentacle-segment';
-                if (j === 0) segment.classList.add('base');
-                else if (j < this.SEGMENTS_PER_TENTACLE - 1) segment.classList.add('middle');
-                else segment.classList.add('tip');
-                
-                segment.style.width = `${segmentSize}px`;
-                segment.style.height = `${segmentSize}px`;
-                segment.style.position = 'absolute';
-                segment.style.zIndex = '29';
-                
-                document.getElementById('world-container').appendChild(segment);
+                let segment = null;
+                if (!useCanvas) {
+                    segment = document.createElement('div');
+                    segment.className = 'tentacle-segment';
+                    if (j === 0) segment.classList.add('base');
+                    else if (j < this.SEGMENTS_PER_TENTACLE - 1) segment.classList.add('middle');
+                    else segment.classList.add('tip');
+                    
+                    segment.style.width = `${segmentSize}px`;
+                    segment.style.height = `${segmentSize}px`;
+                    segment.style.position = 'absolute';
+                    segment.style.zIndex = '29';
+                    
+                    document.getElementById('world-container').appendChild(segment);
+                }
                 
                 const segmentData = {
                     element: segment,
@@ -120,36 +123,37 @@ const TENTACLE_SYSTEM = {
             const baseY = enemy.y;
             const baseRadius = enemy.radius * 0.7;
             
-            for (let i = 0; i < tentacle.segments.length; i++) {
+            const follow = deltaTime <= 0
+                ? 1
+                : 1 - Math.pow(1 - this.SEGMENT_FOLLOW_SPEED, Math.min(deltaTime, 0.05) * 60);
+            const segCount = tentacle.segments.length;
+            const perpAngle = tentacle.angle + Math.PI / 2;
+            const cosAngle = Math.cos(tentacle.angle);
+            const sinAngle = Math.sin(tentacle.angle);
+            const cosPerp = Math.cos(perpAngle);
+            const sinPerp = Math.sin(perpAngle);
+
+            for (let i = 0; i < segCount; i++) {
                 const segment = tentacle.segments[i];
-                const t = i / (tentacle.segments.length - 1);
+                const t = segCount > 1 ? i / (segCount - 1) : 1;
                 
                 const segmentDistance = baseRadius + this.TENTACLE_LENGTH * t;
-                const waveOffset = Math.sin(tentacle.wavePhase + i * 1.5) * 
-                    this.WAVE_AMPLITUDE * (1 - t * 0.7);
+                const waveOffset = Math.sin(tentacle.wavePhase - i * 0.85) * 
+                    this.WAVE_AMPLITUDE * (0.25 + 0.75 * t);
                 
-                const targetX = baseX + 
-                    Math.cos(tentacle.angle) * segmentDistance +
-                    Math.cos(tentacle.angle + Math.PI/2) * waveOffset;
-                    
-                const targetY = baseY + 
-                    Math.sin(tentacle.angle) * segmentDistance +
-                    Math.sin(tentacle.angle + Math.PI/2) * waveOffset;
+                const targetX = baseX + cosAngle * segmentDistance + cosPerp * waveOffset;
+                const targetY = baseY + sinAngle * segmentDistance + sinPerp * waveOffset;
                 
                 segment.targetX = targetX;
                 segment.targetY = targetY;
                 
-                const dx = targetX - segment.x;
-                const dy = targetY - segment.y;
-                const distance = Math.sqrt(dx * dx + dy * dy);
+                segment.x += (targetX - segment.x) * follow;
+                segment.y += (targetY - segment.y) * follow;
                 
-                if (distance > 0) {
-                    segment.x += (dx / distance) * Math.min(distance, this.SEGMENT_FOLLOW_SPEED * 50 * deltaTime);
-                    segment.y += (dy / distance) * Math.min(distance, this.SEGMENT_FOLLOW_SPEED * 50 * deltaTime);
+                if (segment.element) {
+                    segment.element.style.left = `${segment.x - segment.size / 2}px`;
+                    segment.element.style.top = `${segment.y - segment.size / 2}px`;
                 }
-                
-                segment.element.style.left = `${segment.x - segment.size/2}px`;
-                segment.element.style.top = `${segment.y - segment.size/2}px`;
                 
                 if (!tentacle.isGrabbing) {
                     this.checkPlayerGrab(segment, enemy, tentacle);
@@ -157,7 +161,7 @@ const TENTACLE_SYSTEM = {
                 
                 if (tentacle.isGrabbing) {
                     this.updateGrabEffect(tentacle, segment, i, deltaTime);
-                } else {
+                } else if (segment.element) {
                     segment.element.classList.remove('grabbing');
                 }
                 
@@ -170,7 +174,7 @@ const TENTACLE_SYSTEM = {
         });
         
         if (!enemy.tentacleWavePhase) enemy.tentacleWavePhase = 0;
-        enemy.tentacleWavePhase += 0.5 * deltaTime;
+        enemy.tentacleWavePhase += 1.4 * deltaTime;
     },
     
     checkPlayerGrab(segment, enemy, tentacle) {
@@ -186,7 +190,7 @@ const TENTACLE_SYSTEM = {
             tentacle.grabTarget = 'player';
             tentacle.lastGrabDamage = Date.now();
             
-            segment.element.classList.add('grabbing');
+            if (segment.element) segment.element.classList.add('grabbing');
             
             if (!enemy.tentacleSlowApplied) {
                 gameState.playerSpeed *= this.GRAB_SLOW_FACTOR;
@@ -206,7 +210,7 @@ const TENTACLE_SYSTEM = {
                 segment.y += (dy / distance) * 2;
             }
             
-            if (segmentIndex === tentacle.segments.length - 1) {
+            if (segment.element && segmentIndex === tentacle.segments.length - 1) {
                 const pulse = Math.sin(Date.now() * 0.01) * 0.1 + 1;
                 segment.element.style.transform = `scale(${pulse})`;
             }
@@ -265,15 +269,18 @@ const TENTACLE_SYSTEM = {
             const projectile = gameState.projectiles[i];
             const dx = projectile.x - segment.x;
             const dy = projectile.y - segment.y;
-            const distance = Math.sqrt(dx * dx + dy * dy);
             const collisionDistance = (projectile.weaponType === "shotgun" ? 1.5 : 0.5) + segment.size / 2;
             
-            if (distance < collisionDistance) {
+            if (dx * dx + dy * dy < collisionDistance * collisionDistance) {
                 tentacle.segmentHealths[segmentIndex] -= projectile.damage;
                 
                 this.createSegmentHitEffect(segment.x, segment.y, projectile.weaponType);
                 
-                projectile.element.remove();
+                if (typeof WEAPON_SYSTEM !== 'undefined' && WEAPON_SYSTEM.removeProjectile) {
+                    WEAPON_SYSTEM.removeProjectile(projectile);
+                } else if (projectile.element) {
+                    projectile.element.remove();
+                }
                 gameState.projectiles.splice(i, 1);
                 
                 if (tentacle.segmentHealths[segmentIndex] <= 0) {
@@ -294,6 +301,23 @@ const TENTACLE_SYSTEM = {
                      weaponType === "machinegun" ? "#ff3333" : 
                      weaponType === "minigun" ? "#ff00ff" : "#00ff00";
         const count = weaponType === "shotgun" ? 3 : 5;
+
+        if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+            for (let i = 0; i < count; i++) {
+                const ang = Math.random() * Math.PI * 2;
+                const spd = 20 + Math.random() * 30;
+                CANVAS_RENDER.spawnParticle({
+                    x: x + (Math.random() - 0.5) * 10,
+                    y: y + (Math.random() - 0.5) * 10,
+                    vx: Math.cos(ang) * spd,
+                    vy: Math.sin(ang) * spd,
+                    life: 0.35,
+                    size: Math.random() * 2 + 1,
+                    color
+                });
+            }
+            return;
+        }
         
         for (let i = 0; i < count; i++) {
             const particle = document.createElement('div');
@@ -334,7 +358,7 @@ const TENTACLE_SYSTEM = {
         
         this.createSegmentExplosion(segment.x, segment.y, segment.size);
         
-        if (segment.element.parentNode) {
+        if (segment.element && segment.element.parentNode) {
             segment.element.remove();
         }
         
@@ -359,6 +383,22 @@ const TENTACLE_SYSTEM = {
         // SONIDO: Explosión
         if (window.SOUND_SYSTEM && window.SOUND_SYSTEM.context && window.SOUND_SYSTEM.context.state === 'running') {
             SOUND_SYSTEM.play('tentacle_explosion', 0.5, 0.9 + Math.random() * 0.2);
+        }
+        if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+            CANVAS_RENDER.spawnParticle({ x, y, life: 0.5, size: size * 1.4, color: '#00ff00', shape: 'shockwave' });
+            for (let i = 0; i < 10; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const speed = (Math.random() * 3 + 1) * 18;
+                CANVAS_RENDER.spawnParticle({
+                    x, y,
+                    vx: Math.cos(angle) * speed,
+                    vy: Math.sin(angle) * speed,
+                    life: 0.7,
+                    size: Math.random() * 3 + 2,
+                    color: '#00ff00'
+                });
+            }
+            return;
         }
         const explosion = document.createElement('div');
         explosion.className = 'explosion green-explosion';
@@ -433,7 +473,7 @@ const TENTACLE_SYSTEM = {
         if (!tentacle) return;
         
         tentacle.segments.forEach(segment => {
-            if (segment.element.parentNode) {
+            if (segment.element && segment.element.parentNode) {
                 segment.element.remove();
             }
         });
@@ -450,7 +490,7 @@ const TENTACLE_SYSTEM = {
         
         tentacles.forEach(tentacle => {
             tentacle.segments.forEach(segment => {
-                if (segment.element.parentNode) {
+                if (segment.element && segment.element.parentNode) {
                     segment.element.remove();
                 }
             });
