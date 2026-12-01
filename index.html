@@ -18,7 +18,7 @@
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/styles.css?v=2" />
   </head>
   <body data-state="title" style="touch-action: none; overscroll-behavior: none;">
     <div id="start-screen">
@@ -27,61 +27,68 @@
       <button id="instructions-toggle" type="button">VER INSTRUCCIONES</button>
       <div class="instructions-box" id="instructions-box">
         <h2 class="instructions-title">Instrucciones</h2>
+        <div class="instructions-summary">
+          Explora un mundo infinito generado por regiones, destruye muros de ladrillo y elimina oleadas de enemigos para sumar puntos, subir de nivel y recoger cajas de munición para tus 7 armas. Si encuentras el Triángulo de Escape activarás el Turbo Negro: al completarlo, tu triángulo se volverá azul y las zonas azules dejarán de ralentizarte. Puedes guardar tu partida en la nube en cualquier momento.
+        </div>
         <div class="control-item">
           <span class="wasd-keys">W</span><span class="wasd-keys">A</span><span class="wasd-keys">S</span><span class="wasd-keys">D</span>
-          <span style="margin-left:10px">Mover triángulo con VELOCIDAD DIRECCIONAL</span>
-        </div>
-        <div class="control-item" style="color:#00ff00;font-weight:bold">
-          <span style="color:#00ff00">¡VELOCIDAD DIRECCIONAL!:</span>
-          <span>Hacia la mira: +50% • Paralelo: -50% • Contra: -25%</span>
+          <span style="margin-left:10px">Mover triángulo (apuntas con el ratón; velocidad direccional: hacia la mira +50%, lateral -50%, retroceso -25%)</span>
         </div>
         <div class="control-item">
           <span class="wasd-keys">Click</span>
-          <span style="margin-left:10px">Disparar proyectiles (333px alcance)</span>
+          <span style="margin-left:10px">Disparar / mantener presionado en armas automáticas</span>
         </div>
         <div class="control-item">
           <span class="wasd-keys">ESPACIO</span>
-          <span style="margin-left:10px">TURBO DIRECCIONAL (12 segundos, 3x velocidad, línea recta hacia la mira)</span>
-        </div>
-        <div class="control-item">
-          <span class="wasd-keys">G</span>
-          <span style="margin-left:10px">GUARDAR PARTIDA EN LA NUBE (conserva mapa, manchas, posición, puntaje y municiones)</span>
-        </div>
-        <div class="control-item">
-          <span class="wasd-keys">O</span>
-          <span style="margin-left:10px">Cerrar sesión y salir al inicio</span>
-        </div>
-        <div class="control-item">
-          <span class="wasd-keys">ESC</span>
-          <span style="margin-left:10px">Pausa / Guardar y cerrar sesión</span>
+          <span style="margin-left:10px">Turbo direccional (impulso en línea recta hacia la mira)</span>
         </div>
         <div class="control-item">
           <span class="wasd-keys">0</span>
-          <span style="margin-left:10px">Arma: Contacto (rayo eléctrico corto, arma inicial)</span>
+          <span style="margin-left:10px">Arma: Contacto (rayo eléctrico inicial, munición ilimitada)</span>
         </div>
         <div class="control-item">
           <span class="wasd-keys">1</span>
-          <span style="margin-left:10px">Arma: Rifle (proyectil único, alta velocidad)</span>
+          <span style="margin-left:10px">Arma: Rifle (disparo único de alta velocidad)</span>
         </div>
         <div class="control-item">
           <span class="wasd-keys">2</span>
-          <span style="margin-left:10px">Arma: Escopeta (8 perdigones, 35º dispersión, corto alcance)</span>
+          <span style="margin-left:10px">Arma: Escopeta (abanico de corto alcance)</span>
         </div>
         <div class="control-item">
           <span class="wasd-keys">3</span>
-          <span style="margin-left:10px">Arma: Ametralladora (DISPARO AUTOMÁTICO)</span>
+          <span style="margin-left:10px">Arma: Ametralladora (fuego automático rápido)</span>
+        </div>
+        <div class="control-item">
+          <span class="wasd-keys">4</span>
+          <span style="margin-left:10px">Arma: Sniper (proyectil de largo alcance y gran daño)</span>
+        </div>
+        <div class="control-item">
+          <span class="wasd-keys">5</span>
+          <span style="margin-left:10px">Arma: Bazooka (proyectil explosivo de área)</span>
         </div>
         <div class="control-item">
           <span class="wasd-keys">6</span>
-          <span style="margin-left:10px">Arma: MINIGUN (500 balas, 8 daño, alcance 1 región)</span>
+          <span style="margin-left:10px">Arma: Minigun (ráfaga pesada de alta cadencia)</span>
         </div>
         <div class="control-item">
-          <span class="wasd-keys">R</span>
-          <span style="margin-left:10px">Reiniciar posición</span>
+          <span class="wasd-keys">G</span>
+          <span style="margin-left:10px">Guardar partida manualmente en la nube (posición, mapa, puntaje y munición)</span>
         </div>
         <div class="control-item">
           <span class="wasd-keys">M</span>
-          <span style="margin-left:10px">Mostrar/Ocultar minimapa</span>
+          <span style="margin-left:10px">Mostrar / ocultar minimapa</span>
+        </div>
+        <div class="control-item">
+          <span class="wasd-keys">R</span>
+          <span style="margin-left:10px">Reaparecer en tu último punto guardado</span>
+        </div>
+        <div class="control-item">
+          <span class="wasd-keys">P</span> / <span class="wasd-keys">ESC</span>
+          <span style="margin-left:10px">Pausar / reanudar partida</span>
+        </div>
+        <div class="control-item">
+          <span class="wasd-keys">O</span>
+          <span style="margin-left:10px">Cerrar sesión y volver al inicio</span>
         </div>
       </div>
       <button id="start-button" type="button" style="display:none">COMENZAR VERSIÓN INFINITA</button>
@@ -168,10 +175,10 @@
     <script src="/renderBatching.js"></script>
     <script src="/regionSystem.js?v=2"></script>
     <script src="/collisionSystem.js"></script>
-    <script src="/gameFunctions.js?v=8"></script>
+    <script src="/gameFunctions.js?v=9"></script>
     <script src="/aimClamp.js"></script>
     <script src="/touch-controls.js" defer></script>
-    <script src="/main.js?v=10"></script>
+    <script src="/main.js?v=11"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -65,8 +65,28 @@
         document.body.dataset.score = String(gameState.score || 0);
     }
 
+    function requestGameplayFullscreen() {
+        try {
+            if (document.fullscreenElement) return;
+            const target = document.documentElement;
+            if (target && typeof target.requestFullscreen === 'function') {
+                const promise = target.requestFullscreen();
+                if (promise && typeof promise.catch === 'function') {
+                    promise.catch(() => {});
+                }
+            }
+        } catch (_) {
+            // Ignorar si el navegador bloquea fullscreen sin gesto
+        }
+    }
+
     function initGame(hydratedSave = null) {
         console.log("Iniciando juego...", hydratedSave ? "(desde partida guardada)" : "(nueva partida)");
+
+        if (window.gameState && window.gameState.blackTurboTimer) {
+            clearTimeout(window.gameState.blackTurboTimer);
+            window.gameState.blackTurboTimer = null;
+        }
 
         if (worldContainer) worldContainer.innerHTML = '';
 
@@ -199,6 +219,8 @@
             decompressionMode: Boolean(hydratedSave && hydratedSave.decompressionMode),
             decompressionOrigin: (hydratedSave && hydratedSave.decompressionOrigin) || null,
             blackTurboActive: false,
+            blackTurboTimer: null,
+            bluePlayerActive: Boolean(hydratedSave && hydratedSave.bluePlayerActive),
             isOnRubble: false,
             rubbleDeviationX: 0,
             rubbleDeviationY: 0,
@@ -282,7 +304,12 @@
         WEAPON_SYSTEM.updateAmmoDisplay();
 
         if (player) {
-            player.classList.remove('slowed', 'slowed2', 'turbo-active', 'unstable', 'pestilent', 'splash-hit');
+            player.classList.remove('slowed', 'slowed2', 'turbo-active', 'unstable', 'pestilent', 'splash-hit', 'black-turbo', 'blue-player');
+            player.style.borderBottomColor = '';
+            if (gameState.bluePlayerActive) {
+                player.classList.add('blue-player');
+                player.style.borderBottomColor = '#16213e';
+            }
             player.style.opacity = '1';
             player.style.setProperty('--player-rotation', '0deg');
             player.style.transform = 'translate(-50%, -50%) rotate(0deg)';
@@ -714,6 +741,7 @@
     }
 
     function startWithProfile(hydratedSave = null) {
+        requestGameplayFullscreen();
         if (document.activeElement && typeof document.activeElement.blur === 'function') {
             document.activeElement.blur();
         }
@@ -741,6 +769,10 @@
 
     function returnToTitle() {
         clearActiveInputs();
+        if (gameState.blackTurboTimer) {
+            clearTimeout(gameState.blackTurboTimer);
+            gameState.blackTurboTimer = null;
+        }
         gameState.gameStarted = false;
         gameState.gameActive = false;
         gameState.isPaused = false;
@@ -750,6 +782,11 @@
         }
         if (window.SOUND_SYSTEM) SOUND_SYSTEM.stop('turbo_on');
         if (window.TouchControls) window.TouchControls.setEnabled(false);
+        try {
+            if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+                document.exitFullscreen().catch(() => {});
+            }
+        } catch (_) {}
 
         const topHud = document.getElementById('top-hud');
         if (topHud) topHud.style.display = 'none';
@@ -863,7 +900,8 @@
             playerLives: Number(gameState.playerLives || 99),
             turboCurrent: Number(gameState.turboCurrent ?? 12.0),
             currentWeaponId: WEAPON_SYSTEM.currentWeapon ? WEAPON_SYSTEM.currentWeapon.id : 0,
-            blackTurboActive: Boolean(gameState.blackTurboActive)
+            blackTurboActive: Boolean(gameState.blackTurboActive),
+            bluePlayerActive: Boolean(gameState.bluePlayerActive || (player && player.classList.contains('blue-player')))
         };
     }
 
@@ -874,12 +912,14 @@
         setPaused,
         togglePause,
         getSavePayload,
+        requestFullscreen: requestGameplayFullscreen,
         isPlaying: () => Boolean(gameState.gameStarted && gameState.gameActive),
         isPaused: () => Boolean(gameState.isPaused)
     };
 
     if (startButton) {
         const handleStartClick = () => {
+            requestGameplayFullscreen();
             if (window.TRIANGUL0_PERSISTENCE && window.TRIANGUL0_PERSISTENCE.handleStartRequest) {
                 window.TRIANGUL0_PERSISTENCE.handleStartRequest();
                 return;
@@ -893,6 +933,7 @@
     if (restartButton) {
         restartButton.addEventListener('click', () => {
             console.log("Reiniciando juego desde botón...");
+            requestGameplayFullscreen();
             if (gameOverScreen) gameOverScreen.style.display = 'none';
             const topHud = document.getElementById('top-hud');
             if (topHud) topHud.style.display = 'flex';

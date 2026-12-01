@@ -1689,11 +1689,18 @@ function detectSlowZones() {
         }
     }
     
-    // Jugador
-    for (let obstacle of slowZones) {
-        if (gameState.playerX >= obstacle.left && gameState.playerX <= obstacle.right && 
-            gameState.playerY >= obstacle.top && gameState.playerY <= obstacle.bottom) {
-            gameState.playerSlowZonesCount++;
+    const isBluePlayer = Boolean(
+        gameState.bluePlayerActive ||
+        (player && player.classList.contains('blue-player'))
+    );
+
+    // Jugador (si ya es triángulo azul tras el Turbo Negro, las zonas azules no lo afectan)
+    if (!isBluePlayer) {
+        for (let obstacle of slowZones) {
+            if (gameState.playerX >= obstacle.left && gameState.playerX <= obstacle.right && 
+                gameState.playerY >= obstacle.top && gameState.playerY <= obstacle.bottom) {
+                gameState.playerSlowZonesCount++;
+            }
         }
     }
     
@@ -2100,7 +2107,11 @@ function updatePlayerPosition() {
             
             currentSpeed = calculateDirectionalSpeed(moveAngle, lookAngle);
             
-            if (gameState.playerSlowZonesCount > 0) {
+            const isBluePlayer = Boolean(
+                gameState.bluePlayerActive ||
+                (player && player.classList.contains('blue-player'))
+            );
+            if (!isBluePlayer && gameState.playerSlowZonesCount > 0) {
                 currentSpeed *= Math.pow(0.5, gameState.playerSlowZonesCount);
             }
             
@@ -3050,11 +3061,16 @@ function startBlackTurbo() {
         playerEl.classList.add('black-turbo');
     }
 
+    if (gameState.blackTurboTimer) {
+        clearTimeout(gameState.blackTurboTimer);
+    }
+
     // Duración de 25 segundos para el Turbo Negro
-    setTimeout(() => {
+    gameState.blackTurboTimer = setTimeout(() => {
+        gameState.blackTurboTimer = null;
+        if (!gameState.gameStarted || !gameState.gameActive) return;
         gameState.blackTurboActive = false;
-        // gameState.decompressionMode = true; // T6: Ya activado al inicio del Turbo
-        // gameState.decompressionOrigin = { x: gameState.playerX, y: gameState.playerY };
+        gameState.bluePlayerActive = true;
         console.log("Turbo Negro finalizado.");
 
         if (playerEl) {

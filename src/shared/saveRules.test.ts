@@ -208,6 +208,30 @@ test('destroyedBricks persist across both manual save and Game Over, while death
   assert.deepEqual(afterDeath.world.destroyedBricks, ['1,1:3:0', '1,1:3:1', '1,1:3:2']);
   assert.equal(afterDeath.savedRun.hasSavedRun, true);
   assert.equal(afterDeath.savedRun.currentWeaponId, 0);
+  assert.equal(afterDeath.savedRun.bluePlayerActive, false);
 });
+
+test('bluePlayerActive persists on manual G save and resets on Game Over', () => {
+  const existing = createInitialProfile('blue', 'SEED-8');
+  const { world, savedRun } = buildSaveSnapshot(
+    {
+      bluePlayerActive: true,
+      currentWeaponId: 2,
+    },
+    existing.world,
+  );
+  assert.equal(savedRun.bluePlayerActive, true);
+
+  const hydrated = buildHydratedLoadState({
+    ...existing,
+    world,
+    savedRun,
+  });
+  assert.equal(hydrated.bluePlayerActive, true);
+
+  const afterDeath = buildGameOverWorldSave({ bluePlayerActive: true }, world);
+  assert.equal(afterDeath.savedRun.bluePlayerActive, false);
+});
+
 
 
