@@ -22,15 +22,36 @@ const TENTACLE_SYSTEM = {
     createTentaclesForGreenEnemy(enemy) {
         const tentacles = [];
         const baseRadius = enemy.radius * 0.7;
+        const isBlue = enemy.type === 'blue';
+        const blueCfg = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC)
+            ? BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC.tentacles
+            : null;
+        const tentacleCount = isBlue ? (blueCfg ? blueCfg.count : 6) : this.TENTACLE_COUNT;
+        const segmentsPerTentacle = isBlue ? (blueCfg ? blueCfg.segments : 11) : this.SEGMENTS_PER_TENTACLE;
+        const tentacleLength = isBlue ? (blueCfg ? blueCfg.length : 145) : this.TENTACLE_LENGTH;
+        const baseSegmentSize = isBlue ? (blueCfg ? blueCfg.baseSize : 11) : this.BASE_SEGMENT_SIZE;
+        const tipSegmentSize = isBlue ? (blueCfg ? blueCfg.tipSize : 4) : this.TIP_SEGMENT_SIZE;
+        const waveSpeed = isBlue ? (blueCfg ? blueCfg.waveSpeed : 5.8) : this.WAVE_SPEED;
+        const waveAmplitude = isBlue ? (blueCfg ? blueCfg.waveAmplitude : 18) : this.WAVE_AMPLITUDE;
+        const followSpeed = isBlue ? (blueCfg ? blueCfg.followSpeed : 0.38) : this.SEGMENT_FOLLOW_SPEED;
+        const reactionDistance = isBlue ? (blueCfg ? blueCfg.reactionDistance : 460) : 300;
+        const trackingRate = isBlue ? (blueCfg ? blueCfg.trackingRate : 0.085) : 0.05;
         
-        for (let i = 0; i < this.TENTACLE_COUNT; i++) {
-            const angle = (i / this.TENTACLE_COUNT) * Math.PI * 2;
+        for (let i = 0; i < tentacleCount; i++) {
+            const angle = (i / tentacleCount) * Math.PI * 2;
             const tentacle = {
                 enemyId: enemy.id,
+                enemyType: enemy.type,
                 index: i,
                 angle: angle,
                 baseAngle: angle,
                 targetAngle: angle,
+                length: tentacleLength,
+                waveSpeed: waveSpeed,
+                waveAmplitude: waveAmplitude,
+                followSpeed: followSpeed,
+                reactionDistance: reactionDistance,
+                trackingRate: trackingRate,
                 segments: [],
                 wavePhase: Math.random() * Math.PI * 2,
                 isGrabbing: false,
@@ -39,23 +60,36 @@ const TENTACLE_SYSTEM = {
                 segmentHealths: []
             };
             
+            const perpAngle = angle + Math.PI / 2;
+            const cosA = Math.cos(angle);
+            const sinA = Math.sin(angle);
+            const cosP = Math.cos(perpAngle);
+            const sinP = Math.sin(perpAngle);
+
             const useCanvas = typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER;
-            for (let j = 0; j < this.SEGMENTS_PER_TENTACLE; j++) {
-                const segmentSize = this.BASE_SEGMENT_SIZE - 
-                    (this.BASE_SEGMENT_SIZE - this.TIP_SEGMENT_SIZE) * 
-                    (j / (this.SEGMENTS_PER_TENTACLE - 1));
+            for (let j = 0; j < segmentsPerTentacle; j++) {
+                const segmentSize = baseSegmentSize - 
+                    (baseSegmentSize - tipSegmentSize) * 
+                    (j / (segmentsPerTentacle - 1));
+                const t = segmentsPerTentacle > 1 ? j / (segmentsPerTentacle - 1) : 1;
+                const segDist = baseRadius + tentacleLength * t;
+                const initWave = Math.sin(tentacle.wavePhase - j * 0.75) * waveAmplitude * (0.25 + 0.75 * t);
+                const initX = enemy.x + cosA * segDist + cosP * initWave;
+                const initY = enemy.y + sinA * segDist + sinP * initWave;
                 let segment = null;
                 if (!useCanvas) {
                     segment = document.createElement('div');
-                    segment.className = 'tentacle-segment';
+                    segment.className = isBlue ? 'tentacle-segment blue' : 'tentacle-segment';
                     if (j === 0) segment.classList.add('base');
-                    else if (j < this.SEGMENTS_PER_TENTACLE - 1) segment.classList.add('middle');
+                    else if (j < segmentsPerTentacle - 1) segment.classList.add('middle');
                     else segment.classList.add('tip');
                     
                     segment.style.width = `${segmentSize}px`;
                     segment.style.height = `${segmentSize}px`;
                     segment.style.position = 'absolute';
                     segment.style.zIndex = '29';
+                    segment.style.left = `${initX - segmentSize / 2}px`;
+                    segment.style.top = `${initY - segmentSize / 2}px`;
                     
                     document.getElementById('world-container').appendChild(segment);
                 }
@@ -63,10 +97,10 @@ const TENTACLE_SYSTEM = {
                 const segmentData = {
                     element: segment,
                     size: segmentSize,
-                    x: enemy.x,
-                    y: enemy.y,
-                    targetX: enemy.x,
-                    targetY: enemy.y,
+                    x: initX,
+                    y: initY,
+                    targetX: initX,
+                    targetY: initY,
                     index: j,
                     health: this.SEGMENT_HEALTH
                 };
@@ -82,6 +116,10 @@ const TENTACLE_SYSTEM = {
         return tentacles;
     },
     
+    createTentaclesForEnemy(enemy) {
+        return this.createTentaclesForGreenEnemy(enemy);
+    },
+    
     updateTentacles(enemy, deltaTime) {
         const tentacles = this.activeTentacles.get(enemy.id);
         if (!tentacles || !enemy.active) return;
@@ -91,9 +129,14 @@ const TENTACLE_SYSTEM = {
         const playerDistance = Math.sqrt(playerDx * playerDx + playerDy * playerDy);
         const playerAngle = Math.atan2(playerDy, playerDx);
         
-        const reactionDistance = 300;
-        
         tentacles.forEach((tentacle, tentacleIndex) => {
+            const reactionDistance = tentacle.reactionDistance || 300;
+            const trackingRate = tentacle.trackingRate || 0.05;
+            const waveSpeed = tentacle.waveSpeed || this.WAVE_SPEED;
+            const waveAmplitude = tentacle.waveAmplitude || this.WAVE_AMPLITUDE;
+            const tentacleLength = tentacle.length || this.TENTACLE_LENGTH;
+            const segFollowSpeed = tentacle.followSpeed || this.SEGMENT_FOLLOW_SPEED;
+
             if (playerDistance < reactionDistance) {
                 const optimalAngle = playerAngle + 
                     (tentacleIndex / tentacles.length - 0.5) * Math.PI * 0.7;
@@ -102,7 +145,7 @@ const TENTACLE_SYSTEM = {
                 while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
                 while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
                 
-                tentacle.targetAngle += angleDiff * 0.05;
+                tentacle.targetAngle += angleDiff * trackingRate;
             } else {
                 const baseAngle = tentacle.baseAngle + enemy.tentacleWavePhase;
                 let angleDiff = baseAngle - tentacle.targetAngle;
@@ -116,8 +159,8 @@ const TENTACLE_SYSTEM = {
             while (currentAngleDiff > Math.PI) currentAngleDiff -= Math.PI * 2;
             while (currentAngleDiff < -Math.PI) currentAngleDiff += Math.PI * 2;
             
-            tentacle.angle += currentAngleDiff * 0.1;
-            tentacle.wavePhase += this.WAVE_SPEED * deltaTime;
+            tentacle.angle += currentAngleDiff * (enemy.type === 'blue' ? 0.14 : 0.1);
+            tentacle.wavePhase += waveSpeed * deltaTime;
             
             const baseX = enemy.x;
             const baseY = enemy.y;
@@ -125,7 +168,7 @@ const TENTACLE_SYSTEM = {
             
             const follow = deltaTime <= 0
                 ? 1
-                : 1 - Math.pow(1 - this.SEGMENT_FOLLOW_SPEED, Math.min(deltaTime, 0.05) * 60);
+                : 1 - Math.pow(1 - segFollowSpeed, Math.min(deltaTime, 0.05) * 60);
             const segCount = tentacle.segments.length;
             const perpAngle = tentacle.angle + Math.PI / 2;
             const cosAngle = Math.cos(tentacle.angle);
@@ -137,9 +180,9 @@ const TENTACLE_SYSTEM = {
                 const segment = tentacle.segments[i];
                 const t = segCount > 1 ? i / (segCount - 1) : 1;
                 
-                const segmentDistance = baseRadius + this.TENTACLE_LENGTH * t;
-                const waveOffset = Math.sin(tentacle.wavePhase - i * 0.85) * 
-                    this.WAVE_AMPLITUDE * (0.25 + 0.75 * t);
+                const segmentDistance = baseRadius + tentacleLength * t;
+                const waveOffset = Math.sin(tentacle.wavePhase - i * 0.75) * 
+                    waveAmplitude * (0.25 + 0.75 * t);
                 
                 const targetX = baseX + cosAngle * segmentDistance + cosPerp * waveOffset;
                 const targetY = baseY + sinAngle * segmentDistance + sinPerp * waveOffset;
@@ -174,7 +217,7 @@ const TENTACLE_SYSTEM = {
         });
         
         if (!enemy.tentacleWavePhase) enemy.tentacleWavePhase = 0;
-        enemy.tentacleWavePhase += 1.4 * deltaTime;
+        enemy.tentacleWavePhase += (enemy.type === 'blue' ? 1.9 : 1.4) * deltaTime;
     },
     
     checkPlayerGrab(segment, enemy, tentacle) {
@@ -356,7 +399,7 @@ const TENTACLE_SYSTEM = {
         
         if (!segment) return;
         
-        this.createSegmentExplosion(segment.x, segment.y, segment.size);
+        this.createSegmentExplosion(segment.x, segment.y, segment.size, enemy.type);
         
         if (segment.element && segment.element.parentNode) {
             segment.element.remove();
@@ -379,13 +422,14 @@ const TENTACLE_SYSTEM = {
         }
     },
     
-    createSegmentExplosion(x, y, size) {
+    createSegmentExplosion(x, y, size, enemyType = 'green') {
+        const expColor = enemyType === 'blue' ? '#1e90ff' : '#00ff00';
         // SONIDO: Explosión
         if (window.SOUND_SYSTEM && window.SOUND_SYSTEM.context && window.SOUND_SYSTEM.context.state === 'running') {
             SOUND_SYSTEM.play('tentacle_explosion', 0.5, 0.9 + Math.random() * 0.2);
         }
         if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
-            CANVAS_RENDER.spawnParticle({ x, y, life: 0.5, size: size * 1.4, color: '#00ff00', shape: 'shockwave' });
+            CANVAS_RENDER.spawnParticle({ x, y, life: 0.5, size: size * 1.4, color: expColor, shape: 'shockwave' });
             for (let i = 0; i < 10; i++) {
                 const angle = Math.random() * Math.PI * 2;
                 const speed = (Math.random() * 3 + 1) * 18;
@@ -395,13 +439,13 @@ const TENTACLE_SYSTEM = {
                     vy: Math.sin(angle) * speed,
                     life: 0.7,
                     size: Math.random() * 3 + 2,
-                    color: '#00ff00'
+                    color: expColor
                 });
             }
             return;
         }
         const explosion = document.createElement('div');
-        explosion.className = 'explosion green-explosion';
+        explosion.className = enemyType === 'blue' ? 'explosion blue-explosion' : 'explosion green-explosion';
         explosion.style.cssText = `left:${x}px;top:${y}px;width:${size * 3}px;height:${size * 3}px`;
         document.getElementById('world-container').appendChild(explosion);
         
@@ -413,7 +457,7 @@ const TENTACLE_SYSTEM = {
                 top:${y}px;
                 width:${Math.random() * 4 + 2}px;
                 height:${Math.random() * 4 + 2}px;
-                background-color: #00ff00;
+                background-color: ${expColor};
                 border-radius: 50%;
             `;
             
@@ -443,14 +487,15 @@ const TENTACLE_SYSTEM = {
         gameState.score += 1000;
         updateScoreDisplay();
         
+        const isBlue = enemy.type === 'blue';
         const notification = document.createElement('div');
         notification.className = 'special-event-notification';
-        notification.textContent = '¡BESTIA DEBILITADA!';
+        notification.textContent = isBlue ? '¡BESTIA AZUL DEBILITADA!' : '¡BESTIA DEBILITADA!';
         notification.style.cssText = `
             left:${enemy.x}px;
             top:${enemy.y - 50}px;
             opacity:1;
-            color:#00ff00;
+            color:${isBlue ? '#00c3ff' : '#00ff00'};
             font-size:24px;
         `;
         document.getElementById('world-container').appendChild(notification);

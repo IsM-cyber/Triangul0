@@ -246,7 +246,7 @@ function createEnemyInRegion(type, regionX, regionY) {
         }
         
         let positionValid = true;
-        const enemyRadius = type === 'green' ? 80 : (type === 'fuchsia' ? 20 : 10);
+        const enemyRadius = type === 'green' ? 80 : (type === 'blue' ? 45 : (type === 'fuchsia' ? 20 : 10));
         
         for (let obstacle of gameState.obstacles) {
             if (obstacle.isBlack || obstacle.isDestructible) {
@@ -310,8 +310,13 @@ function unloadRegion(regionX, regionY) {
     gameState.enemies = gameState.enemies.filter(enemy => {
         const enemyRegion = getRegionFromWorldCoords(enemy.x, enemy.y);
         if (enemyRegion.x === regionX && enemyRegion.y === regionY) {
-            if (enemy.type === 'green') {
+            if (enemy.type === 'green' || enemy.type === 'blue') {
                 TENTACLE_SYSTEM.removeAllTentaclesForEnemy(enemy.id);
+                if (enemy.type === 'green') {
+                    gameState.greenEnemiesCount = Math.max(0, (gameState.greenEnemiesCount || 0) - 1);
+                } else {
+                    gameState.blueEnemiesCount = Math.max(0, (gameState.blueEnemiesCount || 0) - 1);
+                }
             }
             // Canvas guard: enemies rendered in canvas don't have DOM elements
             if (enemy.element && worldContainer.contains(enemy.element)) {

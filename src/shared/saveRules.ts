@@ -33,6 +33,8 @@ export type PersistedStainType =
   | 'orange'
   | 'corpse-fuchsia'
   | 'corpse-green'
+  | 'corpse-blue'
+  | 'acid'
   | 'brick'
   | 'brick-fragment';
 
@@ -70,6 +72,7 @@ export interface PersistedRunState {
   wallsDestroyed: number;
   specialHits: number;
   greenHits: number;
+  blueHits: number;
   pestilenceDamageReceived: number;
   splashDamageReceived: number;
   tentacleDamageReceived: number;
@@ -119,6 +122,8 @@ const ALLOWED_STAIN_TYPES = new Set<PersistedStainType>([
   'orange',
   'corpse-fuchsia',
   'corpse-green',
+  'corpse-blue',
+  'acid',
   'brick',
   'brick-fragment',
 ]);
@@ -164,6 +169,7 @@ export function createEmptyRunState(): PersistedRunState {
     wallsDestroyed: 0,
     specialHits: 0,
     greenHits: 0,
+    blueHits: 0,
     pestilenceDamageReceived: 0,
     splashDamageReceived: 0,
     tentacleDamageReceived: 0,
@@ -485,6 +491,7 @@ export function buildSaveSnapshot(
     wallsDestroyed: toFiniteInt(raw.wallsDestroyed, 0, 0, 1_000_000_000),
     specialHits: toFiniteInt(raw.specialHits, 0, 0, 1_000_000_000),
     greenHits: toFiniteInt(raw.greenHits, 0, 0, 1_000_000_000),
+    blueHits: toFiniteInt(raw.blueHits, 0, 0, 1_000_000_000),
     pestilenceDamageReceived: toFiniteInt(raw.pestilenceDamageReceived, 0, 0, 1_000_000_000),
     splashDamageReceived: toFiniteInt(raw.splashDamageReceived, 0, 0, 1_000_000_000),
     tentacleDamageReceived: toFiniteInt(raw.tentacleDamageReceived, 0, 0, 1_000_000_000),
@@ -573,6 +580,7 @@ export function buildHydratedLoadState(profile: PersistedUserProfile) {
     wallsDestroyed: profile.savedRun.wallsDestroyed,
     specialHits: profile.savedRun.specialHits,
     greenHits: profile.savedRun.greenHits,
+    blueHits: profile.savedRun.blueHits ?? 0,
     pestilenceDamageReceived: profile.savedRun.pestilenceDamageReceived,
     splashDamageReceived: profile.savedRun.splashDamageReceived,
     tentacleDamageReceived: profile.savedRun.tentacleDamageReceived,

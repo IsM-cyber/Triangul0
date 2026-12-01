@@ -174,6 +174,7 @@
             wallsDestroyed: hydratedSave ? Number(hydratedSave.wallsDestroyed || 0) : 0,
             specialHits: hydratedSave ? Number(hydratedSave.specialHits || 0) : 0,
             greenHits: hydratedSave ? Number(hydratedSave.greenHits || 0) : 0,
+            blueHits: hydratedSave ? Number(hydratedSave.blueHits || 0) : 0,
             pestilenceDamageReceived: hydratedSave ? Number(hydratedSave.pestilenceDamageReceived || 0) : 0,
             splashDamageReceived: hydratedSave ? Number(hydratedSave.splashDamageReceived || 0) : 0,
             tentacleDamageReceived: hydratedSave ? Number(hydratedSave.tentacleDamageReceived || 0) : 0,
@@ -200,8 +201,11 @@
             orangeEnemiesToCreate: 30,
             fuchsiaEnemiesCount: 0,
             greenEnemiesCount: 0,
+            blueEnemiesCount: 0,
             keys: {},
             projectiles: [],
+            acidSpits: [],
+            acidPools: [],
             enemies: [],
             obstacles: [],
             playerPrevX: spawnTargetX,
@@ -278,11 +282,21 @@
                 if (savedStain.type === 'orange' && typeof restoreOrangeStain === 'function') {
                     restoreOrangeStain(savedStain);
                 } else if (
-                    (savedStain.type === 'corpse-fuchsia' || savedStain.type === 'corpse-green') &&
+                    (savedStain.type === 'corpse-fuchsia' || savedStain.type === 'corpse-green' || savedStain.type === 'corpse-blue') &&
                     typeof DIRECTED_CORPSE_SYSTEM !== 'undefined' &&
                     typeof DIRECTED_CORPSE_SYSTEM.restoreStaticStain === 'function'
                 ) {
                     DIRECTED_CORPSE_SYSTEM.restoreStaticStain(savedStain);
+                } else if (savedStain.type === 'acid') {
+                    gameState.stains.push({
+                        x: savedStain.x,
+                        y: savedStain.y,
+                        type: 'acid',
+                        createdAt: Date.now(),
+                        size: typeof savedStain.size === 'number' ? savedStain.size : 2.5,
+                        color: typeof savedStain.color === 'string' ? savedStain.color : '#8cff00',
+                        opacity: typeof savedStain.opacity === 'number' ? savedStain.opacity : 0.25
+                    });
                 } else if (savedStain.type === 'brick' || savedStain.type === 'brick-fragment') {
                     gameState.stains.push({
                         x: savedStain.x,
@@ -397,6 +411,9 @@
         createEnemy('fuchsia');
 
         updateEnemyActivity();
+        if (gameState.bluePlayerActive && typeof ensureBlueEnemiesPack === 'function') {
+            ensureBlueEnemiesPack();
+        }
         updateExistingRegionBackgrounds();
         updateCamera();
 
@@ -438,6 +455,9 @@
                         updatePlayerPosition();
                         updateProjectiles();
                         updateEnemies(deltaTime);
+                        if (typeof updateAcidSpits === 'function') {
+                            updateAcidSpits(deltaTime);
+                        }
            
                         updateDynamicLoading();
            
@@ -451,6 +471,14 @@
            
                         if (shouldCreateGreenEnemy() && gameState.greenEnemiesCount === 0) {
                             createGreenEnemy();
+                        }
+
+                        if (typeof shouldCreateBlueEnemy === 'function' && shouldCreateBlueEnemy()) {
+                            if (typeof ensureBlueEnemiesPack === 'function') {
+                                ensureBlueEnemiesPack();
+                            } else {
+                                createBlueEnemy();
+                            }
                         }
            
                         if (Math.random() < 0.01) {
@@ -909,6 +937,7 @@
             wallsDestroyed: Number(gameState.wallsDestroyed || 0),
             specialHits: Number(gameState.specialHits || 0),
             greenHits: Number(gameState.greenHits || 0),
+            blueHits: Number(gameState.blueHits || 0),
             pestilenceDamageReceived: Number(gameState.pestilenceDamageReceived || 0),
             splashDamageReceived: Number(gameState.splashDamageReceived || 0),
             tentacleDamageReceived: Number(gameState.tentacleDamageReceived || 0),

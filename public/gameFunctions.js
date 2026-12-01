@@ -218,7 +218,7 @@ let minimapPlayerEl = null;      // div del indicador del jugador (se mueve a ma
     const MINIMAP_SLOW = { fill: '#0f3460', border: '#0cc0df' };
     const MINIMAP_BLACK = { fill: '#000000', border: '#333333' };
     const MINIMAP_BRICK_COLORS = ['#888888','#888888','#999999','#aaaaaa','#cccccc','#eeeeee','#ffffff'];
-    const MINIMAP_ENEMY_COLORS = { orange: '#ff9a00', fuchsia: '#ff00ff', green: '#00ff00' };
+    const MINIMAP_ENEMY_COLORS = { orange: '#ff9a00', fuchsia: '#ff00ff', blue: '#1e90ff', green: '#00ff00' };
     const MINIMAP_PLAYER_COLOR = '#e94560';
     let minimapCanvas = null;
     let minimapCtx = null;
@@ -311,7 +311,7 @@ let minimapPlayerEl = null;      // div del indicador del jugador (se mueve a ma
                 if (ex < -2 || ex > MINIMAP_SIZE + 2 || ey < -2 || ey > MINIMAP_SIZE + 2) continue;
                 ctx.fillStyle = MINIMAP_ENEMY_COLORS[e.type] || MINIMAP_ENEMY_COLORS.orange;
                 ctx.beginPath();
-                ctx.arc(ex, ey, e.type === 'green' ? 3 : MINIMAP_ENEMY_MIN_R, 0, Math.PI * 2);
+                ctx.arc(ex, ey, e.type === 'green' ? 3 : (e.type === 'blue' ? 2.5 : MINIMAP_ENEMY_MIN_R), 0, Math.PI * 2);
                 ctx.fill();
             }
         }
@@ -564,6 +564,25 @@ function createGreenExplosion(x, y, radius) {
     
     gameContainer.classList.add('screen-shake');
     setTimeout(() => gameContainer.classList.remove('screen-shake'), 500);
+    
+    setTimeout(() => {
+        explosion.remove();
+        shockwave.remove();
+    }, 800);
+    
+    return explosion;
+}
+
+function createBlueExplosion(x, y, radius) {
+    const explosion = document.createElement('div');
+    explosion.className = 'explosion blue-explosion';
+    explosion.style.cssText = `left:${x}px;top:${y}px;width:${radius * 3.5}px;height:${radius * 3.5}px`;
+    worldContainer.appendChild(explosion);
+    
+    const shockwave = document.createElement('div');
+    shockwave.className = 'explosion-shockwave';
+    shockwave.style.cssText = `left:${x}px;top:${y}px;width:${radius * 2}px;height:${radius * 2}px;border-color:rgba(30,144,255,0.85)`;
+    worldContainer.appendChild(shockwave);
     
     setTimeout(() => {
         explosion.remove();
@@ -876,6 +895,11 @@ function createEnemy(type = 'orange', x = null, y = null) {
             radius = 20;
             hitsRequired = 25;
             break;
+        case 'blue':
+            if (enemy) enemy.classList.add('blue');
+            radius = 45;
+            hitsRequired = 65;
+            break;
         case 'green':
             if (enemy) enemy.classList.add('green');
             radius = 80;
@@ -920,12 +944,16 @@ function createEnemy(type = 'orange', x = null, y = null) {
         case 'fuchsia':
             baseSpeed = 1.5 * 1.25;
             break;
+        case 'blue':
+            baseSpeed = 6.2;
+            break;
         case 'green':
             baseSpeed = 0.4 * 1.25;
             break;
     }
     
     const enemyId = `enemy_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    const now = Date.now();
     
     const enemyObj = {
         id: enemyId,
@@ -946,13 +974,17 @@ function createEnemy(type = 'orange', x = null, y = null) {
         regionX: Math.floor(enemyX / REGION_WIDTH),
         regionY: Math.floor(enemyY / REGION_HEIGHT),
         tentacleWavePhase: 0,
-        tentacleSlowApplied: false
+        tentacleSlowApplied: false,
+        nextAcidSpitAt: type === 'blue' ? now + 1400 : 0,
+        nextLungeAt: type === 'blue' ? now + 1800 : 0,
+        lungeUntil: 0,
+        nextContactDamageAt: 0
     };
     
     gameState.enemies.push(enemyObj);
     gameState.currentEnemyCount++;
     
-    if (type === 'green') {
+    if (type === 'green' || type === 'blue') {
         TENTACLE_SYSTEM.createTentaclesForGreenEnemy(enemyObj);
         enemyObj.tentacleWavePhase = Math.random() * Math.PI * 2;
         TENTACLE_SYSTEM.updateTentacles(enemyObj, 0);
@@ -1065,6 +1097,127 @@ function createGreenEnemy() {
         const posX = (playerRegion.x + offset[0]) * REGION_WIDTH + REGION_WIDTH / 2;
         const posY = (playerRegion.y + offset[1]) * REGION_HEIGHT + REGION_HEIGHT / 2;
         greenEnemy = createEnemy('green', posX, posY);
+    }
+}
+
+function shouldCreateBlueEnemy() {
+    if (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.shouldSpawnBlueBeast) {
+        return BLUE_BEAST_LOGIC.shouldSpawnBlueBeast(gameState);
+    }
+    return Boolean(gameState.bluePlayerActive) && Number(gameState.blueEnemiesCount || 0) < 10;
+}
+
+function createBlueEnemy() {
+    if (!gameState.bluePlayerActive) return null;
+    const maxBlue = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC)
+        ? (BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC.maxCount || 10)
+        : 10;
+    if (Number(gameState.blueEnemiesCount || 0) >= maxBlue) return null;
+
+    gameState.blueEnemiesCount = (gameState.blueEnemiesCount || 0) + 1;
+
+    const now = Date.now();
+    if (!gameState.lastBlueAlertAt || now - gameState.lastBlueAlertAt > 8000) {
+        gameState.lastBlueAlertAt = now;
+        const notification = document.createElement('div');
+        notification.className = 'blue-event-notification';
+        notification.textContent = '¡BESTIAS AZULES INMINENTES!';
+        notification.style.opacity = '1';
+        worldContainer.appendChild(notification);
+
+        setTimeout(() => {
+            notification.style.left = `${gameState.playerX}px`;
+            notification.style.top = `${gameState.playerY - 30}px`;
+        }, 0);
+
+        setTimeout(() => {
+            notification.style.opacity = '0';
+            setTimeout(() => notification.remove(), 1000);
+        }, 3000);
+    }
+
+    let blueEnemy = null;
+    let attempts = 0;
+    const maxAttempts = 220;
+    const playerRegion = getRegionFromWorldCoords(gameState.playerX, gameState.playerY);
+    const regionPool = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastRegionPool)
+        ? BLUE_BEAST_LOGIC.getBlueBeastRegionPool(playerRegion.x, playerRegion.y)
+        : [
+            { x: playerRegion.x, y: playerRegion.y },
+            { x: playerRegion.x + 1, y: playerRegion.y },
+            { x: playerRegion.x - 1, y: playerRegion.y },
+            { x: playerRegion.x, y: playerRegion.y + 1 },
+            { x: playerRegion.x, y: playerRegion.y - 1 },
+            { x: playerRegion.x + 1, y: playerRegion.y + 1 },
+            { x: playerRegion.x - 1, y: playerRegion.y + 1 },
+            { x: playerRegion.x + 1, y: playerRegion.y - 1 },
+            { x: playerRegion.x - 1, y: playerRegion.y - 1 }
+        ];
+    const existingBlues = (gameState.enemies || []).filter(e => e && e.type === 'blue' && !e.deadClass);
+    const radius = 45;
+
+    while (!blueEnemy && attempts < maxAttempts) {
+        const chosenRegion = regionPool[Math.floor(Math.random() * regionPool.length)];
+        const posX = chosenRegion.x * REGION_WIDTH + Math.random() * (REGION_WIDTH - 120) + 60;
+        const posY = chosenRegion.y * REGION_HEIGHT + Math.random() * (REGION_HEIGHT - 120) + 60;
+
+        const minBlueDist = attempts < 140 ? 175 : 100;
+        const separated = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.isBlueSpawnSeparated)
+            ? BLUE_BEAST_LOGIC.isBlueSpawnSeparated(posX, posY, gameState.playerX, gameState.playerY, existingBlues, 240, minBlueDist)
+            : Math.hypot(posX - gameState.playerX, posY - gameState.playerY) >= 240;
+
+        if (!separated) {
+            attempts++;
+            continue;
+        }
+
+        let positionValid = true;
+        const nearbyObs = (typeof obstacleGrid !== 'undefined' && obstacleGrid && obstacleGrid.getNearbyObstacles)
+            ? obstacleGrid.getNearbyObstacles(posX, posY, radius + 40)
+            : (gameState.obstacles || []);
+        for (let o = 0; o < nearbyObs.length; o++) {
+            const obstacle = nearbyObs[o];
+            if (obstacle && (obstacle.isBlack || obstacle.isDestructible)) {
+                if (posX + radius >= obstacle.left && posX - radius <= obstacle.right &&
+                    posY + radius >= obstacle.top && posY - radius <= obstacle.bottom) {
+                    positionValid = false;
+                    break;
+                }
+            }
+        }
+
+        if (positionValid) {
+            blueEnemy = createEnemy('blue', posX, posY);
+            if (Math.hypot(posX - gameState.playerX, posY - gameState.playerY) <= 550) {
+                createBlueExplosion(posX, posY, radius);
+            }
+        }
+        attempts++;
+    }
+
+    if (!blueEnemy) {
+        const angle = Math.random() * Math.PI * 2;
+        const dist = 280 + Math.random() * 340;
+        const posX = gameState.playerX + Math.cos(angle) * dist;
+        const posY = gameState.playerY + Math.sin(angle) * dist;
+        blueEnemy = createEnemy('blue', posX, posY);
+        createBlueExplosion(posX, posY, radius);
+    }
+
+    if (typeof updateEnemyActivity === 'function') {
+        updateEnemyActivity();
+    } else if (blueEnemy) {
+        blueEnemy.active = true;
+    }
+
+    return blueEnemy;
+}
+
+function ensureBlueEnemiesPack() {
+    let guard = 0;
+    while (shouldCreateBlueEnemy() && guard < 12) {
+        if (!createBlueEnemy()) break;
+        guard++;
     }
 }
 
@@ -2387,6 +2540,34 @@ function handleEnemyHit(enemy, amount, impactAngle) {
         return false;
     }
     
+    if (enemy.type === 'blue') {
+        enemy.hitsTaken += amount;
+        gameState.hits += amount;
+        if (enemy.hitsTaken >= 65) {
+            TENTACLE_SYSTEM.removeAllTentaclesForEnemy(enemy.id);
+            DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, impactAngle);
+            gameState.score += 1500;
+            updateScoreDisplay();
+            gameState.blueHits = (gameState.blueHits || 0) + 1;
+            gameState.blueEnemiesCount = Math.max(0, (gameState.blueEnemiesCount || 0) - 1);
+
+            ensureBlueEnemiesPack();
+
+            spawnAmmoPickup(
+                enemy.x,
+                enemy.y,
+                {
+                    sniper: WEAPON_SYSTEM.SNIPER.cooldownShots,
+                    bazooka: WEAPON_SYSTEM.BAZOOKA.cooldownShots,
+                    minigun: WEAPON_SYSTEM.MINIGUN.cooldownShots
+                },
+                '#1e90ff'
+            );
+            return true;
+        }
+        return false;
+    }
+
     // Otros tipos: solo acumulan daño (misma regla que tenía el juego antes)
     enemy.hitsTaken += amount;
     return false;
@@ -2579,6 +2760,61 @@ function updateEnemyAI(enemy, deltaTime) {
             }
             break;
 
+        case 'blue': {
+            // Más agresiva que la bestia verde: persecución predictiva rápida + embestidas + escupitajo ácido
+            const now = Date.now();
+            const playerVx = gameState.playerX - (gameState.playerPrevX ?? gameState.playerX);
+            const playerVy = gameState.playerY - (gameState.playerPrevY ?? gameState.playerY);
+            if (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.computeBlueBeastVelocity) {
+                const vel = BLUE_BEAST_LOGIC.computeBlueBeastVelocity(enemy, px, py, playerVx, playerVy, now);
+                enemy.speedX = vel.vx;
+                enemy.speedY = vel.vy;
+                enemy.nextLungeAt = vel.nextLungeAt;
+                enemy.lungeUntil = vel.lungeUntil;
+            } else if (distance > 0) {
+                enemy.speedX = (dx / distance) * 6.2;
+                enemy.speedY = (dy / distance) * 6.2;
+            }
+
+            const acidCfg = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC)
+                ? BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC.acid
+                : { spitRange: 540, spitCooldownMinMs: 2000, spitCooldownMaxMs: 2800 };
+            if (
+                gameState.gameActive &&
+                !gameState.blackTurboActive &&
+                !enemy.deadClass &&
+                distance <= acidCfg.spitRange &&
+                distance > enemy.radius + 10 &&
+                now >= (enemy.nextAcidSpitAt || 0)
+            ) {
+                const volley = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.createAcidSpitVolley)
+                    ? BLUE_BEAST_LOGIC.createAcidSpitVolley(enemy.x, enemy.y, enemy.radius, px + playerVx * 4, py + playerVy * 4, now)
+                    : [];
+                if (volley.length > 0) {
+                    if (!Array.isArray(gameState.acidSpits)) gameState.acidSpits = [];
+                    gameState.acidSpits.push(...volley);
+                    if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+                        const baseAng = Math.atan2(py - enemy.y, px - enemy.x);
+                        for (let p = 0; p < 6; p++) {
+                            const spreadAng = baseAng + (Math.random() - 0.5) * 0.7;
+                            const spd = 40 + Math.random() * 55;
+                            CANVAS_RENDER.spawnParticle({
+                                x: enemy.x + Math.cos(baseAng) * enemy.radius * 0.85,
+                                y: enemy.y + Math.sin(baseAng) * enemy.radius * 0.85,
+                                vx: Math.cos(spreadAng) * spd,
+                                vy: Math.sin(spreadAng) * spd,
+                                life: 0.3,
+                                size: 2.2,
+                                color: '#b7ff00'
+                            });
+                        }
+                    }
+                }
+                enemy.nextAcidSpitAt = now + acidCfg.spitCooldownMinMs + Math.random() * (acidCfg.spitCooldownMaxMs - acidCfg.spitCooldownMinMs);
+            }
+            break;
+        }
+
         case 'green':
             // Agresiva: persecución acentuada hacia el jugador.
             // Velocidad alta y sin frenado: siempre apunta directo al jugador.
@@ -2590,6 +2826,344 @@ function updateEnemyAI(enemy, deltaTime) {
                 enemy.speedY *= 1.0;
             }
             break;
+    }
+}
+
+function createAcidImpactEffect(x, y, size = 12) {
+    if (typeof USE_CANVAS_RENDER === 'undefined' || !USE_CANVAS_RENDER || !window.CANVAS_RENDER) {
+        return;
+    }
+    const colors = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.ACID_ORGANIC_COLORS)
+        ? BLUE_BEAST_LOGIC.ACID_ORGANIC_COLORS
+        : ['#8cff00', '#a8ff00', '#6ee600', '#c8ff4d', '#4dcc00', '#e1ff80', '#39b800'];
+
+    // Explosión de partículas circulares (sin líneas sólidas), estilo muerte de bestia verde en menor escala
+    const burstCount = 30;
+    for (let i = 0; i < burstCount; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 16 + Math.random() * 88;
+        const isSoftGlow = i % 6 === 0;
+        CANVAS_RENDER.spawnParticle({
+            x: x + (Math.random() - 0.5) * 6,
+            y: y + (Math.random() - 0.5) * 6,
+            vx: Math.cos(ang) * spd,
+            vy: Math.sin(ang) * spd,
+            life: 0.38 + Math.random() * 0.45,
+            size: isSoftGlow ? (size * 0.35 + Math.random() * 2) : (1.5 + Math.random() * 2.8),
+            color: colors[i % colors.length],
+            gravity: 16 + Math.random() * 14,
+            shape: isSoftGlow ? 'glow' : 'circle',
+            alphaDecay: isSoftGlow ? 0.45 : 0.9
+        });
+    }
+}
+
+function spawnPermanentAcidStains(x, y, radius) {
+    if (!window.gameState || !Array.isArray(gameState.stains)) return;
+    const stainsList = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.createPermanentAcidStains)
+        ? BLUE_BEAST_LOGIC.createPermanentAcidStains(x, y, radius)
+        : [];
+    const now = Date.now();
+    const useCanvas = typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER;
+    const container = (!useCanvas && typeof document !== 'undefined') ? document.getElementById('world-container') : null;
+
+    // Mantener un límite sano de manchas de ácido permanentes para no desplazar cadáveres/naranjas en saveRules
+    let acidCount = 0;
+    for (let i = 0; i < gameState.stains.length; i++) {
+        if (gameState.stains[i] && gameState.stains[i].type === 'acid') acidCount++;
+    }
+    let excess = acidCount + stainsList.length - 650;
+    if (excess > 0) {
+        for (let i = 0; i < gameState.stains.length && excess > 0; i++) {
+            if (gameState.stains[i] && gameState.stains[i].type === 'acid') {
+                const old = gameState.stains[i];
+                if (old.element && old.element.parentNode) old.element.remove();
+                gameState.stains.splice(i, 1);
+                i--;
+                excess--;
+            }
+        }
+    }
+
+    for (let i = 0; i < stainsList.length; i++) {
+        const s = stainsList[i];
+        let el = null;
+        if (container) {
+            el = document.createElement('div');
+            el.className = 'static-organic-stain';
+            el.style.cssText = `left:${s.x}px;top:${s.y}px;width:${s.size}px;height:${s.size}px;background-color:${s.color};opacity:${s.opacity};border-radius:50%;position:absolute;pointer-events:none;z-index:3;filter:blur(0.5px);`;
+            container.appendChild(el);
+        }
+        gameState.stains.push({
+            element: el,
+            type: 'acid',
+            x: s.x,
+            y: s.y,
+            size: s.size,
+            color: s.color,
+            opacity: s.opacity,
+            createdAt: now
+        });
+    }
+}
+
+function corrodeDestructibleObstacles(x, y, splashRadius) {
+    if (!Array.isArray(gameState.obstacles) || gameState.obstacles.length === 0) return 0;
+    const radius = Number.isFinite(splashRadius) ? splashRadius : 18;
+    const radiusSq = radius * radius;
+    const candidates = (typeof obstacleGrid !== 'undefined' && obstacleGrid && obstacleGrid.getNearbyObstacles)
+        ? obstacleGrid.getNearbyObstacles(x, y, radius + 36)
+        : gameState.obstacles;
+
+    const unique = [];
+    const seen = new Set();
+    for (let i = 0; i < candidates.length; i++) {
+        const obs = candidates[i];
+        if (!obs || seen.has(obs)) continue;
+        seen.add(obs);
+        if (!obs.isBrick && !obs.isDestructible) continue;
+        const closestX = Math.max(obs.left, Math.min(x, obs.right));
+        const closestY = Math.max(obs.top, Math.min(y, obs.bottom));
+        const dx = x - closestX;
+        const dy = y - closestY;
+        if (dx * dx + dy * dy <= radiusSq) {
+            unique.push(obs);
+        }
+    }
+
+    let destroyedCount = 0;
+    for (let i = 0; i < unique.length; i++) {
+        const obs = unique[i];
+        const obsIdx = gameState.obstacles.indexOf(obs);
+        if (obsIdx === -1) continue;
+        obs.health = 0;
+        if (typeof BRICK_SYSTEM !== 'undefined') {
+            BRICK_SYSTEM.createBrickImpactEffect(obs.x, obs.y, BRICK_SYSTEM.BRICK_HEALTH);
+            BRICK_SYSTEM.destroyBrick(obs, obsIdx);
+        } else {
+            if (obs.element && obs.element.parentNode) {
+                obs.element.remove();
+            }
+            gameState.obstacles.splice(obsIdx, 1);
+            if (typeof obstacleGrid !== 'undefined' && obstacleGrid.removeObstacle) {
+                obstacleGrid.removeObstacle(obs);
+            }
+        }
+        destroyedCount++;
+    }
+    return destroyedCount;
+}
+
+function showAcidDamageIndicator(x, y, damage) {
+    if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+        for (let i = 0; i < 6; i++) {
+            const ang = Math.random() * Math.PI * 2;
+            const spd = 25 + Math.random() * 45;
+            CANVAS_RENDER.spawnParticle({
+                x, y,
+                vx: Math.cos(ang) * spd,
+                vy: Math.sin(ang) * spd,
+                life: 0.38,
+                size: 2 + Math.random() * 1.5,
+                color: '#a8ff00'
+            });
+        }
+    }
+    const indicator = document.createElement('div');
+    indicator.className = 'directed-damage-indicator';
+    indicator.textContent = `-${damage}`;
+    indicator.style.cssText = `left:${x}px;top:${y - 18}px;color:#b7ff00;`;
+    worldContainer.appendChild(indicator);
+    setTimeout(() => {
+        if (indicator.parentNode) indicator.remove();
+    }, 900);
+}
+
+function spawnAcidPool(x, y, corrosionRadius) {
+    if (!Array.isArray(gameState.acidPools)) gameState.acidPools = [];
+    const acidCfg = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC)
+        ? BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC.acid
+        : { poolDurationMs: 3200, poolRadius: 22, wallCorrosionRadius: 20 };
+    const radius = acidCfg.poolRadius || 22;
+    const now = Date.now();
+    const shape = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.createAcidPoolShape)
+        ? BLUE_BEAST_LOGIC.createAcidPoolShape(radius)
+        : null;
+
+    createAcidImpactEffect(x, y, 12);
+    spawnPermanentAcidStains(x, y, radius);
+    corrodeDestructibleObstacles(x, y, Number.isFinite(corrosionRadius) ? corrosionRadius : (acidCfg.wallCorrosionRadius || 20));
+
+    gameState.acidPools.push({
+        x,
+        y,
+        radius,
+        duration: acidCfg.poolDurationMs || 3200,
+        expiresAt: now + (acidCfg.poolDurationMs || 3200),
+        nextTickAt: now + 220,
+        nextWallCheckAt: now + 200,
+        nextWaveAt: now + 180,
+        shape
+    });
+    if (gameState.acidPools.length > 36) {
+        gameState.acidPools.shift();
+    }
+}
+
+function updateAcidSpits(deltaTime) {
+    const now = Date.now();
+    const frameScale = Math.min(Math.max((deltaTime || 0.016) * 60, 0.2), 2.5);
+    const invulnerable = Boolean(
+        gameState.blackTurboActive ||
+        (gameState.spawnInvulnerableUntil && now < gameState.spawnInvulnerableUntil)
+    );
+    const acidCfg = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC)
+        ? BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC.acid
+        : { poolTickMs: 550, poolDamage: 2, wallCorrosionRadius: 20 };
+
+    if (Array.isArray(gameState.acidSpits) && gameState.acidSpits.length > 0) {
+        for (let i = gameState.acidSpits.length - 1; i >= 0; i--) {
+            const spit = gameState.acidSpits[i];
+            spit.prevX = spit.x;
+            spit.prevY = spit.y;
+            const stepX = spit.vx * frameScale;
+            const stepY = spit.vy * frameScale;
+            spit.x += stepX;
+            spit.y += stepY;
+            spit.traveled += Math.hypot(stepX, stepY);
+
+            let hitObstacle = null;
+            let bestT = 2;
+            const midX = (spit.prevX + spit.x) * 0.5;
+            const midY = (spit.prevY + spit.y) * 0.5;
+            const searchR = Math.hypot(stepX, stepY) * 0.5 + (spit.radius || 5) + 45;
+            const nearbyObstacles = (typeof obstacleGrid !== 'undefined' && obstacleGrid && obstacleGrid.getNearbyObstacles)
+                ? obstacleGrid.getNearbyObstacles(midX, midY, searchR)
+                : (gameState.obstacles || []);
+            const pad = Math.max(3, (spit.radius || 5) * 0.75);
+
+            for (let o = 0; o < nearbyObstacles.length; o++) {
+                const obs = nearbyObstacles[o];
+                if (!obs || (!obs.isBlack && !obs.isDestructible && !obs.isBrick)) continue;
+                const t = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.segmentHitsRect)
+                    ? BLUE_BEAST_LOGIC.segmentHitsRect(spit.prevX, spit.prevY, spit.x, spit.y, obs, pad)
+                    : segmentRectEnterTime(spit.prevX, spit.prevY, spit.x, spit.y, obs.left - pad, obs.top - pad, obs.right + pad, obs.bottom + pad);
+                if (t >= 0 && t < bestT) {
+                    bestT = t;
+                    hitObstacle = obs;
+                }
+            }
+
+            if (hitObstacle) {
+                const hitX = spit.prevX + (spit.x - spit.prevX) * bestT;
+                const hitY = spit.prevY + (spit.y - spit.prevY) * bestT;
+                if (hitObstacle.isBrick || hitObstacle.isDestructible) {
+                    const hitIdx = gameState.obstacles.indexOf(hitObstacle);
+                    if (hitIdx !== -1) {
+                        hitObstacle.health = 0;
+                        if (typeof BRICK_SYSTEM !== 'undefined') {
+                            BRICK_SYSTEM.createBrickImpactEffect(hitObstacle.x, hitObstacle.y, BRICK_SYSTEM.BRICK_HEALTH);
+                            BRICK_SYSTEM.destroyBrick(hitObstacle, hitIdx);
+                        } else {
+                            if (hitObstacle.element && hitObstacle.element.parentNode) {
+                                hitObstacle.element.remove();
+                            }
+                            gameState.obstacles.splice(hitIdx, 1);
+                            if (typeof obstacleGrid !== 'undefined' && obstacleGrid.removeObstacle) {
+                                obstacleGrid.removeObstacle(hitObstacle);
+                            }
+                        }
+                    }
+                }
+                spawnAcidPool(hitX, hitY, acidCfg.wallCorrosionRadius || 20);
+                gameState.acidSpits.splice(i, 1);
+                continue;
+            }
+
+            if (!invulnerable && gameState.gameActive && gameState.playerLives > 0) {
+                const hitDist = 10 + (spit.radius || 5);
+                const dx = gameState.playerX - spit.x;
+                const dy = gameState.playerY - spit.y;
+                if (dx * dx + dy * dy < hitDist * hitDist) {
+                    const dmg = spit.damage || 3;
+                    gameState.playerLives -= dmg;
+                    if (window.SOUND_SYSTEM) {
+                        SOUND_SYSTEM.play('player_damage', 0.45, 0.95 + Math.random() * 0.2);
+                    }
+                    updateHealthBar();
+                    showAcidDamageIndicator(gameState.playerX, gameState.playerY, dmg);
+                    spawnAcidPool(spit.x, spit.y, acidCfg.wallCorrosionRadius || 20);
+                    gameState.acidSpits.splice(i, 1);
+                    if (gameState.playerLives <= 0) {
+                        endGame();
+                        return;
+                    }
+                    continue;
+                }
+            }
+
+            if (spit.traveled >= (spit.maxDist || 420)) {
+                spawnAcidPool(spit.x, spit.y, acidCfg.wallCorrosionRadius || 20);
+                gameState.acidSpits.splice(i, 1);
+            }
+        }
+    }
+
+    if (Array.isArray(gameState.acidPools) && gameState.acidPools.length > 0) {
+        for (let i = gameState.acidPools.length - 1; i >= 0; i--) {
+            const pool = gameState.acidPools[i];
+            if (now >= pool.expiresAt) {
+                gameState.acidPools.splice(i, 1);
+                continue;
+            }
+            if (now >= (pool.nextWallCheckAt || 0)) {
+                pool.nextWallCheckAt = now + 220;
+                corrodeDestructibleObstacles(pool.x, pool.y, (pool.radius || 22) * 0.95);
+            }
+            if (now >= (pool.nextWaveAt || 0)) {
+                pool.nextWaveAt = now + 210;
+                if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+                    const colors = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.ACID_ORGANIC_COLORS)
+                        ? BLUE_BEAST_LOGIC.ACID_ORGANIC_COLORS
+                        : ['#8cff00', '#a8ff00', '#6ee600', '#c8ff4d'];
+                    for (let w = 0; w < 4; w++) {
+                        const ang = Math.random() * Math.PI * 2;
+                        const spd = 12 + Math.random() * 34;
+                        CANVAS_RENDER.spawnParticle({
+                            x: pool.x + (Math.random() - 0.5) * (pool.radius || 22) * 0.7,
+                            y: pool.y + (Math.random() - 0.5) * (pool.radius || 22) * 0.7,
+                            vx: Math.cos(ang) * spd,
+                            vy: Math.sin(ang) * spd,
+                            life: 0.32 + Math.random() * 0.28,
+                            size: 1.2 + Math.random() * 2.0,
+                            color: colors[w % colors.length],
+                            gravity: 10,
+                            shape: 'circle',
+                            alphaDecay: 0.8
+                        });
+                    }
+                }
+            }
+            if (!invulnerable && gameState.gameActive && gameState.playerLives > 0 && now >= pool.nextTickAt) {
+                const dx = gameState.playerX - pool.x;
+                const dy = gameState.playerY - pool.y;
+                const hitR = (pool.radius || 22) + 8;
+                if (dx * dx + dy * dy < hitR * hitR) {
+                    const dmg = acidCfg.poolDamage || 2;
+                    gameState.playerLives -= dmg;
+                    pool.nextTickAt = now + (acidCfg.poolTickMs || 550);
+                    if (window.SOUND_SYSTEM) {
+                        SOUND_SYSTEM.play('player_damage', 0.35, 1.0 + Math.random() * 0.15);
+                    }
+                    updateHealthBar();
+                    showAcidDamageIndicator(gameState.playerX, gameState.playerY, dmg);
+                    if (gameState.playerLives <= 0) {
+                        endGame();
+                        return;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2622,7 +3196,7 @@ function updateEnemies(deltaTime) {
     for (let i = 0; i < activeEnemies.length; i++) {
         const enemy = activeEnemies[i];
         
-        if (enemy.element && !enemy.element.classList.contains('dead-fuxia') && !enemy.element.classList.contains('dead-green')) {
+        if (enemy.element && !enemy.element.classList.contains('dead-fuxia') && !enemy.element.classList.contains('dead-green') && !enemy.element.classList.contains('dead-blue')) {
             // Con canvas render: NO escribir al DOM (el canvas lo dibuja)
             if (!(USE_CANVAS_RENDER && window.CANVAS_RENDER)) {
                 if (gameState.useRenderBatching && window.RENDER_BATCH) {
@@ -2635,7 +3209,7 @@ function updateEnemies(deltaTime) {
             }
         }
         
-        if (enemy.type === 'green' && enemy.active) {
+        if ((enemy.type === 'green' || enemy.type === 'blue') && enemy.active) {
             TENTACLE_SYSTEM.updateTentacles(enemy, deltaTime);
         }
         
@@ -2650,6 +3224,41 @@ function updateEnemies(deltaTime) {
         const collisionDistance = 12 + enemy.radius;
         
         if (dx * dx + dy * dy < collisionDistance * collisionDistance) {
+            if (enemy.type === 'blue') {
+                const now = Date.now();
+                if (now >= (enemy.nextContactDamageAt || 0)) {
+                    const contactDmg = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC)
+                        ? BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC.contactDamage
+                        : 15;
+                    const cooldown = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC)
+                        ? BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC.contactCooldownMs
+                        : 700;
+                    enemy.nextContactDamageAt = now + cooldown;
+                    gameState.playerLives -= contactDmg;
+                    if (window.SOUND_SYSTEM) {
+                        SOUND_SYSTEM.play('player_damage', 0.65, 0.85 + Math.random() * 0.2);
+                    }
+                    updateHealthBar();
+                    player.style.opacity = '0.5';
+                    setTimeout(() => {
+                        if (gameState.gameActive) player.style.opacity = '1';
+                    }, 220);
+
+                    const dist = Math.hypot(dx, dy) || 1;
+                    const kbX = gameState.playerX + (dx / dist) * 26;
+                    const kbY = gameState.playerY + (dy / dist) * 26;
+                    if (typeof checkPlayerCollisionAtPosition === 'function') {
+                        const safeCheck = checkPlayerCollisionAtPosition(kbX, kbY, gameState.playerX, gameState.playerY);
+                        gameState.playerX = safeCheck.collided ? safeCheck.safeX : kbX;
+                        gameState.playerY = safeCheck.collided ? safeCheck.safeY : kbY;
+                    }
+                    if (gameState.playerLives <= 0) {
+                        endGame();
+                    }
+                }
+                break;
+            }
+
             if (enemy.type === 'green') {
                 TENTACLE_SYSTEM.removeAllTentaclesForEnemy(enemy.id);
                 gameState.playerLives = 0;
@@ -2737,6 +3346,10 @@ function endGame() {
     }
     gameState.blackTurboActive = false;
     gameState.bluePlayerActive = false;
+    gameState.blueEnemiesCount = 0;
+    gameState.lastBlueAlertAt = 0;
+    gameState.acidSpits = [];
+    gameState.acidPools = [];
     if (player) {
         player.classList.remove('black-turbo', 'blue-player', 'turbo-active');
     }
@@ -3096,5 +3709,7 @@ function startBlackTurbo() {
             playerEl.classList.remove('black-turbo');
             playerEl.classList.add('blue-player');
         }
+
+        ensureBlueEnemiesPack();
     }, 25000);
 }

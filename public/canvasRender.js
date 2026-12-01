@@ -73,6 +73,8 @@
             switch (type) {
                 case 'fuchsia':
                     r = 20; color = '#ff00ff'; rgb = '255,0,255'; spread = 11; break;
+                case 'blue':
+                    r = 45; color = '#1e6cff'; rgb = '30,108,255'; spread = 15; break;
                 case 'green':
                     r = 80; color = '#00ff00'; rgb = '0,255,0'; spread = 20; break;
                 default:
@@ -104,6 +106,19 @@
             octx.beginPath();
             octx.arc(cx, cy, r, 0, Math.PI * 2);
             octx.fill();
+
+            if (type === 'blue') {
+                octx.strokeStyle = 'rgba(128, 229, 255, 0.75)';
+                octx.lineWidth = 2;
+                octx.beginPath();
+                octx.arc(cx, cy, r - 1.5, 0, Math.PI * 2);
+                octx.stroke();
+
+                octx.fillStyle = '#083b99';
+                octx.beginPath();
+                octx.arc(cx, cy, r * 0.42, 0, Math.PI * 2);
+                octx.fill();
+            }
 
             const entry = { canvas: off, half: r + pad };
             this._enemySprites[type] = entry;
@@ -150,9 +165,11 @@
 
                     const sx0 = segs[0].x - camX;
                     const sy0 = segs[0].y - camY;
-                    if (sx0 < -140 || sx0 > maxX || sy0 < -140 || sy0 > maxY) continue;
+                    const cullPad = tentacle.enemyType === 'blue' ? 240 : 140;
+                    if (sx0 < -cullPad || sx0 > this.logicalW + cullPad || sy0 < -cullPad || sy0 > this.logicalH + cullPad) continue;
 
                     const grabbing = tentacle.isGrabbing;
+                    const isBlue = tentacle.enemyType === 'blue';
 
                     // Conector orgánico suave entre segmentos para enfatizar la onda
                     if (segs.length > 1) {
@@ -161,8 +178,10 @@
                         for (let i = 1; i < segs.length; i++) {
                             ctx.lineTo(segs[i].x - camX, segs[i].y - camY);
                         }
-                        ctx.strokeStyle = grabbing ? 'rgba(255,153,0,0.45)' : 'rgba(0,220,0,0.38)';
-                        ctx.lineWidth = 3;
+                        ctx.strokeStyle = grabbing
+                            ? 'rgba(255,153,0,0.45)'
+                            : (isBlue ? 'rgba(0,185,255,0.45)' : 'rgba(0,220,0,0.38)');
+                        ctx.lineWidth = isBlue ? 3.5 : 3;
                         ctx.lineCap = 'round';
                         ctx.lineJoin = 'round';
                         ctx.stroke();
@@ -179,6 +198,8 @@
 
                         if (grabbing) {
                             ctx.fillStyle = i === 0 ? '#ff9900' : (i < segs.length - 1 ? '#ffaa22' : '#ffcc55');
+                        } else if (isBlue) {
+                            ctx.fillStyle = i === 0 ? '#0077ff' : (i < segs.length - 1 ? '#00bfff' : '#7be8ff');
                         } else if (i === 0) {
                             ctx.fillStyle = '#00ee00';
                         } else if (i < segs.length - 1) {
@@ -193,6 +214,153 @@
                     }
                 }
             });
+        },
+
+        drawAcidPools() {
+            const pools = gameState.acidPools;
+            if (!pools || pools.length === 0) return;
+            const ctx = this.ctx;
+            const now = this._frameNow;
+
+            for (let i = 0; i < pools.length; i++) {
+                const pool = pools[i];
+                const pos = this.worldToScreen(pool.x, pool.y);
+                const r = pool.radius || 22;
+                if (pos.sx + r * 2 < -15 || pos.sx - r * 2 > this.logicalW + 15 ||
+                    pos.sy + r * 2 < -15 || pos.sy - r * 2 > this.logicalH + 15) continue;
+
+                if (!pool.shape && typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.createAcidPoolShape) {
+                    pool.shape = BLUE_BEAST_LOGIC.createAcidPoolShape(r);
+                }
+
+                const remainingRatio = Math.max(0, Math.min(1, (pool.expiresAt - now) / (pool.duration || 3200)));
+                const alpha = 0.72 * Math.min(1, remainingRatio * 2);
+                const shape = pool.shape;
+
+                ctx.save();
+                // Suave halo difuso sin líneas sólidas
+                ctx.globalAlpha = alpha * 0.2;
+                ctx.fillStyle = '#8cff00';
+                ctx.beginPath();
+                ctx.arc(pos.sx, pos.sy, r * 1.05, 0, Math.PI * 2);
+                ctx.fill();
+
+                if (shape && shape.clusters) {
+                    for (let c = 0; c < shape.clusters.length; c++) {
+                        const cl = shape.clusters[c];
+                        const drift = 0.88 + 0.14 * Math.sin(now * 0.011 + cl.phase);
+                        const cx = pos.sx + Math.cos(cl.angle + Math.sin(now * 0.004 + cl.phase) * 0.12) * cl.dist * drift;
+                        const cy = pos.sy + Math.sin(cl.angle + Math.cos(now * 0.004 + cl.phase) * 0.12) * cl.dist * drift;
+                        ctx.globalAlpha = alpha * (cl.alpha || 0.35);
+                        ctx.fillStyle = cl.color || '#9eff00';
+                        ctx.beginPath();
+                        ctx.arc(cx, cy, cl.radius * (0.9 + 0.15 * Math.sin(now * 0.014 + cl.phase)), 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                }
+
+                if (shape && shape.satellites) {
+                    for (let s = 0; s < shape.satellites.length; s++) {
+                        const sat = shape.satellites[s];
+                        const pulseDist = sat.dist * (0.94 + 0.08 * Math.sin(now * 0.013 + sat.phase));
+                        const sx = pos.sx + Math.cos(sat.angle) * pulseDist;
+                        const sy = pos.sy + Math.sin(sat.angle) * pulseDist;
+                        ctx.globalAlpha = alpha * 0.55;
+                        ctx.fillStyle = sat.color || '#a8ff00';
+                        ctx.beginPath();
+                        ctx.arc(sx, sy, sat.radius, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                }
+                ctx.restore();
+            }
+        },
+
+        drawAcidSpits() {
+            const spits = gameState.acidSpits;
+            if (!spits || spits.length === 0) return;
+            const ctx = this.ctx;
+            const now = this._frameNow;
+
+            for (let i = 0; i < spits.length; i++) {
+                const s = spits[i];
+                const pos = this.worldToScreen(s.x, s.y);
+                if (pos.sx < -32 || pos.sx > this.logicalW + 32 ||
+                    pos.sy < -32 || pos.sy > this.logicalH + 32) continue;
+
+                const ang = s.angle !== undefined ? s.angle : Math.atan2(s.vy, s.vx);
+                const r = s.radius || 5;
+                const tailScale = s.tailScale || 2.6;
+                const widthScale = s.widthScale || 0.95;
+                const asym = s.asymmetry || 0.18;
+                const bulge = s.bulgeOffset || 0;
+                const wPhase = s.wobblePhase || i * 1.3;
+                const wSpeed = s.wobbleSpeed || 0.022;
+                const wag = Math.sin(now * wSpeed + wPhase) * r * 0.36;
+                const wTop = r * widthScale * (1 + asym * 0.65);
+                const wBot = r * widthScale * (1 - asym * 0.65);
+                const tailX = -r * tailScale;
+                const noseX = r * 1.15;
+
+                ctx.save();
+                ctx.translate(pos.sx, pos.sy);
+                ctx.rotate(ang);
+
+                // Outer translucent irregular toxic drop aura
+                ctx.fillStyle = 'rgba(135, 255, 0, 0.34)';
+                ctx.beginPath();
+                ctx.moveTo(tailX * 1.15, wag * 1.15);
+                ctx.bezierCurveTo(
+                    -r * 0.6, wTop * 1.48,
+                    r * 0.95, wTop * 1.38,
+                    noseX * 1.16, bulge * r * 0.35
+                );
+                ctx.bezierCurveTo(
+                    r * 0.95, -wBot * 1.38,
+                    -r * 0.6, -wBot * 1.48,
+                    tailX * 1.15, wag * 1.15
+                );
+                ctx.closePath();
+                ctx.fill();
+
+                // Main irregular teardrop body
+                ctx.fillStyle = '#a4ff00';
+                ctx.beginPath();
+                ctx.moveTo(tailX, wag);
+                ctx.bezierCurveTo(
+                    -r * 0.45, wTop * 1.15,
+                    r * 0.85, wTop * 1.05,
+                    noseX, bulge * r * 0.25
+                );
+                ctx.bezierCurveTo(
+                    r * 0.85, -wBot * 1.05,
+                    -r * 0.45, -wBot * 1.15,
+                    tailX, wag
+                );
+                ctx.closePath();
+                ctx.fill();
+
+                // Trailing irregular micro-droplets behind the tail
+                const dots = s.trailDots;
+                if (dots && dots.length > 0) {
+                    ctx.fillStyle = 'rgba(178, 255, 36, 0.82)';
+                    for (let d = 0; d < dots.length; d++) {
+                        const dot = dots[d];
+                        const dx = -r * dot.dist;
+                        const dy = (dot.offset * r) + wag * 0.55;
+                        ctx.beginPath();
+                        ctx.arc(dx, dy, r * dot.size, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                }
+
+                // Bright wet specular core highlight near the front of the drop
+                ctx.fillStyle = '#f2ffb3';
+                ctx.beginPath();
+                ctx.ellipse(r * 0.36, -asym * r * 0.22, r * 0.42, r * 0.25, asym * 0.6, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
         },
     
         drawProjectile(p) {
@@ -350,11 +518,25 @@
             const ctx = this.ctx;
             for (let i = 0; i < stains.length; i++) {
                 const s = stains[i];
+                if (s.type === 'acid') {
+                    const sx = s.x - camX;
+                    if (sx < -15 || sx > maxX) continue;
+                    const sy = s.y - camY;
+                    if (sy < -15 || sy > maxY) continue;
+                    const r = (typeof s.size === 'number' ? s.size : 2.5) * 0.75;
+                    ctx.globalAlpha = typeof s.opacity === 'number' ? s.opacity : 0.25;
+                    ctx.fillStyle = s.color || '#8cff00';
+                    ctx.beginPath();
+                    ctx.arc(sx, sy, r, 0, Math.PI * 2);
+                    ctx.fill();
+                    continue;
+                }
                 if (s.type !== 'brick' && s.type !== 'brick-fragment') continue;
                 const sx = s.x - camX;
                 if (sx < -15 || sx > maxX) continue;
                 const sy = s.y - camY;
                 if (sy < -15 || sy > maxY) continue;
+                ctx.globalAlpha = 1;
                 let sz = s.size || 0.5;
                 sz = 2 + sz * 6;
                 if (s.grayValue === undefined) {
@@ -370,6 +552,7 @@
                     ctx.fill();
                 }
             }
+            ctx.globalAlpha = 1;
         },
     
         // ========== SISTEMA DE PARTÍCULAS ==========
@@ -483,6 +666,7 @@
             ctx.clearRect(0, 0, this.logicalW, this.logicalH);
     
             this.drawStains();
+            this.drawAcidPools();
             this.drawObstacles();
             this.drawTentacles();
     
@@ -503,6 +687,8 @@
                 }
                 this.drawProjectile(p);
             }
+
+            this.drawAcidSpits();
     
             this.drawParticles(deltaTime);
         },

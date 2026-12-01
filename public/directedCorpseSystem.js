@@ -1,12 +1,14 @@
 // ========== SISTEMA DE CADÁVERES CON SALPICADURA DIRECCIONAL ==========
 const DIRECTED_CORPSE_SYSTEM = {
     CORPSE_RADIUS: 20,
+    BLUE_CORPSE_RADIUS: 45,
     GREEN_CORPSE_RADIUS: 80,
     CORPSE_DURATION: 20000,
     DAMAGE_PER_SECOND: 2,
     DAMAGE_INTERVAL: 500,
     
     PARTICLE_COUNT: 80,
+    BLUE_PARTICLE_COUNT: 130,
     GREEN_PARTICLE_COUNT: 200,
     PARTICLE_SIZE: 2,
     GRAVITY: 0.15,
@@ -15,11 +17,17 @@ const DIRECTED_CORPSE_SYSTEM = {
     MIN_SPEED: 0.7,
     
     STAIN_COUNT: 25,
+    BLUE_STAIN_COUNT: 40,
     GREEN_STAIN_COUNT: 60,
     
     ORGANIC_COLORS: [
         '#ff6600', '#ff3300', '#cc5500', '#ff5500', '#dd4400',
         '#ff0066', '#cc0055', '#990044', '#ff3388', '#ff6b9d'
+    ],
+    
+    BLUE_ORGANIC_COLORS: [
+        '#1e90ff', '#00bfff', '#0077ff', '#33aaff', '#80e5ff',
+        '#0055cc', '#29b6f6', '#76ff03', '#9eff00', '#0099ff'
     ],
     
     GREEN_ORGANIC_COLORS: [
@@ -33,12 +41,14 @@ const DIRECTED_CORPSE_SYSTEM = {
     splashDamageTotal: 0,
     
     transformEnemyToCorpse(enemy, impactAngle) {
-        const isGreen = enemy.radius > 30;
+        const isGreen = enemy.type === 'green' || enemy.radius > 60;
+        const isBlue = !isGreen && enemy.type === 'blue';
+        const variant = isGreen ? 'green' : (isBlue ? 'blue' : 'fuchsia');
         
         const x = enemy.x;
         const y = enemy.y;
         
-        const corpseRadius = isGreen ? this.GREEN_CORPSE_RADIUS : this.CORPSE_RADIUS;
+        const corpseRadius = isGreen ? this.GREEN_CORPSE_RADIUS : (isBlue ? this.BLUE_CORPSE_RADIUS : this.CORPSE_RADIUS);
         
         const corpse = {
             id: `corpse_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
@@ -53,12 +63,14 @@ const DIRECTED_CORPSE_SYSTEM = {
             enemyElement: enemy.element,
             splashInterval: null,
             particleInterval: null,
-            isGreen: isGreen
+            isGreen: isGreen,
+            isBlue: isBlue,
+            variant: variant
         };
         
-        this.transformEnemyVisual(enemy, corpse, isGreen);
-        this.createStaticStains(corpse, isGreen);
-        this.startDirectedParticleSystem(corpse, isGreen);
+        this.transformEnemyVisual(enemy, corpse, isGreen, variant);
+        this.createStaticStains(corpse, isGreen, variant);
+        this.startDirectedParticleSystem(corpse, isGreen, variant);
         this.startContactDamageSystem(corpse);
         
         // SONIDO: Explosión orgánica al crear cadáver
@@ -68,7 +80,7 @@ const DIRECTED_CORPSE_SYSTEM = {
         
         this.activeCorpses.push(corpse);
         
-        const duration = isGreen ? this.CORPSE_DURATION * 1.5 : this.CORPSE_DURATION;
+        const duration = isGreen ? this.CORPSE_DURATION * 1.5 : (isBlue ? this.CORPSE_DURATION * 1.25 : this.CORPSE_DURATION);
         setTimeout(() => {
             this.removeOrganicCorpse(corpse);
         }, duration);
@@ -76,7 +88,7 @@ const DIRECTED_CORPSE_SYSTEM = {
         return corpse;
     },
     
-    transformEnemyVisual(enemy, corpse, isGreen) {
+    transformEnemyVisual(enemy, corpse, isGreen, variant = isGreen ? 'green' : 'fuchsia') {
         // Con canvas render el enemigo vivo no tiene div (element null):
         // el cadaver crea su propio div aca, solo en el momento de morir.
         let el = enemy.element;
@@ -89,10 +101,12 @@ const DIRECTED_CORPSE_SYSTEM = {
         }
         
         // Marca de estado: gameFunctions la usa para los chequeos de vivo/muerto.
-        enemy.deadClass = isGreen ? 'green' : 'fuxia';
+        enemy.deadClass = variant === 'green' ? 'green' : (variant === 'blue' ? 'blue' : 'fuxia');
         
-        if (isGreen) {
+        if (variant === 'green') {
             el.className = 'enemy dead-green';
+        } else if (variant === 'blue') {
+            el.className = 'enemy dead-blue';
         } else {
             el.className = 'enemy dead-fuxia';
         }
@@ -110,15 +124,16 @@ const DIRECTED_CORPSE_SYSTEM = {
     },
 
     
-    createStaticStains(corpse, isGreen) {
-        const stainCount = isGreen ? this.GREEN_STAIN_COUNT : this.STAIN_COUNT;
-        const colors = isGreen ? this.GREEN_ORGANIC_COLORS : this.ORGANIC_COLORS;
+    createStaticStains(corpse, isGreen, variant = isGreen ? 'green' : 'fuchsia') {
+        const isBlue = variant === 'blue';
+        const stainCount = isGreen ? this.GREEN_STAIN_COUNT : (isBlue ? this.BLUE_STAIN_COUNT : this.STAIN_COUNT);
+        const colors = isGreen ? this.GREEN_ORGANIC_COLORS : (isBlue ? this.BLUE_ORGANIC_COLORS : this.ORGANIC_COLORS);
         
         for (let i = 0; i < stainCount; i++) {
             const stain = document.createElement('div');
             stain.className = 'static-organic-stain';
             
-            const sizeMultiplier = isGreen ? 1.5 : 1;
+            const sizeMultiplier = isGreen ? 1.5 : (isBlue ? 1.25 : 1);
             const size = (Math.random() * 3 + 1) * sizeMultiplier;
             stain.style.width = `${size}px`;
             stain.style.height = `${size}px`;
@@ -129,7 +144,7 @@ const DIRECTED_CORPSE_SYSTEM = {
             stain.style.backgroundColor = color;
             stain.style.opacity = opacity.toString();
             
-            const distributionRadius = corpse.radius * (isGreen ? 2.0 : 1.5);
+            const distributionRadius = corpse.radius * (isGreen ? 2.0 : (isBlue ? 1.75 : 1.5));
             const angle = Math.random() * Math.PI * 2;
             const distance = Math.random() * distributionRadius;
             
@@ -150,7 +165,7 @@ const DIRECTED_CORPSE_SYSTEM = {
             const stainObj = {
                 element: stain,
                 createdAt: Date.now(),
-                type: isGreen ? 'corpse-green' : 'corpse-fuchsia',
+                type: isGreen ? 'corpse-green' : (isBlue ? 'corpse-blue' : 'corpse-fuchsia'),
                 x: stainX,
                 y: stainY,
                 size: size,
@@ -169,10 +184,11 @@ const DIRECTED_CORPSE_SYSTEM = {
         if (!container || !savedStain) return null;
 
         const isGreen = savedStain.type === 'corpse-green';
-        const fallbackColors = isGreen ? this.GREEN_ORGANIC_COLORS : this.ORGANIC_COLORS;
+        const isBlue = savedStain.type === 'corpse-blue';
+        const fallbackColors = isGreen ? this.GREEN_ORGANIC_COLORS : (isBlue ? this.BLUE_ORGANIC_COLORS : this.ORGANIC_COLORS);
         const size = typeof savedStain.size === 'number' && Number.isFinite(savedStain.size)
             ? savedStain.size
-            : (isGreen ? 3.5 : 2.5);
+            : (isGreen ? 3.5 : (isBlue ? 3.0 : 2.5));
         const color = savedStain.color || fallbackColors[0];
         const opacity = typeof savedStain.opacity === 'number' && Number.isFinite(savedStain.opacity)
             ? savedStain.opacity
@@ -198,7 +214,7 @@ const DIRECTED_CORPSE_SYSTEM = {
         const stainObj = {
             element: stain,
             createdAt: Date.now(),
-            type: isGreen ? 'corpse-green' : 'corpse-fuchsia',
+            type: isGreen ? 'corpse-green' : (isBlue ? 'corpse-blue' : 'corpse-fuchsia'),
             x: savedStain.x,
             y: savedStain.y,
             size: size,
@@ -212,14 +228,14 @@ const DIRECTED_CORPSE_SYSTEM = {
     },
     
     startDirectedParticleSystem(corpse, isGreen) {
-        const particleCount = isGreen ? this.GREEN_PARTICLE_COUNT : this.PARTICLE_COUNT;
+        const particleCount = isGreen ? this.GREEN_PARTICLE_COUNT : (corpse.isBlue ? this.BLUE_PARTICLE_COUNT : this.PARTICLE_COUNT);
         this.createInitialParticles(corpse, isGreen, particleCount);
         
         corpse.particleInterval = setInterval(() => {
             if (corpse.isActive) {
                 this.emitDirectedParticleWave(corpse, isGreen);
             }
-        }, isGreen ? 300 : 400);
+        }, isGreen ? 300 : (corpse.isBlue ? 340 : 400));
     },
     
     createInitialParticles(corpse, isGreen, particleCount) {
@@ -234,12 +250,12 @@ const DIRECTED_CORPSE_SYSTEM = {
         const particle = document.createElement('div');
         particle.className = 'directed-splash-particle';
         
-        const sizeMultiplier = isGreen ? 1.5 : 1;
+        const sizeMultiplier = isGreen ? 1.5 : (corpse.isBlue ? 1.25 : 1);
         const size = (Math.random() * 2 + 1) * sizeMultiplier;
         particle.style.width = `${size}px`;
         particle.style.height = `${size}px`;
         
-        const colors = isGreen ? this.GREEN_ORGANIC_COLORS : this.ORGANIC_COLORS;
+        const colors = isGreen ? this.GREEN_ORGANIC_COLORS : (corpse.isBlue ? this.BLUE_ORGANIC_COLORS : this.ORGANIC_COLORS);
         const colorIndex = Math.floor(Math.random() * colors.length);
         particle.style.backgroundColor = colors[colorIndex];
         
@@ -373,12 +389,12 @@ const DIRECTED_CORPSE_SYSTEM = {
         const particle = document.createElement('div');
         particle.className = 'directed-wave-particle';
         
-        const sizeMultiplier = isGreen ? 1.5 : 1;
+        const sizeMultiplier = isGreen ? 1.5 : (corpse.isBlue ? 1.25 : 1);
         const size = (Math.random() * 2 + 1) * sizeMultiplier;
         particle.style.width = `${size}px`;
         particle.style.height = `${size}px`;
         
-        const colors = isGreen ? this.GREEN_ORGANIC_COLORS : this.ORGANIC_COLORS;
+        const colors = isGreen ? this.GREEN_ORGANIC_COLORS : (corpse.isBlue ? this.BLUE_ORGANIC_COLORS : this.ORGANIC_COLORS);
         const colorIndex = Math.floor(Math.random() * colors.length);
         particle.style.backgroundColor = colors[colorIndex];
         particle.style.opacity = '0.9';
@@ -472,7 +488,7 @@ const DIRECTED_CORPSE_SYSTEM = {
             const damage = Math.ceil(baseDamage * directionFactor * (0.3 + proximityFactor * 0.7));
             
             this.applyDirectedSplashDamage(corpse, gameState.playerX, gameState.playerY, damage, isGreen);
-            this.createDirectedSplashEffect(gameState.playerX, gameState.playerY, damage, isGreen);
+            this.createDirectedSplashEffect(gameState.playerX, gameState.playerY, damage, isGreen, corpse.isBlue);
         }
     },
     
@@ -502,11 +518,11 @@ const DIRECTED_CORPSE_SYSTEM = {
         }
     },
     
-    createDirectedSplashEffect(x, y, damage, isGreen) {
+    createDirectedSplashEffect(x, y, damage, isGreen, isBlue = false) {
         const indicator = document.createElement('div');
         indicator.className = 'directed-damage-indicator';
         indicator.textContent = `-${damage}`;
-        const color = isGreen ? '#00ff00' : '#ff3300';
+        const color = isGreen ? '#00ff00' : (isBlue ? '#1e90ff' : '#ff3300');
         indicator.style.cssText = `
             left:${x}px;
             top:${y - 15}px;
@@ -522,8 +538,8 @@ const DIRECTED_CORPSE_SYSTEM = {
         
         document.getElementById('world-container').appendChild(indicator);
         
-        const particleCount = isGreen ? 12 : 8;
-        const particleColor = isGreen ? '#00ff00' : '#ff3300';
+        const particleCount = isGreen ? 12 : (isBlue ? 10 : 8);
+        const particleColor = isGreen ? '#00ff00' : (isBlue ? '#00bfff' : '#ff3300');
         
         for (let i = 0; i < particleCount; i++) {
             const impactParticle = document.createElement('div');
@@ -641,7 +657,7 @@ const DIRECTED_CORPSE_SYSTEM = {
             gameState.pestilenceDamageReceived = (gameState.pestilenceDamageReceived || 0) + damage;
             
             updateHealthBar();
-            this.createContactDamageEffect(playerX, playerY, corpse.isGreen);
+            this.createContactDamageEffect(playerX, playerY, corpse.isGreen, corpse.isBlue);
             
             this.lastDamageTime = now;
             
@@ -651,12 +667,12 @@ const DIRECTED_CORPSE_SYSTEM = {
         }
     },
     
-    createContactDamageEffect(x, y, isGreen) {
+    createContactDamageEffect(x, y, isGreen, isBlue = false) {
         const indicator = document.createElement('div');
         indicator.className = 'directed-damage-indicator';
         const damage = isGreen ? 3 : 2;
         indicator.textContent = `-${damage}`;
-        const color = isGreen ? '#00ff00' : '#ff0066';
+        const color = isGreen ? '#00ff00' : (isBlue ? '#1e90ff' : '#ff0066');
         indicator.style.cssText = `left:${x}px;top:${y - 20}px;color:${color};`;
         document.getElementById('world-container').appendChild(indicator);
         

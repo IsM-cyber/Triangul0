@@ -237,5 +237,89 @@ test('bluePlayerActive persists on manual G save and resets on Game Over', () =>
   assert.equal(afterDeath.savedRun.blackTurboActive, false);
 });
 
+test('corpse-blue stains and blueHits persist cleanly across save and load', () => {
+  const existing = createInitialProfile('blue_slayer', 'SEED-9');
+  const { world, savedRun } = buildSaveSnapshot(
+    {
+      bluePlayerActive: true,
+      blueHits: 3,
+      permanentStains: [
+        { type: 'corpse-blue', x: 1120, y: 980, size: 3.4, color: '#1e90ff', opacity: 0.3 },
+      ],
+    },
+    existing.world,
+  );
+  assert.equal(world.permanentStains.length, 1);
+  assert.equal(world.permanentStains[0].type, 'corpse-blue');
+  assert.equal(savedRun.blueHits, 3);
 
+  const hydrated = buildHydratedLoadState({ ...existing, world, savedRun });
+  assert.equal(hydrated.blueHits, 3);
+  assert.equal(hydrated.permanentStains[0].type, 'corpse-blue');
+});
 
+test('bestiAzul rules: only spawns when blue, intermediate size, longer tentacles, faster pursuit, 3-glob acid spit', async () => {
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const {
+    BLUE_BEAST_SPEC,
+    shouldSpawnBlueBeast,
+    getBlueBeastRegionPool,
+    isBlueSpawnSeparated,
+    segmentHitsRect,
+    computeBlueBeastVelocity,
+    createAcidSpitVolley,
+    createAcidPoolShape,
+    createPermanentAcidStains,
+  } = require('../../public/blueBeastLogic.js');
+
+  assert.equal(BLUE_BEAST_SPEC.maxCount, 10);
+  assert.equal(shouldSpawnBlueBeast({ bluePlayerActive: false, blueEnemiesCount: 0 }), false);
+  assert.equal(shouldSpawnBlueBeast({ bluePlayerActive: true, blueEnemiesCount: 0 }), true);
+  assert.equal(shouldSpawnBlueBeast({ bluePlayerActive: true, blueEnemiesCount: 9 }), true);
+  assert.equal(shouldSpawnBlueBeast({ bluePlayerActive: true, blueEnemiesCount: 10 }), false);
+
+  const regionPool = getBlueBeastRegionPool(1, 1);
+  assert.equal(regionPool.length, 9);
+  assert.equal(isBlueSpawnSeparated(900, 900, 900, 900, []), false);
+  assert.equal(isBlueSpawnSeparated(1200, 900, 900, 900, [{ x: 1220, y: 920 }]), false);
+  assert.equal(isBlueSpawnSeparated(1200, 900, 900, 900, [{ x: 1500, y: 1200 }]), true);
+
+  assert.ok(BLUE_BEAST_SPEC.radius > 20 && BLUE_BEAST_SPEC.radius < 80);
+  assert.ok(BLUE_BEAST_SPEC.tentacles.length > 60);
+  assert.ok(BLUE_BEAST_SPEC.tentacles.count >= 6);
+  assert.ok(BLUE_BEAST_SPEC.tentacles.reactionDistance > 300);
+  assert.ok(BLUE_BEAST_SPEC.baseSpeed > 5.0);
+
+  const enemy = { x: 100, y: 100, nextLungeAt: 0, lungeUntil: 0 };
+  const vel = computeBlueBeastVelocity(enemy, 300, 100, 3, 0, 1000);
+  const speed = Math.hypot(vel.vx, vel.vy);
+  assert.equal(vel.isLunging, true);
+  assert.ok(speed > 5.0);
+
+  const volley = createAcidSpitVolley(100, 100, BLUE_BEAST_SPEC.radius, 300, 100, 1000);
+  assert.equal(volley.length, 3);
+  assert.ok(volley[1].vx > BLUE_BEAST_SPEC.lungeSpeed);
+  assert.ok(volley[1].damage > 0);
+  assert.ok(volley[0].tailScale > 1.8);
+  assert.ok(Array.isArray(volley[0].trailDots) && volley[0].trailDots.length >= 2);
+
+  // Swept collision catches fast acid crossing a thin 2px brick wall
+  const thinBrick = { left: 200, right: 202, top: 80, bottom: 120 };
+  const hitT = segmentHitsRect(190, 100, 212, 100, thinBrick, 5);
+  assert.ok(hitT >= 0 && hitT < 1);
+  assert.equal(segmentHitsRect(190, 200, 212, 200, thinBrick, 5), -1);
+
+  const poolShape = createAcidPoolShape(22);
+  assert.ok(Array.isArray(poolShape.clusters) && poolShape.clusters.length >= 8);
+  assert.ok(Array.isArray(poolShape.satellites) && poolShape.satellites.length >= 5);
+
+  const stains = createPermanentAcidStains(500, 500, 22);
+  assert.ok(stains.length >= 12 && stains.length <= 20);
+  assert.equal(stains.every((s: { type: string }) => s.type === 'acid'), true);
+
+  const profile = createInitialProfile('acid_saver', 'SEED-ACID');
+  const saved = buildSaveSnapshot({ permanentStains: stains }, profile.world);
+  assert.equal(saved.world.permanentStains.length, stains.length);
+  assert.equal(saved.world.permanentStains[0].type, 'acid');
+});

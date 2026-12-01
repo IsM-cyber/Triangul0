@@ -1078,6 +1078,61 @@ body {
     }
 }
 
+.enemy.dead-blue {
+    width: 90px;
+    height: 90px;
+    background-color: rgba(30, 144, 255, 0.45);
+    box-shadow:
+        0 0 16px rgba(0, 191, 255, 0.55),
+        inset 0 0 14px rgba(128, 229, 255, 0.35);
+    opacity: 0.85;
+    mix-blend-mode: normal;
+    z-index: 4;
+    border-radius: 50%;
+    transition: all 0.5s ease;
+    filter: blur(0.4px);
+    border: 2px solid rgba(128, 229, 255, 0.45);
+    animation: deadBluePulse 4s infinite alternate ease-in-out;
+}
+
+@keyframes deadBluePulse {
+    0% {
+        opacity: 0.75;
+        transform: scale(1);
+    }
+    100% {
+        opacity: 0.9;
+        transform: scale(1.03);
+    }
+}
+
+.dead-blue::before,
+.dead-blue::after {
+    content: '';
+    position: absolute;
+    border-radius: 50%;
+    animation: greenInternalPulse 7s infinite alternate ease-in-out;
+}
+
+.dead-blue::before {
+    width: 14px;
+    height: 14px;
+    background: radial-gradient(circle, #80e5ff 0%, #1e90ff 55%, #0044aa 100%);
+    top: 22px;
+    left: 22px;
+    box-shadow: 0 0 8px rgba(128, 229, 255, 0.75);
+}
+
+.dead-blue::after {
+    width: 11px;
+    height: 11px;
+    background: radial-gradient(circle, #b7ff00 0%, #00bfff 60%, #0055cc 100%);
+    top: 56px;
+    left: 56px;
+    box-shadow: 0 0 7px rgba(183, 255, 0, 0.6);
+    animation-delay: 3s;
+}
+
 /* Círculos internos para cadáver verde */
 .dead-green::before,
 .dead-green::after {
@@ -1198,6 +1253,14 @@ body {
     background-color: #ff00ff;
     animation: specialPulse 1.5s infinite alternate;
     z-index: 25
+}
+
+.enemy.blue {
+    width: 90px;
+    height: 90px;
+    background-color: #1e6cff;
+    animation: specialPulse 1.6s infinite alternate;
+    z-index: 28
 }
 
 .enemy.green {
@@ -1417,6 +1480,22 @@ body {
     opacity: 0
 }
 
+.blue-event-notification {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    color: #00c3ff;
+    font-size: 30px;
+    font-weight: bold;
+    text-shadow: 0 0 12px #1e90ff, 0 0 28px #00bfff, 0 0 42px #0066ff;
+    animation: blueNotificationPulse 1.4s infinite alternate;
+    z-index: 30;
+    text-align: center;
+    pointer-events: none;
+    opacity: 0
+}
+
 @keyframes notificationPulse {
     0% {
         opacity: 0.8;
@@ -1437,6 +1516,18 @@ body {
         opacity: 1;
         transform: translate(-50%, -50%) scale(1.2);
         text-shadow: 0 0 20px #00ff00, 0 0 40px #00ff00, 0 0 60px #00ff00
+    }
+}
+
+@keyframes blueNotificationPulse {
+    0% {
+        opacity: 0.82;
+        transform: translate(-50%, -50%) scale(1)
+    }
+    100% {
+        opacity: 1;
+        transform: translate(-50%, -50%) scale(1.18);
+        text-shadow: 0 0 18px #00bfff, 0 0 36px #1e90ff, 0 0 54px #0055ff
     }
 }
 
@@ -1589,6 +1680,11 @@ body {
 .green-explosion {
     background: radial-gradient(circle, #00ff00 0%, #33ff33 30%, #66ff66 60%, transparent 80%);
     box-shadow: 0 0 40px #00ff00, 0 0 80px #00ff00
+}
+
+.blue-explosion {
+    background: radial-gradient(circle, #80e5ff 0%, #1e90ff 35%, #0055cc 65%, transparent 82%);
+    box-shadow: 0 0 35px #1e90ff, 0 0 70px #00bfff
 }
 
 .orange-explosion {
