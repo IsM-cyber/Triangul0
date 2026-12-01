@@ -1,0 +1,6 @@
+{
+  "name": "Triangul0",
+  "description": "Juego arcade de acción infinita con exploración procedural de regiones, cuentas de usuario y persistencia en la nube.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
