@@ -271,8 +271,19 @@
         COOLDOWN_SYSTEM.init();
         RUBBLE_SYSTEM.reset();
 
-        // SONIDO: Detener turbo al reiniciar
-        if (window.SOUND_SYSTEM) SOUND_SYSTEM.stop('turbo_on');
+        // SONIDO: Limpiar sonidos activos y voces acumuladas al iniciar/reiniciar
+        clearActiveInputs();
+        if (window.SOUND_SYSTEM) {
+            if (typeof SOUND_SYSTEM.stopAll === 'function') {
+                SOUND_SYSTEM.stopAll();
+            } else {
+                SOUND_SYSTEM.stop('turbo_on');
+            }
+            if (typeof SOUND_SYSTEM.ensureContextRunning === 'function') {
+                SOUND_SYSTEM.ensureContextRunning();
+            }
+        }
+        loadGameSounds();
         DIRECTED_CORPSE_SYSTEM.clearAllCorpses();
         TENTACLE_SYSTEM.clearAllTentacles();
 
@@ -443,93 +454,97 @@
         let _pausedFrameRendered = false;
     
         function gameLoop(timestamp) {
-                    if (!lastTime) lastTime = timestamp;
-                    const rawDeltaTime = (timestamp - lastTime) / 1000;
-                    const deltaTime = Math.min(Math.max(rawDeltaTime, 0), 0.05);
-                    lastTime = timestamp;
-                    window._triangul0FrameId = (window._triangul0FrameId || 0) + 1;
-       
-                    if (gameState.gameStarted && gameState.gameActive && !gameState.isPaused) {
-                        _pausedFrameRendered = false;
-                        updateTurbo();
-                        updatePlayerPosition();
-                        updateProjectiles();
-                        updateEnemies(deltaTime);
-                        if (typeof updateAcidSpits === 'function') {
-                            updateAcidSpits(deltaTime);
-                        }
-           
-                        updateDynamicLoading();
-           
-                        // Verificar aislamiento (burbuja) periódicamente
-                        if (!window.lastIsolationCheck || timestamp - window.lastIsolationCheck > 3000) {
-                            window.lastIsolationCheck = timestamp;
-                            if (typeof detectIsolation === 'function') {
-                                detectIsolation();
-                            }
-                        }
-           
-                        if (shouldCreateGreenEnemy() && gameState.greenEnemiesCount === 0) {
-                            createGreenEnemy();
-                        }
+            try {
+                if (!lastTime) lastTime = timestamp;
+                const rawDeltaTime = (timestamp - lastTime) / 1000;
+                const deltaTime = Math.min(Math.max(rawDeltaTime, 0), 0.05);
+                lastTime = timestamp;
+                window._triangul0FrameId = (window._triangul0FrameId || 0) + 1;
 
-                        if (typeof shouldCreateBlueEnemy === 'function' && shouldCreateBlueEnemy()) {
-                            if (typeof ensureBlueEnemiesPack === 'function') {
-                                ensureBlueEnemiesPack();
-                            } else {
-                                createBlueEnemy();
-                            }
-                        }
-           
-                        if (Math.random() < 0.01) {
-                            cleanupOldStains();
-                        }
-
-                        syncBodyTelemetry();
+                if (gameState.gameStarted && gameState.gameActive && !gameState.isPaused) {
+                    _pausedFrameRendered = false;
+                    updateTurbo();
+                    updatePlayerPosition();
+                    updateProjectiles();
+                    updateEnemies(deltaTime);
+                    if (typeof updateAcidSpits === 'function') {
+                        updateAcidSpits(deltaTime);
                     }
-        
-                    // Render en canvas (enemigos + proyectiles) solo durante gameplay activo (o 1 frame al pausar)
-                    if (gameState.gameStarted && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
-                        if (!gameState.isPaused) {
-                            CANVAS_RENDER.render(deltaTime);
-                        } else if (!_pausedFrameRendered) {
-                            CANVAS_RENDER.render(0);
-                            _pausedFrameRendered = true;
+
+                    updateDynamicLoading();
+
+                    // Verificar aislamiento (burbuja) periódicamente
+                    if (!window.lastIsolationCheck || timestamp - window.lastIsolationCheck > 3000) {
+                        window.lastIsolationCheck = timestamp;
+                        if (typeof detectIsolation === 'function') {
+                            detectIsolation();
                         }
                     }
 
-                    // T5: Detección de colisión con el triángulo de salida
-                    if (gameState.exitTriangle) {
-                        const dx = gameState.playerX - gameState.exitTriangle.x;
-                        const dy = gameState.playerY - gameState.exitTriangle.y;
-                        const distance = Math.sqrt(dx * dx + dy * dy);
-                        
-                        // ACTIVACIÓN DEL TURBO NEGRO (30px de radio)
-                        if (distance < 30) {
-                            console.log("¡Colisión con triángulo de escape! Activando Turbo Negro.");
-                            startBlackTurbo();
-                            
-                            // Limpiar triángulo
-                            if (gameState.exitTriangle.sound) SOUND_SYSTEM.stopSource(gameState.exitTriangle.sound.source);
-                            if (gameState.exitTriangle.element) gameState.exitTriangle.element.remove();
-                            gameState.exitTriangle = null;
+                    if (shouldCreateGreenEnemy() && gameState.greenEnemiesCount === 0) {
+                        createGreenEnemy();
+                    }
+
+                    if (typeof shouldCreateBlueEnemy === 'function' && shouldCreateBlueEnemy()) {
+                        if (typeof ensureBlueEnemiesPack === 'function') {
+                            ensureBlueEnemiesPack();
                         } else {
-                            // Actualizar volumen del sonido (Radar)
-                            if (gameState.exitTriangle.sound && gameState.exitTriangle.sound.gainNode) {
-                                const maxDist = 800; // Distancia máxima para oírlo
-                                const vol = Math.max(0.1, Math.min(1.0, 1 - (distance / maxDist)));
-                                gameState.exitTriangle.sound.gainNode.gain.value = vol;
-                            }
+                            createBlueEnemy();
                         }
                     }
-        
-                    // Flush render batch at end of frame
-                    if (gameState.useRenderBatching && window.RENDER_BATCH) {
-                        RENDER_BATCH.flush();
+
+                    if (Math.random() < 0.01) {
+                        cleanupOldStains();
                     }
-        
-                    requestAnimationFrame(gameLoop);
+
+                    syncBodyTelemetry();
                 }
+
+                // Render en canvas (enemigos + proyectiles) solo durante gameplay activo (o 1 frame al pausar)
+                if (gameState.gameStarted && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+                    if (!gameState.isPaused) {
+                        CANVAS_RENDER.render(deltaTime);
+                    } else if (!_pausedFrameRendered) {
+                        CANVAS_RENDER.render(0);
+                        _pausedFrameRendered = true;
+                    }
+                }
+
+                // T5: Detección de colisión con el triángulo de salida
+                if (gameState.exitTriangle) {
+                    const dx = gameState.playerX - gameState.exitTriangle.x;
+                    const dy = gameState.playerY - gameState.exitTriangle.y;
+                    const distance = Math.sqrt(dx * dx + dy * dy);
+
+                    // ACTIVACIÓN DEL TURBO NEGRO (30px de radio)
+                    if (distance < 30) {
+                        console.log("¡Colisión con triángulo de escape! Activando Turbo Negro.");
+                        startBlackTurbo();
+
+                        // Limpiar triángulo
+                        if (gameState.exitTriangle.sound) SOUND_SYSTEM.stopSource(gameState.exitTriangle.sound.source);
+                        if (gameState.exitTriangle.element) gameState.exitTriangle.element.remove();
+                        gameState.exitTriangle = null;
+                    } else {
+                        // Actualizar volumen del sonido (Radar)
+                        if (gameState.exitTriangle.sound && gameState.exitTriangle.sound.gainNode) {
+                            const maxDist = 800; // Distancia máxima para oírlo
+                            const vol = Math.max(0.1, Math.min(1.0, 1 - (distance / maxDist)));
+                            gameState.exitTriangle.sound.gainNode.gain.value = vol;
+                        }
+                    }
+                }
+
+                // Flush render batch at end of frame
+                if (gameState.useRenderBatching && window.RENDER_BATCH) {
+                    RENDER_BATCH.flush();
+                }
+            } catch (err) {
+                console.error('Error recuperado en gameLoop:', err);
+            } finally {
+                requestAnimationFrame(gameLoop);
+            }
+        }
     
         // ========== EVENT LISTENERS ==========
     
@@ -595,7 +610,7 @@
                 gameState.turboMode = true;
                 
                 // SONIDO: Turbo
-                if (window.SOUND_SYSTEM && window.SOUND_SYSTEM.context && window.SOUND_SYSTEM.context.state === 'running') {
+                if (window.SOUND_SYSTEM) {
                     window.currentTurboSound = SOUND_SYSTEM.play('turbo_on', 0.5, 1.0, true, true); // Loop=true, forceStop=true
                 }
 
@@ -751,44 +766,54 @@
         });
     }
     
-    let soundsLoaded = false;
+    const SOUND_CATALOG = {
+        'shot_rifle': 'sounds/rifle.mp3',
+        'shot_shotgun': 'sounds/shotgun.mp3',
+        'shot_machinegun': 'sounds/machinegun.mp3',
+        'shot_sniper': 'sounds/sniper.mp3',
+        'shot_bazooka': 'sounds/bazooka.mp3',
+        'shot_minigun': 'sounds/minigun.mp3',
+        'shot_contact': 'sounds/bolt.mp3',
+        'brick_hit': 'sounds/brick_hit.mp3',
+        'brick_destroy': 'sounds/brick_destroy.mp3',
+        'tentacle_hit': 'sounds/tentacle_hit.mp3',
+        'tentacle_explosion': 'sounds/tentacle_explosion.mp3',
+        'player_damage': 'sounds/player_damage.mp3',
+        'turbo_on': 'sounds/turbo.mp3',
+        'game_over': 'sounds/game_over.mp3',
+        'ammo_pickup': 'sounds/AMMO PICKUP.mp3',
+        'click_menu': 'sounds/clickMenu.mp3',
+        'cooldown': 'sounds/cooldown.mp3',
+        'empty_click': 'sounds/empty.mp3',
+        'organic_explosion': 'sounds/explosionOrganica.mp3',
+        'level_up': 'sounds/levelUp.mp3',
+        'debris_step': 'sounds/lightmetalcrash.mp3',
+        'beast_pain': 'sounds/rugidoDolor.mp3',
+        'spawn_start': 'sounds/spawn.mp3',
+        'low_health_warn': 'sounds/vidaBaja.mp3'
+    };
 
     function loadGameSounds() {
-        if (soundsLoaded) return;
-        soundsLoaded = true;
+        if (!window.SOUND_SYSTEM) return;
         SOUND_SYSTEM.init();
-
-        const soundsToLoad = {
-            'shot_rifle': 'sounds/rifle.mp3',
-            'shot_shotgun': 'sounds/shotgun.mp3',
-            'shot_machinegun': 'sounds/machinegun.mp3',
-            'shot_sniper': 'sounds/sniper.mp3',
-            'shot_bazooka': 'sounds/bazooka.mp3',
-            'shot_minigun': 'sounds/minigun.mp3',
-            'shot_contact': 'sounds/bolt.mp3',
-            'brick_hit': 'sounds/brick_hit.mp3',
-            'brick_destroy': 'sounds/brick_destroy.mp3',
-            'tentacle_hit': 'sounds/tentacle_hit.mp3',
-            'tentacle_explosion': 'sounds/tentacle_explosion.mp3',
-            'player_damage': 'sounds/player_damage.mp3',
-            'turbo_on': 'sounds/turbo.mp3',
-            'game_over': 'sounds/game_over.mp3',
-            'ammo_pickup': 'sounds/AMMO PICKUP.mp3',
-            'click_menu': 'sounds/clickMenu.mp3',
-            'cooldown': 'sounds/cooldown.mp3',
-            'empty_click': 'sounds/empty.mp3',
-            'organic_explosion': 'sounds/explosionOrganica.mp3',
-            'level_up': 'sounds/levelUp.mp3',
-            'debris_step': 'sounds/lightmetalcrash.mp3',
-            'beast_pain': 'sounds/rugidoDolor.mp3',
-            'spawn_start': 'sounds/spawn.mp3',
-            'low_health_warn': 'sounds/vidaBaja.mp3'
-        };
-
-        Object.entries(soundsToLoad).forEach(([name, url]) => {
-            SOUND_SYSTEM.load(name, url);
-        });
+        if (typeof SOUND_SYSTEM.ensureLoaded === 'function') {
+            SOUND_SYSTEM.ensureLoaded(SOUND_CATALOG);
+        } else {
+            Object.entries(SOUND_CATALOG).forEach(([name, url]) => {
+                if (!SOUND_SYSTEM.buffers[name]) {
+                    SOUND_SYSTEM.load(name, url);
+                }
+            });
+        }
     }
+
+    const unlockAudioContext = () => {
+        if (window.SOUND_SYSTEM && window.SOUND_SYSTEM.context && typeof SOUND_SYSTEM.ensureContextRunning === 'function') {
+            SOUND_SYSTEM.ensureContextRunning();
+        }
+    };
+    document.addEventListener('pointerdown', unlockAudioContext, { passive: true });
+    document.addEventListener('keydown', unlockAudioContext, { passive: true });
 
     function startWithProfile(hydratedSave = null) {
         requestGameplayFullscreen();
@@ -810,12 +835,12 @@
         gameState.gameStarted = true;
         gameState.lastTime = performance.now();
 
+        initGame(hydratedSave);
+        handleResize();
+
         if (window.SOUND_SYSTEM) {
             SOUND_SYSTEM.play('spawn_start', 0.6, 1.0);
         }
-
-        initGame(hydratedSave);
-        handleResize();
     }
 
     function returnToTitle() {
@@ -986,6 +1011,7 @@
         restartButton.addEventListener('click', () => {
             console.log("Reiniciando juego desde botón...");
             requestGameplayFullscreen();
+            loadGameSounds();
             if (gameOverScreen) gameOverScreen.style.display = 'none';
             const topHud = document.getElementById('top-hud');
             if (topHud) topHud.style.display = 'flex';
@@ -993,6 +1019,9 @@
                 ? window.TRIANGUL0_PERSISTENCE.getActiveWorldForRespawn()
                 : null;
             initGame(savedProfile);
+            if (window.SOUND_SYSTEM) {
+                SOUND_SYSTEM.play('spawn_start', 0.6, 1.0);
+            }
         });
     }
     
@@ -1019,8 +1048,25 @@
         if (gameContainer) {
             cachedGameContainerRect = gameContainer.getBoundingClientRect();
         }
+        _pausedFrameRendered = false;
+        if (gameState.gameStarted && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+            CANVAS_RENDER.render(0);
+        }
     }
     window.addEventListener('resize', handleResize);
+    document.addEventListener('fullscreenchange', () => {
+        if (!document.fullscreenElement) {
+            clearActiveInputs();
+        }
+        handleResize();
+        requestAnimationFrame(() => {
+            handleResize();
+            if (gameState.gameStarted && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+                CANVAS_RENDER.resize();
+                CANVAS_RENDER.render(0);
+            }
+        });
+    });
     handleResize();
 
     document.body.dataset.state = 'title';

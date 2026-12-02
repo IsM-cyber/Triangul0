@@ -21,8 +21,8 @@ const TENTACLE_SYSTEM = {
     
     createTentaclesForGreenEnemy(enemy) {
         const tentacles = [];
-        const baseRadius = enemy.radius * 0.7;
         const isBlue = enemy.type === 'blue';
+        const baseRadius = (isBlue ? (enemy.coreRadius || 24) : enemy.radius) * 0.72;
         const blueCfg = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC)
             ? BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC.tentacles
             : null;
@@ -129,17 +129,21 @@ const TENTACLE_SYSTEM = {
         const playerDistance = Math.sqrt(playerDx * playerDx + playerDy * playerDy);
         const playerAngle = Math.atan2(playerDy, playerDx);
         
-        tentacles.forEach((tentacle, tentacleIndex) => {
+        for (let tentacleIndex = tentacles.length - 1; tentacleIndex >= 0; tentacleIndex--) {
+            const tentacle = tentacles[tentacleIndex];
+            if (!tentacle || !tentacle.segments) continue;
+
             const reactionDistance = tentacle.reactionDistance || 300;
             const trackingRate = tentacle.trackingRate || 0.05;
             const waveSpeed = tentacle.waveSpeed || this.WAVE_SPEED;
             const waveAmplitude = tentacle.waveAmplitude || this.WAVE_AMPLITUDE;
             const tentacleLength = tentacle.length || this.TENTACLE_LENGTH;
             const segFollowSpeed = tentacle.followSpeed || this.SEGMENT_FOLLOW_SPEED;
+            const tentacleCount = Math.max(1, tentacles.length);
 
             if (playerDistance < reactionDistance) {
                 const optimalAngle = playerAngle + 
-                    (tentacleIndex / tentacles.length - 0.5) * Math.PI * 0.7;
+                    (tentacleIndex / tentacleCount - 0.5) * Math.PI * 0.7;
                 
                 let angleDiff = optimalAngle - tentacle.targetAngle;
                 while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
@@ -164,7 +168,7 @@ const TENTACLE_SYSTEM = {
             
             const baseX = enemy.x;
             const baseY = enemy.y;
-            const baseRadius = enemy.radius * 0.7;
+            const baseRadius = (enemy.type === 'blue' ? (enemy.coreRadius || 24) : enemy.radius) * 0.72;
             
             const follow = deltaTime <= 0
                 ? 1
@@ -178,6 +182,7 @@ const TENTACLE_SYSTEM = {
 
             for (let i = 0; i < segCount; i++) {
                 const segment = tentacle.segments[i];
+                if (!segment) continue;
                 const t = segCount > 1 ? i / (segCount - 1) : 1;
                 
                 const segmentDistance = baseRadius + tentacleLength * t;
@@ -207,14 +212,20 @@ const TENTACLE_SYSTEM = {
                 } else if (segment.element) {
                     segment.element.classList.remove('grabbing');
                 }
-                
+            }
+
+            // Verificar colisión con proyectiles en orden inverso para que destruir
+            // segmentos (splice) nunca desfase índices ni deje `segment` undefined.
+            for (let i = tentacle.segments.length - 1; i >= 0; i--) {
+                const segment = tentacle.segments[i];
+                if (!segment) continue;
                 this.checkProjectileCollision(segment, enemy, tentacle, i);
             }
             
-            if (tentacle.isGrabbing && tentacle.grabTarget === 'player') {
+            if (tentacle.isGrabbing && tentacle.grabTarget === 'player' && tentacle.segments.length > 0) {
                 this.applyGrabDamage(enemy, tentacle);
             }
-        });
+        }
         
         if (!enemy.tentacleWavePhase) enemy.tentacleWavePhase = 0;
         enemy.tentacleWavePhase += (enemy.type === 'blue' ? 1.9 : 1.4) * deltaTime;
@@ -266,7 +277,7 @@ const TENTACLE_SYSTEM = {
             gameState.playerLives -= this.GRAB_DAMAGE;
             
             // SONIDO: Daño
-            if (window.SOUND_SYSTEM && window.SOUND_SYSTEM.context && window.SOUND_SYSTEM.context.state === 'running') {
+            if (window.SOUND_SYSTEM) {
                 SOUND_SYSTEM.play('player_damage', 0.5, 0.9 + Math.random() * 0.2);
             }
             this.tentacleDamageTotal += this.GRAB_DAMAGE;
@@ -319,12 +330,27 @@ const TENTACLE_SYSTEM = {
                 
                 this.createSegmentHitEffect(segment.x, segment.y, projectile.weaponType);
                 
-                if (typeof WEAPON_SYSTEM !== 'undefined' && WEAPON_SYSTEM.removeProjectile) {
-                    WEAPON_SYSTEM.removeProjectile(projectile);
-                } else if (projectile.element) {
-                    projectile.element.remove();
+                if (projectile.penetrating) {
+                    if (!projectile.hitTentacleSegments) projectile.hitTentacleSegments = new Set();
+                    if (projectile.hitTentacleSegments.has(segment)) continue;
+                    projectile.hitTentacleSegments.add(segment);
+                    projectile.damage -= projectile.penetrationLoss || 0;
+                    if (projectile.damage <= 0) {
+                        if (typeof WEAPON_SYSTEM !== 'undefined' && WEAPON_SYSTEM.removeProjectile) {
+                            WEAPON_SYSTEM.removeProjectile(projectile);
+                        } else if (projectile.element) {
+                            projectile.element.remove();
+                        }
+                        gameState.projectiles.splice(i, 1);
+                    }
+                } else {
+                    if (typeof WEAPON_SYSTEM !== 'undefined' && WEAPON_SYSTEM.removeProjectile) {
+                        WEAPON_SYSTEM.removeProjectile(projectile);
+                    } else if (projectile.element) {
+                        projectile.element.remove();
+                    }
+                    gameState.projectiles.splice(i, 1);
                 }
-                gameState.projectiles.splice(i, 1);
                 
                 if (tentacle.segmentHealths[segmentIndex] <= 0) {
                     this.destroyTentacleSegment(enemy, tentacle, segmentIndex);
@@ -337,7 +363,7 @@ const TENTACLE_SYSTEM = {
     
     createSegmentHitEffect(x, y, weaponType) {
         // SONIDO: Impacto
-        if (window.SOUND_SYSTEM && window.SOUND_SYSTEM.context && window.SOUND_SYSTEM.context.state === 'running') {
+        if (window.SOUND_SYSTEM) {
             SOUND_SYSTEM.play('tentacle_hit', 0.4, 0.9 + Math.random() * 0.2);
         }
         const color = weaponType === "shotgun" ? "#ffcc00" : 
@@ -425,7 +451,7 @@ const TENTACLE_SYSTEM = {
     createSegmentExplosion(x, y, size, enemyType = 'green') {
         const expColor = enemyType === 'blue' ? '#1e90ff' : '#00ff00';
         // SONIDO: Explosión
-        if (window.SOUND_SYSTEM && window.SOUND_SYSTEM.context && window.SOUND_SYSTEM.context.state === 'running') {
+        if (window.SOUND_SYSTEM) {
             SOUND_SYSTEM.play('tentacle_explosion', 0.5, 0.9 + Math.random() * 0.2);
         }
         if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
@@ -545,6 +571,7 @@ const TENTACLE_SYSTEM = {
         
         const enemy = gameState.enemies.find(e => e.id === enemyId);
         if (enemy && enemy.tentacleSlowApplied) {
+            enemy.tentacleSlowApplied = false;
             gameState.playerSpeed /= TENTACLE_SYSTEM.GRAB_SLOW_FACTOR;
         }
     },

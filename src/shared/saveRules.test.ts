@@ -265,6 +265,7 @@ test('bestiAzul rules: only spawns when blue, intermediate size, longer tentacle
     BLUE_BEAST_SPEC,
     shouldSpawnBlueBeast,
     getBlueBeastRegionPool,
+    selectBlueBeastCandidateRegions,
     isBlueSpawnSeparated,
     segmentHitsRect,
     computeBlueBeastVelocity,
@@ -280,10 +281,24 @@ test('bestiAzul rules: only spawns when blue, intermediate size, longer tentacle
   assert.equal(shouldSpawnBlueBeast({ bluePlayerActive: true, blueEnemiesCount: 10 }), false);
 
   const regionPool = getBlueBeastRegionPool(1, 1);
-  assert.equal(regionPool.length, 9);
+  assert.equal(regionPool.length, 25);
+  const candidateRegions = selectBlueBeastCandidateRegions(
+    1,
+    1,
+    [{ x: 900, y: 900 }, { x: 1500, y: 900 }],
+    600,
+    600,
+  );
+  assert.equal(candidateRegions.length, 25);
+  // Empty regions appear before occupied regions (1,1) and (2,1)
+  assert.equal(
+    (candidateRegions[0].x === 1 && candidateRegions[0].y === 1) ||
+      (candidateRegions[0].x === 2 && candidateRegions[0].y === 1),
+    false,
+  );
   assert.equal(isBlueSpawnSeparated(900, 900, 900, 900, []), false);
-  assert.equal(isBlueSpawnSeparated(1200, 900, 900, 900, [{ x: 1220, y: 920 }]), false);
-  assert.equal(isBlueSpawnSeparated(1200, 900, 900, 900, [{ x: 1500, y: 1200 }]), true);
+  assert.equal(isBlueSpawnSeparated(1300, 900, 900, 900, [{ x: 1500, y: 900 }]), false);
+  assert.equal(isBlueSpawnSeparated(1300, 900, 900, 900, [{ x: 2000, y: 1600 }]), true);
 
   assert.ok(BLUE_BEAST_SPEC.radius > 20 && BLUE_BEAST_SPEC.radius < 80);
   assert.ok(BLUE_BEAST_SPEC.tentacles.length > 60);
@@ -323,3 +338,280 @@ test('bestiAzul rules: only spawns when blue, intermediate size, longer tentacle
   assert.equal(saved.world.permanentStains.length, stains.length);
   assert.equal(saved.world.permanentStains[0].type, 'acid');
 });
+
+test('bestiAzul dual-circle: inner core handles collisions while outer celeste aura slows the beast', async () => {
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const {
+    BLUE_BEAST_SPEC,
+    getBlueBeastCollisionRadius,
+    getBlueBeastOuterRadius,
+    circleOverlapsRect,
+    computeBlueBeastSpeedFactor,
+    resolveBlueBeastCoreSeparation,
+  } = require('../../public/blueBeastLogic.js');
+
+  assert.ok(BLUE_BEAST_SPEC.coreRadius > 20 && BLUE_BEAST_SPEC.coreRadius < BLUE_BEAST_SPEC.outerRadius);
+  assert.equal(getBlueBeastCollisionRadius({ type: 'blue', radius: 45, coreRadius: 24 }), 24);
+  assert.equal(getBlueBeastOuterRadius({ type: 'blue', radius: 45 }), 45);
+  assert.equal(getBlueBeastCollisionRadius({ type: 'fuchsia', radius: 20 }), 20);
+  assert.equal(getBlueBeastCollisionRadius({ type: 'green', radius: 80 }), 80);
+
+  const wall = { left: 135, right: 160, top: 80, bottom: 120 };
+  // Distance from center (100, 100) to wall left (135) is 35px:
+  // Outer celeste circle (45px) overlaps wall, inner core (24px) does NOT collide!
+  assert.equal(circleOverlapsRect(100, 100, BLUE_BEAST_SPEC.outerRadius, wall), true);
+  assert.equal(circleOverlapsRect(100, 100, BLUE_BEAST_SPEC.coreRadius, wall), false);
+
+  assert.equal(computeBlueBeastSpeedFactor({ type: 'blue', slowZonesCount: 0, auraSlowContacts: 0, auraSlowUntil: 0 }, 1000), 1);
+  const oneContactSpeed = computeBlueBeastSpeedFactor({ type: 'blue', slowZonesCount: 0, auraSlowContacts: 1, auraSlowUntil: 0 }, 1000);
+  const grazeSpeed = computeBlueBeastSpeedFactor({ type: 'blue', slowZonesCount: 0, auraSlowContacts: 0, auraSlowUntil: 1500 }, 1000);
+  const multiContactSpeed = computeBlueBeastSpeedFactor({ type: 'blue', slowZonesCount: 1, auraSlowContacts: 1, auraSlowUntil: 0 }, 1000);
+  assert.ok(oneContactSpeed < 1 && oneContactSpeed > 0.4);
+  assert.ok(grazeSpeed < 1 && grazeSpeed > 0.4);
+  assert.ok(multiContactSpeed < oneContactSpeed && multiContactSpeed >= 0.3);
+
+  // Only outer celeste circles overlap (dist = 60 < 90), cores (24+24=48) do NOT collide -> no push
+  const aFar = { type: 'blue', x: 100, y: 100, coreRadius: 24 };
+  const bFar = { type: 'blue', x: 160, y: 100, coreRadius: 24 };
+  assert.equal(resolveBlueBeastCoreSeparation([aFar, bFar]), 0);
+  assert.equal(aFar.x, 100);
+  assert.equal(bFar.x, 160);
+
+  // Inner cores overlap (dist = 30 < 48) -> cores separate cleanly
+  const aClose = { type: 'blue', x: 100, y: 100, coreRadius: 24 };
+  const bClose = { type: 'blue', x: 130, y: 100, coreRadius: 24 };
+  assert.equal(resolveBlueBeastCoreSeparation([aClose, bClose]), 1);
+  assert.ok(bClose.x - aClose.x >= 47.99);
+});
+
+test('green beast tentacle destruction mid-frame never throws TypeError or breaks updateTentacles', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const path = await import('node:path');
+  const tentacleCode = fs.readFileSync(path.resolve(process.cwd(), 'public/tentacleSystem.js'), 'utf8');
+
+  const greenEnemy = {
+    id: 'green_test_1',
+    type: 'green',
+    x: 500,
+    y: 500,
+    radius: 80,
+    active: true,
+    speedX: 5,
+    speedY: 0,
+    tentacleWavePhase: 0,
+    tentacleSlowApplied: false,
+  };
+
+  const gameState = {
+    gameActive: true,
+    playerLives: 99,
+    playerX: 1200,
+    playerY: 1200,
+    playerSpeed: 3.75,
+    score: 0,
+    enemies: [greenEnemy],
+    projectiles: [],
+  };
+
+  const sandbox: Record<string, unknown> = {
+    gameState,
+    USE_CANVAS_RENDER: true,
+    CANVAS_RENDER: { spawnParticle: () => {} },
+    WEAPON_SYSTEM: { removeProjectile: () => {} },
+    SOUND_SYSTEM: null,
+    updateScoreDisplay: () => {},
+    updateHealthBar: () => {},
+    endGame: () => {},
+    window: { SOUND_SYSTEM: null, CANVAS_RENDER: { spawnParticle: () => {} } },
+    document: {
+      createElement: () => ({ className: '', style: { cssText: '' }, classList: { add: () => {}, remove: () => {} }, remove: () => {} }),
+      getElementById: () => ({ appendChild: () => {} }),
+    },
+    Math,
+    Date,
+    Set,
+    Map,
+    setTimeout: () => 0,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(`${tentacleCode}; this.__TENTACLE_SYSTEM = TENTACLE_SYSTEM;`, sandbox);
+  const TENTACLE_SYSTEM = sandbox.__TENTACLE_SYSTEM as {
+    activeTentacles: Map<string, Array<{ segments: Array<{ x: number; y: number }> }>>;
+    createTentaclesForGreenEnemy: (e: typeof greenEnemy) => unknown;
+    updateTentacles: (e: typeof greenEnemy, dt: number) => void;
+    removeAllTentaclesForEnemy: (id: string) => void;
+  };
+
+  TENTACLE_SYSTEM.createTentaclesForGreenEnemy(greenEnemy);
+  TENTACLE_SYSTEM.updateTentacles(greenEnemy, 0);
+
+  const tentacles = TENTACLE_SYSTEM.activeTentacles.get(greenEnemy.id)!;
+  assert.equal(tentacles.length, 5);
+  const seg0 = tentacles[0].segments[0];
+  const segLast = tentacles[0].segments[tentacles[0].segments.length - 1];
+
+  // Fire lethal projectiles directly onto segment 0 and the last segment simultaneously
+  gameState.projectiles.push(
+    { x: seg0.x, y: seg0.y, damage: 50, weaponType: 'rifle', penetrating: false } as never,
+    { x: segLast.x, y: segLast.y, damage: 50, weaponType: 'rifle', penetrating: false } as never,
+  );
+
+  // Previously this threw TypeError: Cannot set properties of undefined (setting 'targetX')
+  assert.doesNotThrow(() => {
+    TENTACLE_SYSTEM.updateTentacles(greenEnemy, 0.016);
+    TENTACLE_SYSTEM.updateTentacles(greenEnemy, 0.016);
+  });
+  assert.equal(tentacles[0].segments.length, 4);
+
+  // Destroy every remaining segment across all tentacles via updateTentacles
+  while (TENTACLE_SYSTEM.activeTentacles.has(greenEnemy.id)) {
+    const aliveList = TENTACLE_SYSTEM.activeTentacles.get(greenEnemy.id)!;
+    if (aliveList.length === 0) break;
+    const firstSeg = aliveList[0].segments[0];
+    gameState.projectiles.push({ x: firstSeg.x, y: firstSeg.y, damage: 99, weaponType: 'bazooka', penetrating: false } as never);
+    assert.doesNotThrow(() => {
+      TENTACLE_SYSTEM.updateTentacles(greenEnemy, 0.016);
+    });
+  }
+
+  // Ensure speed restoration cannot run twice
+  greenEnemy.tentacleSlowApplied = true;
+  TENTACLE_SYSTEM.removeAllTentaclesForEnemy(greenEnemy.id);
+  const speedOnce = gameState.playerSpeed;
+  TENTACLE_SYSTEM.removeAllTentaclesForEnemy(greenEnemy.id);
+  assert.equal(gameState.playerSpeed, speedOnce);
+});
+
+test('SOUND_SYSTEM does not leak voices on looped/stopped sounds and recovers cleanly across death and restart', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const path = await import('node:path');
+  const soundCode = fs.readFileSync(path.resolve(process.cwd(), 'public/soundSystem.js'), 'utf8');
+
+  let resumeCount = 0;
+  class FakeAudioContext {
+    state = 'suspended';
+    destination = {};
+    resume() {
+      resumeCount++;
+      this.state = 'running';
+      return Promise.resolve();
+    }
+    createGain() {
+      return {
+        gain: { value: 1 },
+        connect: () => {},
+        disconnect: () => {},
+      };
+    }
+    createBufferSource() {
+      const src = {
+        buffer: null,
+        playbackRate: { value: 1 },
+        loop: false,
+        onended: null as null | (() => void),
+        connect: () => {},
+        disconnect: () => {},
+        start: () => {},
+        stop: () => {
+          if (typeof src.onended === 'function') src.onended();
+        },
+      };
+      return src;
+    }
+    decodeAudioData(buf: ArrayBuffer) {
+      return Promise.resolve({ duration: 1, length: buf.byteLength });
+    }
+  }
+
+  let failBrickOnce = true;
+  const requestedUrls: string[] = [];
+  const sandbox: Record<string, unknown> = {
+    window: { AudioContext: FakeAudioContext },
+    fetch: async (url: string) => {
+      requestedUrls.push(url);
+      if (url.includes('brick_hit') && failBrickOnce) {
+        failBrickOnce = false;
+        throw new Error('transient network error');
+      }
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => new ArrayBuffer(16),
+      };
+    },
+    console: { log: () => {}, warn: () => {}, error: () => {} },
+    Date,
+    Math,
+    Set,
+    Object,
+    Array,
+    encodeURI,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(soundCode, sandbox);
+  const SOUND_SYSTEM = (sandbox.window as { SOUND_SYSTEM: {
+    init: () => void;
+    ensureLoaded: (m: Record<string, string>) => Promise<unknown>[];
+    buffers: Record<string, unknown>;
+    voiceCounts: Record<string, number>;
+    play: (name: string, vol?: number, pitch?: number, loop?: boolean, forceStop?: boolean) => { source: unknown } | null;
+    stop: (name: string) => void;
+    stopAll: (opts?: { except?: string[] }) => void;
+  } }).SOUND_SYSTEM;
+
+  SOUND_SYSTEM.init();
+  const catalog = {
+    turbo_on: 'sounds/turbo.mp3',
+    shot_machinegun: 'sounds/machinegun.mp3',
+    low_health_warn: 'sounds/vidaBaja.mp3',
+    organic_explosion: 'sounds/explosionOrganica.mp3',
+    brick_hit: 'sounds/brick_hit.mp3',
+    ammo_pickup: 'sounds/AMMO PICKUP.mp3',
+    game_over: 'sounds/game_over.mp3',
+  };
+  await Promise.all(SOUND_SYSTEM.ensureLoaded(catalog));
+  // brick_hit failed transiently on first pass -> ensureLoaded retries and succeeds on respawn
+  assert.equal(Boolean(SOUND_SYSTEM.buffers.brick_hit), false);
+  assert.equal(requestedUrls.includes('sounds/AMMO%20PICKUP.mp3'), true);
+  await Promise.all(SOUND_SYSTEM.ensureLoaded(catalog));
+  assert.equal(Boolean(SOUND_SYSTEM.buffers.brick_hit), true);
+
+  // Simulate 25 turbo + machinegun + low-health cycles that previously leaked voiceCounts forever
+  for (let i = 0; i < 25; i++) {
+    SOUND_SYSTEM.play('turbo_on', 0.5, 1, true, true);
+    SOUND_SYSTEM.play('shot_machinegun', 0.5, 1, true, true);
+    SOUND_SYSTEM.play('low_health_warn', 0.4, 1, true, false);
+    SOUND_SYSTEM.stop('turbo_on');
+    SOUND_SYSTEM.stop('shot_machinegun');
+    SOUND_SYSTEM.stop('low_health_warn');
+  }
+  assert.equal(SOUND_SYSTEM.voiceCounts.turbo_on || 0, 0);
+  assert.equal(SOUND_SYSTEM.voiceCounts.shot_machinegun || 0, 0);
+  assert.equal(SOUND_SYSTEM.voiceCounts.low_health_warn || 0, 0);
+
+  // Priority-1 sounds (like organic_explosion, brick_hit, ammo_pickup) must STILL play!
+  assert.ok(SOUND_SYSTEM.play('organic_explosion', 0.7, 1));
+  assert.ok(SOUND_SYSTEM.play('brick_hit', 0.4, 1));
+  assert.ok(SOUND_SYSTEM.play('ammo_pickup', 0.6, 1));
+  assert.ok(resumeCount >= 1);
+
+  // Simulate dying while looped sounds are active -> stopAll except game_over, then play game_over
+  SOUND_SYSTEM.play('shot_machinegun', 0.5, 1, true, true);
+  SOUND_SYSTEM.play('turbo_on', 0.5, 1, true, true);
+  SOUND_SYSTEM.stopAll({ except: ['game_over'] });
+  assert.equal(SOUND_SYSTEM.voiceCounts.shot_machinegun || 0, 0);
+  assert.equal(SOUND_SYSTEM.voiceCounts.turbo_on || 0, 0);
+  const overHandle = SOUND_SYSTEM.play('game_over', 0.6, 1);
+  assert.ok(overHandle);
+
+  // Simulate clicking Reintentar (stopAll) -> all sounds including low_health_warn & brick_hit play cleanly
+  SOUND_SYSTEM.stopAll();
+  assert.ok(SOUND_SYSTEM.play('low_health_warn', 0.4, 1, true, false));
+  assert.ok(SOUND_SYSTEM.play('brick_hit', 0.4, 1));
+});
+
+
+

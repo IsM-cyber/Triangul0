@@ -13,7 +13,12 @@
 
     const BLUE_BEAST_SPEC = {
         type: 'blue',
-        radius: 45, // Intermediate strictly between fuchsia (20) and green (80)
+        radius: 45, // Outer celeste aura radius (between fuchsia 20 and green 80)
+        outerRadius: 45, // Light cyan/celeste outer circle that slows the beast on contact with elements
+        coreRadius: 24, // Solid inner core radius that collides against walls, player, bullets, and other cores
+        auraSlowFactor: 0.52,
+        auraMultiSlowFactor: 0.36,
+        auraGrazeDurationMs: 550,
         hitsRequired: 65,
         score: 1500,
         baseSpeed: 6.2, // Faster than green beast (5.0)
@@ -52,6 +57,13 @@
             poolDamage: 2,
             wallCorrosionRadius: 20,
         },
+        spawn: {
+            regionRadius: 2, // 5x5 = 25 loaded regions (3000x3000 px)
+            minPlayerDist: 340,
+            minBlueDist: 520,
+            relaxedBlueDist: 400,
+            fallbackBlueDist: 300,
+        },
         maxCount: 10,
     };
 
@@ -60,11 +72,14 @@
         return Boolean(state.bluePlayerActive) && Number(state.blueEnemiesCount || 0) < BLUE_BEAST_SPEC.maxCount;
     }
 
-    function getBlueBeastRegionPool(playerRegionX, playerRegionY, rng) {
+    function getBlueBeastRegionPool(playerRegionX, playerRegionY, rng, radiusOverride) {
         const rand = typeof rng === 'function' ? rng : Math.random;
+        const radius = Number.isInteger(radiusOverride) && radiusOverride >= 1
+            ? radiusOverride
+            : BLUE_BEAST_SPEC.spawn.regionRadius;
         const regions = [];
-        for (let dx = -1; dx <= 1; dx++) {
-            for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+            for (let dy = -radius; dy <= radius; dy++) {
                 regions.push({ x: playerRegionX + dx, y: playerRegionY + dy });
             }
         }
@@ -77,7 +92,44 @@
         return regions;
     }
 
-    function isBlueSpawnSeparated(posX, posY, playerX, playerY, existingBlues, minPlayerDist = 240, minBlueDist = 175) {
+    function selectBlueBeastCandidateRegions(playerRegionX, playerRegionY, existingBlues, regionWidth, regionHeight, rng) {
+        const rand = typeof rng === 'function' ? rng : Math.random;
+        const rw = Number.isFinite(regionWidth) && regionWidth > 0 ? regionWidth : 600;
+        const rh = Number.isFinite(regionHeight) && regionHeight > 0 ? regionHeight : 600;
+        const pool = getBlueBeastRegionPool(playerRegionX, playerRegionY, rand);
+        const counts = new Map();
+
+        if (Array.isArray(existingBlues)) {
+            for (let i = 0; i < existingBlues.length; i++) {
+                const enemy = existingBlues[i];
+                if (!enemy || enemy.deadClass) continue;
+                const rx = Math.floor(enemy.x / rw);
+                const ry = Math.floor(enemy.y / rh);
+                const key = `${rx},${ry}`;
+                counts.set(key, (counts.get(key) || 0) + 1);
+            }
+        }
+
+        // Prioritize regions with 0 existing bestiAzul (and prefer outer rings over player's center cell)
+        return pool.slice().sort((a, b) => {
+            const countA = counts.get(`${a.x},${a.y}`) || 0;
+            const countB = counts.get(`${b.x},${b.y}`) || 0;
+            if (countA !== countB) return countA - countB;
+            const centerA = (a.x === playerRegionX && a.y === playerRegionY) ? 1 : 0;
+            const centerB = (b.x === playerRegionX && b.y === playerRegionY) ? 1 : 0;
+            return centerA - centerB;
+        });
+    }
+
+    function isBlueSpawnSeparated(
+        posX,
+        posY,
+        playerX,
+        playerY,
+        existingBlues,
+        minPlayerDist = BLUE_BEAST_SPEC.spawn.minPlayerDist,
+        minBlueDist = BLUE_BEAST_SPEC.spawn.minBlueDist
+    ) {
         if (Math.hypot(posX - playerX, posY - playerY) < minPlayerDist) {
             return false;
         }
@@ -94,6 +146,90 @@
             }
         }
         return true;
+    }
+
+    function getBlueBeastCollisionRadius(enemy) {
+        if (!enemy) return 10;
+        if (enemy.type === 'blue') {
+            return Number.isFinite(enemy.coreRadius) ? enemy.coreRadius : BLUE_BEAST_SPEC.coreRadius;
+        }
+        return Number.isFinite(enemy.radius) ? enemy.radius : 10;
+    }
+
+    function getBlueBeastOuterRadius(enemy) {
+        if (!enemy) return 10;
+        if (enemy.type === 'blue') {
+            return Number.isFinite(enemy.outerRadius)
+                ? enemy.outerRadius
+                : (Number.isFinite(enemy.radius) ? enemy.radius : BLUE_BEAST_SPEC.outerRadius);
+        }
+        return Number.isFinite(enemy.radius) ? enemy.radius : 10;
+    }
+
+    function circleOverlapsRect(cx, cy, radius, rect) {
+        if (!rect || !Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(radius)) return false;
+        const left = Number.isFinite(rect.left) ? rect.left : (rect.x - rect.width / 2);
+        const right = Number.isFinite(rect.right) ? rect.right : (rect.x + rect.width / 2);
+        const top = Number.isFinite(rect.top) ? rect.top : (rect.y - rect.height / 2);
+        const bottom = Number.isFinite(rect.bottom) ? rect.bottom : (rect.y + rect.height / 2);
+        if (![left, right, top, bottom].every(Number.isFinite)) return false;
+        const closestX = Math.max(left, Math.min(cx, right));
+        const closestY = Math.max(top, Math.min(cy, bottom));
+        const dx = cx - closestX;
+        const dy = cy - closestY;
+        return dx * dx + dy * dy <= radius * radius;
+    }
+
+    function computeBlueBeastSpeedFactor(enemy, now) {
+        if (!enemy) return 1;
+        const slowZones = Number(enemy.slowZonesCount || 0);
+        if (enemy.type !== 'blue') {
+            return slowZones > 0 ? Math.pow(0.5, slowZones) : 1;
+        }
+        const currentTime = Number.isFinite(now) ? now : Date.now();
+        const grazed = Number(enemy.auraSlowUntil || 0) > currentTime ? 1 : 0;
+        const contacts = Number(enemy.auraSlowContacts || 0) + slowZones + grazed;
+        if (contacts <= 0) return 1;
+        if (contacts === 1) return BLUE_BEAST_SPEC.auraSlowFactor;
+        return BLUE_BEAST_SPEC.auraMultiSlowFactor;
+    }
+
+    function resolveBlueBeastCoreSeparation(blueEnemies, minDistanceOverride) {
+        if (!Array.isArray(blueEnemies) || blueEnemies.length < 2) return 0;
+        let separatedPairs = 0;
+        for (let i = 0; i < blueEnemies.length; i++) {
+            const a = blueEnemies[i];
+            if (!a || a.deadClass) continue;
+            const rA = getBlueBeastCollisionRadius(a);
+            for (let j = i + 1; j < blueEnemies.length; j++) {
+                const b = blueEnemies[j];
+                if (!b || b.deadClass) continue;
+                const rB = getBlueBeastCollisionRadius(b);
+                const minDist = Number.isFinite(minDistanceOverride) ? minDistanceOverride : (rA + rB);
+                const dx = b.x - a.x;
+                const dy = b.y - a.y;
+                const distSq = dx * dx + dy * dy;
+                if (distSq >= minDist * minDist) continue;
+                const dist = Math.sqrt(distSq);
+                let nx = 1;
+                let ny = 0;
+                if (dist > 0.0001) {
+                    nx = dx / dist;
+                    ny = dy / dist;
+                } else {
+                    const angle = (i * 1.7 + j * 2.3) % (Math.PI * 2);
+                    nx = Math.cos(angle);
+                    ny = Math.sin(angle);
+                }
+                const push = (minDist - dist) * 0.5;
+                a.x -= nx * push;
+                a.y -= ny * push;
+                b.x += nx * push;
+                b.y += ny * push;
+                separatedPairs++;
+            }
+        }
+        return separatedPairs;
     }
 
     function segmentHitsRect(x1, y1, x2, y2, rect, pad) {
@@ -305,7 +441,13 @@
         ACID_ORGANIC_COLORS,
         shouldSpawnBlueBeast,
         getBlueBeastRegionPool,
+        selectBlueBeastCandidateRegions,
         isBlueSpawnSeparated,
+        getBlueBeastCollisionRadius,
+        getBlueBeastOuterRadius,
+        circleOverlapsRect,
+        computeBlueBeastSpeedFactor,
+        resolveBlueBeastCoreSeparation,
         segmentHitsRect,
         computeBlueBeastVelocity,
         createAcidSpitVolley,

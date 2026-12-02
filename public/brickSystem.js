@@ -126,7 +126,7 @@ const BRICK_SYSTEM = {
     
     createBrickImpactEffect(x, y, damageLevel) {
             // SONIDO: Impacto
-            if (window.SOUND_SYSTEM && window.SOUND_SYSTEM.context && window.SOUND_SYSTEM.context.state === 'running') {
+            if (window.SOUND_SYSTEM) {
                 SOUND_SYSTEM.play('brick_hit', 0.4, 0.9 + Math.random() * 0.2);
             }
             // Con canvas render: los efectos efímeros se dibujan como partículas (sin divs)
@@ -192,7 +192,7 @@ const BRICK_SYSTEM = {
     
     destroyBrick(brick, index) {
             // SONIDO: Destrucción
-            if (window.SOUND_SYSTEM && window.SOUND_SYSTEM.context && window.SOUND_SYSTEM.context.state === 'running') {
+            if (window.SOUND_SYSTEM) {
                 SOUND_SYSTEM.play('brick_destroy', 0.5, 0.9 + Math.random() * 0.2);
             }
             // Con canvas render, los bricks no tienen element DOM; no retornar, seguir para crear escombros
@@ -217,14 +217,18 @@ const BRICK_SYSTEM = {
             this.createGreyDebris(x, y, width, height);
             this.createPersistentBrickRubble(x, y, width, height);
 
-                    // Con canvas render, los bricks no tienen element DOM; solo remover si existe
-                    if (brick.element) brick.element.remove();
-        
-                    if (index >= 0 && index < gameState.obstacles.length) {
-                                gameState.obstacles.splice(index, 1);
-                            }
-                            // Quitar del spatial hash para que no bloquee al jugador (muro fantasma)
-                            if (obstacleGrid.removeObstacle) obstacleGrid.removeObstacle(brick);
+            // Con canvas render, los bricks no tienen element DOM; solo remover si existe
+            if (brick.element) brick.element.remove();
+
+            let removeIndex = index;
+            if (gameState.obstacles[removeIndex] !== brick) {
+                removeIndex = gameState.obstacles.indexOf(brick);
+            }
+            if (removeIndex >= 0 && removeIndex < gameState.obstacles.length) {
+                gameState.obstacles.splice(removeIndex, 1);
+            }
+            // Quitar del spatial hash para que no bloquee al jugador (muro fantasma)
+            if (obstacleGrid.removeObstacle) obstacleGrid.removeObstacle(brick);
         
         gameState.score += this.BRICK_SCORE;
         gameState.wallsDestroyed++;

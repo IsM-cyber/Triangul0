@@ -877,6 +877,24 @@ function createScaledObstacleFromTemplate(template, regionX, regionY, scaleFacto
     return obstacleObj;
 }
 
+function getEnemyCollisionRadius(enemy) {
+    if (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastCollisionRadius) {
+        return BLUE_BEAST_LOGIC.getBlueBeastCollisionRadius(enemy);
+    }
+    if (!enemy) return 10;
+    if (enemy.type === 'blue') return Number.isFinite(enemy.coreRadius) ? enemy.coreRadius : 24;
+    return Number.isFinite(enemy.radius) ? enemy.radius : 10;
+}
+
+function getEnemyOuterRadius(enemy) {
+    if (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastOuterRadius) {
+        return BLUE_BEAST_LOGIC.getBlueBeastOuterRadius(enemy);
+    }
+    if (!enemy) return 10;
+    if (enemy.type === 'blue') return Number.isFinite(enemy.outerRadius) ? enemy.outerRadius : (enemy.radius || 45);
+    return Number.isFinite(enemy.radius) ? enemy.radius : 10;
+}
+
 function createEnemy(type = 'orange', x = null, y = null) {
     // Con canvas render el enemigo vivo NO crea div (el canvas lo dibuja por datos).
     // El cadaver DOM crea su propio div al morir (directedCorpseSystem.transformEnemyVisual).
@@ -884,7 +902,7 @@ function createEnemy(type = 'orange', x = null, y = null) {
     const enemy = useCanvasNow ? null : document.createElement('div');
     if (enemy) enemy.className = 'enemy';
     
-    let radius, hitsRequired;
+    let radius, hitsRequired, coreRadius = null;
     switch(type) {
         case 'orange':
             radius = 10;
@@ -897,7 +915,12 @@ function createEnemy(type = 'orange', x = null, y = null) {
             break;
         case 'blue':
             if (enemy) enemy.classList.add('blue');
-            radius = 45;
+            radius = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC)
+                ? BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC.outerRadius
+                : 45;
+            coreRadius = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC)
+                ? BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC.coreRadius
+                : 24;
             hitsRequired = 65;
             break;
         case 'green':
@@ -961,6 +984,8 @@ function createEnemy(type = 'orange', x = null, y = null) {
         x: enemyX,
         y: enemyY,
         radius: radius,
+        outerRadius: radius,
+        coreRadius: coreRadius !== null ? coreRadius : radius,
         type: type,
         speedX: (Math.random() - 0.5) * baseSpeed,
         speedY: (Math.random() - 0.5) * baseSpeed,
@@ -970,6 +995,9 @@ function createEnemy(type = 'orange', x = null, y = null) {
         prevX: enemyX,
         prevY: enemyY,
         slowZonesCount: 0,
+        auraSlowContacts: 0,
+        auraSlowUntil: 0,
+        auraSlowed: false,
         active: false,
         regionX: Math.floor(enemyX / REGION_WIDTH),
         regionY: Math.floor(enemyY / REGION_HEIGHT),
@@ -1046,8 +1074,11 @@ function createGreenEnemy() {
         
         let positionValid = true;
         const radius = 80;
-        for (let obstacle of gameState.obstacles) {
-            if (obstacle.isBlack || obstacle.isDestructible) {
+        const nearbyObs = (typeof obstacleGrid !== 'undefined' && obstacleGrid && obstacleGrid.getNearbyObstacles)
+            ? obstacleGrid.getNearbyObstacles(posX, posY, radius + 36)
+            : gameState.obstacles;
+        for (let obstacle of nearbyObs) {
+            if (obstacle && (obstacle.isBlack || obstacle.isDestructible)) {
                 if (posX + radius >= obstacle.left && posX - radius <= obstacle.right && 
                     posY + radius >= obstacle.top && posY - radius <= obstacle.bottom) {
                     positionValid = false;
@@ -1138,33 +1169,49 @@ function createBlueEnemy() {
 
     let blueEnemy = null;
     let attempts = 0;
-    const maxAttempts = 220;
+    const maxAttempts = 300;
     const playerRegion = getRegionFromWorldCoords(gameState.playerX, gameState.playerY);
-    const regionPool = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastRegionPool)
-        ? BLUE_BEAST_LOGIC.getBlueBeastRegionPool(playerRegion.x, playerRegion.y)
-        : [
-            { x: playerRegion.x, y: playerRegion.y },
-            { x: playerRegion.x + 1, y: playerRegion.y },
-            { x: playerRegion.x - 1, y: playerRegion.y },
-            { x: playerRegion.x, y: playerRegion.y + 1 },
-            { x: playerRegion.x, y: playerRegion.y - 1 },
-            { x: playerRegion.x + 1, y: playerRegion.y + 1 },
-            { x: playerRegion.x - 1, y: playerRegion.y + 1 },
-            { x: playerRegion.x + 1, y: playerRegion.y - 1 },
-            { x: playerRegion.x - 1, y: playerRegion.y - 1 }
-        ];
     const existingBlues = (gameState.enemies || []).filter(e => e && e.type === 'blue' && !e.deadClass);
+    const regionPool = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.selectBlueBeastCandidateRegions)
+        ? BLUE_BEAST_LOGIC.selectBlueBeastCandidateRegions(
+            playerRegion.x,
+            playerRegion.y,
+            existingBlues,
+            REGION_WIDTH,
+            REGION_HEIGHT
+        )
+        : ((typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastRegionPool)
+            ? BLUE_BEAST_LOGIC.getBlueBeastRegionPool(playerRegion.x, playerRegion.y)
+            : []);
     const radius = 45;
+    const spawnCfg = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC && BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC.spawn)
+        ? BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC.spawn
+        : { minPlayerDist: 340, minBlueDist: 520, relaxedBlueDist: 400, fallbackBlueDist: 300 };
 
     while (!blueEnemy && attempts < maxAttempts) {
-        const chosenRegion = regionPool[Math.floor(Math.random() * regionPool.length)];
-        const posX = chosenRegion.x * REGION_WIDTH + Math.random() * (REGION_WIDTH - 120) + 60;
-        const posY = chosenRegion.y * REGION_HEIGHT + Math.random() * (REGION_HEIGHT - 120) + 60;
+        // Priorizar las regiones más libres en los primeros intentos antes de permitir repetir región
+        const candidateSlice = attempts < 140
+            ? Math.max(1, Math.min(regionPool.length, 12))
+            : regionPool.length;
+        const chosenRegion = regionPool[Math.floor(Math.random() * candidateSlice)];
+        if (!chosenRegion) {
+            attempts++;
+            continue;
+        }
+        if (typeof loadRegion === 'function') {
+            loadRegion(chosenRegion.x, chosenRegion.y);
+        }
 
-        const minBlueDist = attempts < 140 ? 175 : 100;
+        const posX = chosenRegion.x * REGION_WIDTH + Math.random() * (REGION_WIDTH - 140) + 70;
+        const posY = chosenRegion.y * REGION_HEIGHT + Math.random() * (REGION_HEIGHT - 140) + 70;
+
+        const minBlueDist = attempts < 180
+            ? spawnCfg.minBlueDist
+            : (attempts < 250 ? spawnCfg.relaxedBlueDist : spawnCfg.fallbackBlueDist);
+        const minPlayerDist = attempts < 250 ? spawnCfg.minPlayerDist : 280;
         const separated = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.isBlueSpawnSeparated)
-            ? BLUE_BEAST_LOGIC.isBlueSpawnSeparated(posX, posY, gameState.playerX, gameState.playerY, existingBlues, 240, minBlueDist)
-            : Math.hypot(posX - gameState.playerX, posY - gameState.playerY) >= 240;
+            ? BLUE_BEAST_LOGIC.isBlueSpawnSeparated(posX, posY, gameState.playerX, gameState.playerY, existingBlues, minPlayerDist, minBlueDist)
+            : Math.hypot(posX - gameState.playerX, posY - gameState.playerY) >= minPlayerDist;
 
         if (!separated) {
             attempts++;
@@ -1196,12 +1243,32 @@ function createBlueEnemy() {
     }
 
     if (!blueEnemy) {
-        const angle = Math.random() * Math.PI * 2;
-        const dist = 280 + Math.random() * 340;
-        const posX = gameState.playerX + Math.cos(angle) * dist;
-        const posY = gameState.playerY + Math.sin(angle) * dist;
-        blueEnemy = createEnemy('blue', posX, posY);
-        createBlueExplosion(posX, posY, radius);
+        // Fallback: elegir la posición más alejada de otras bestiAzules en un anillo amplio
+        let bestX = gameState.playerX + 420;
+        let bestY = gameState.playerY;
+        let bestMinDist = -1;
+        for (let s = 0; s < 36; s++) {
+            const angle = (s / 36) * Math.PI * 2 + Math.random() * 0.15;
+            const dist = 420 + (s % 4) * 210 + Math.random() * 90;
+            const cx = gameState.playerX + Math.cos(angle) * dist;
+            const cy = gameState.playerY + Math.sin(angle) * dist;
+            let nearest = Infinity;
+            for (let j = 0; j < existingBlues.length; j++) {
+                const other = existingBlues[j];
+                if (!other || other.deadClass) continue;
+                const d = Math.hypot(cx - other.x, cy - other.y);
+                if (d < nearest) nearest = d;
+            }
+            if (nearest > bestMinDist) {
+                bestMinDist = nearest;
+                bestX = cx;
+                bestY = cy;
+            }
+        }
+        blueEnemy = createEnemy('blue', bestX, bestY);
+        if (Math.hypot(bestX - gameState.playerX, bestY - gameState.playerY) <= 550) {
+            createBlueExplosion(bestX, bestY, radius);
+        }
     }
 
     if (typeof updateEnemyActivity === 'function') {
@@ -1300,7 +1367,8 @@ function applySpecialEventWaveDamage(x, y) {
                     if (!Number.isFinite(enemy.x) || !Number.isFinite(enemy.y)) continue;
 
                     const distance = Math.hypot(enemy.x - x, enemy.y - y);
-                    if (distance <= frontRadius + enemy.radius) {
+                    const hitRadius = getEnemyCollisionRadius(enemy);
+                    if (distance <= frontRadius + hitRadius) {
                         hitEnemies.add(enemy);
                         const impactAngle = Math.atan2(enemy.y - y, enemy.x - x);
                         WEAPON_SYSTEM.createAreaDamageEffect(enemy.x, enemy.y);
@@ -1309,6 +1377,8 @@ function applySpecialEventWaveDamage(x, y) {
                             gameState.enemies.splice(i, 1);
                             gameState.currentEnemyCount--;
                         }
+                    } else if (enemy.type === 'blue' && distance <= frontRadius + getEnemyOuterRadius(enemy)) {
+                        enemy.auraSlowUntil = Math.max(enemy.auraSlowUntil || 0, Date.now() + 550);
                     }
                 }
                 // La honda tambien derriba muros de ladrillo, igual que la
@@ -1697,8 +1767,31 @@ function detectBorderCollisions() {
     // En mundo infinito, no hay bordes del mundo
 }
 
+function getEnemySpeedFactor(enemy, now) {
+    if (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.computeBlueBeastSpeedFactor) {
+        return BLUE_BEAST_LOGIC.computeBlueBeastSpeedFactor(enemy, now);
+    }
+    if (enemy && enemy.slowZonesCount > 0) {
+        return Math.pow(0.5, enemy.slowZonesCount);
+    }
+    return 1;
+}
+
+function separateBlueEnemyCores(activeEnemies) {
+    if (typeof BLUE_BEAST_LOGIC === 'undefined' || !BLUE_BEAST_LOGIC.resolveBlueBeastCoreSeparation) return;
+    const blueEnemies = [];
+    for (let i = 0; i < activeEnemies.length; i++) {
+        const e = activeEnemies[i];
+        if (e && e.type === 'blue' && !e.deadClass) blueEnemies.push(e);
+    }
+    if (blueEnemies.length >= 2) {
+        BLUE_BEAST_LOGIC.resolveBlueBeastCoreSeparation(blueEnemies);
+    }
+}
+
 function detectEnemyCollisions() {
     const activeEnemies = getActiveEnemies();
+    const now = Date.now();
     
     activeEnemies.forEach(enemy => {
         enemy.prevX = enemy.x;
@@ -1707,14 +1800,15 @@ function detectEnemyCollisions() {
     
     activeEnemies.forEach(enemy => {
         if (!gameState.mergingEnemies) {
-            let speedFactor = 1;
-            if (enemy.slowZonesCount > 0) {
-                speedFactor = Math.pow(0.5, enemy.slowZonesCount);
-            }
+            const speedFactor = getEnemySpeedFactor(enemy, now);
             enemy.x += enemy.speedX * speedFactor;
             enemy.y += enemy.speedY * speedFactor;
         }
     });
+
+    if (!gameState.mergingEnemies) {
+        separateBlueEnemyCores(activeEnemies);
+    }
 }
 
 function detectObstacleCollisions() {
@@ -1723,7 +1817,7 @@ function detectObstacleCollisions() {
     for (const enemy of activeEnemies) {
         const prevX = Number.isFinite(enemy.prevX) ? enemy.prevX : enemy.x;
         const prevY = Number.isFinite(enemy.prevY) ? enemy.prevY : enemy.y;
-        const radius = enemy.radius || 10;
+        const radius = getEnemyCollisionRadius(enemy);
         const result = sweepEntityAgainstObstacles(
             prevX,
             prevY,
@@ -1749,6 +1843,7 @@ function detectEnemyCollisions_Spatial() {
     // Rebuild grid cada frame
     SPATIAL_HASH.clear();
     const activeEnemies = getActiveEnemies();
+    const now = Date.now();
     
     // Insert all alive enemies into grid
     for (let i = 0; i < activeEnemies.length; i++) {
@@ -1758,19 +1853,19 @@ function detectEnemyCollisions_Spatial() {
         enemy.prevY = enemy.y;
     }
     
-    // Move enemies (NO enemy-enemy collision, matching original behavior)
+    // Move enemies (with blue inner-core separation for bestiAzul)
     for (let i = 0; i < activeEnemies.length; i++) {
         const enemy = activeEnemies[i];
         if (gameState.mergingEnemies) continue;
         
-        let speedFactor = 1;
-        if (enemy.slowZonesCount > 0) {
-            speedFactor = Math.pow(0.5, enemy.slowZonesCount);
-        }
+        const speedFactor = getEnemySpeedFactor(enemy, now);
         
-        // Just move, no collision check - matching original exactly
         enemy.x += enemy.speedX * speedFactor;
         enemy.y += enemy.speedY * speedFactor;
+    }
+
+    if (!gameState.mergingEnemies) {
+        separateBlueEnemyCores(activeEnemies);
     }
 }
 
@@ -1886,14 +1981,66 @@ function detectSlowZones() {
     }
     
     const activeEnemies = getActiveEnemies();
+    const now = Date.now();
+    const overlapFn = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.circleOverlapsRect)
+        ? BLUE_BEAST_LOGIC.circleOverlapsRect
+        : null;
     
     for (let enemy of activeEnemies) {
         enemy.slowZonesCount = 0;
-        // Chequear contra las slow-zones ya recolectadas (sin crear arrays por enemigo)
-        for (let obstacle of slowZones) {
-            if (enemy.x >= obstacle.left && enemy.x <= obstacle.right && 
-                enemy.y >= obstacle.top && enemy.y <= obstacle.bottom) {
-                enemy.slowZonesCount++;
+        enemy.auraSlowContacts = 0;
+        enemy.auraSlowed = false;
+
+        if (enemy.type === 'blue') {
+            const outerR = getEnemyOuterRadius(enemy);
+            const nearbyBlueObs = obstacleGrid.getNearbyObstacles(enemy.x, enemy.y, outerR + 12);
+            const seenObs = new Set();
+            for (let i = 0; i < nearbyBlueObs.length; i++) {
+                const obstacle = nearbyBlueObs[i];
+                if (!obstacle || seenObs.has(obstacle)) continue;
+                seenObs.add(obstacle);
+                const overlaps = overlapFn
+                    ? overlapFn(enemy.x, enemy.y, outerR, obstacle)
+                    : (enemy.x + outerR >= obstacle.left && enemy.x - outerR <= obstacle.right &&
+                       enemy.y + outerR >= obstacle.top && enemy.y - outerR <= obstacle.bottom);
+                if (!overlaps) continue;
+                if (obstacle.isSlow) {
+                    enemy.slowZonesCount++;
+                } else if (obstacle.isBlack || obstacle.isDestructible) {
+                    enemy.auraSlowContacts++;
+                }
+            }
+
+            // Contacto del círculo celeste exterior contra el jugador u otros enemigos ralentiza a la bestiAzul
+            const playerDistSq = (gameState.playerX - enemy.x) ** 2 + (gameState.playerY - enemy.y) ** 2;
+            const playerAuraDist = outerR + 12;
+            if (playerDistSq < playerAuraDist * playerAuraDist) {
+                enemy.auraSlowContacts++;
+            }
+
+            for (let k = 0; k < activeEnemies.length; k++) {
+                const other = activeEnemies[k];
+                if (!other || other === enemy || other.deadClass) continue;
+                const otherR = getEnemyCollisionRadius(other);
+                const touchR = outerR + otherR;
+                const dx = other.x - enemy.x;
+                const dy = other.y - enemy.y;
+                if (dx * dx + dy * dy < touchR * touchR) {
+                    enemy.auraSlowContacts++;
+                    break;
+                }
+            }
+
+            enemy.auraSlowed = (enemy.slowZonesCount > 0) ||
+                (enemy.auraSlowContacts > 0) ||
+                ((enemy.auraSlowUntil || 0) > now);
+        } else {
+            // Chequear contra las slow-zones ya recolectadas (sin crear arrays por enemigo)
+            for (let obstacle of slowZones) {
+                if (enemy.x >= obstacle.left && enemy.x <= obstacle.right && 
+                    enemy.y >= obstacle.top && enemy.y <= obstacle.bottom) {
+                    enemy.slowZonesCount++;
+                }
             }
         }
         
@@ -2638,10 +2785,13 @@ function updateProjectiles() {
             const enemy = gameState.enemies[j];
             // La bala penetrante no vuelve a golpear al mismo enemigo
             if (projectile.hitEnemies && projectile.hitEnemies.has(enemy)) continue;
-            const collisionDistance = (projectile.weaponType === "shotgun" ? 1.5 : 0.5) + enemy.radius;
+            const bulletPad = projectile.weaponType === "shotgun" ? 1.5 : 0.5;
+            const coreR = getEnemyCollisionRadius(enemy);
+            const collisionDistance = bulletPad + coreR;
             const collisionDistSq = collisionDistance * collisionDistance;
             
             let impactado = false;
+            let distSqToPath = Infinity;
             if (projectile.penetrating) {
                 // Balas penetrantes: detección swept (segmento-círculo). El sniper
                 // avanza 50px/frame y el chequeo punto-final le hace saltarse
@@ -2655,11 +2805,13 @@ function updateProjectiles() {
                 const closerY = prevY + segDy * pr;
                 const sdx = enemy.x - closerX;
                 const sdy = enemy.y - closerY;
-                impactado = sdx * sdx + sdy * sdy < collisionDistSq;
+                distSqToPath = sdx * sdx + sdy * sdy;
+                impactado = distSqToPath < collisionDistSq;
             } else {
                 const dx = projectile.x - enemy.x;
                 const dy = projectile.y - enemy.y;
-                impactado = dx * dx + dy * dy < collisionDistSq;
+                distSqToPath = dx * dx + dy * dy;
+                impactado = distSqToPath < collisionDistSq;
             }
             
             if (impactado) {
@@ -2682,6 +2834,20 @@ function updateProjectiles() {
                     WEAPON_SYSTEM.removeProjectile(projectile);
                     gameState.projectiles.splice(i, 1);
                     break;
+                }
+            } else if (enemy.type === 'blue') {
+                // El círculo celeste exterior no detiene balas: solo ralentiza a la bestiAzul al rozar
+                const outerDist = bulletPad + getEnemyOuterRadius(enemy);
+                if (distSqToPath < outerDist * outerDist) {
+                    if (!projectile.auraGrazed) projectile.auraGrazed = new Set();
+                    if (!projectile.auraGrazed.has(enemy)) {
+                        projectile.auraGrazed.add(enemy);
+                        const auraMs = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC)
+                            ? BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC.auraGrazeDurationMs
+                            : 550;
+                        enemy.auraSlowUntil = Math.max(enemy.auraSlowUntil || 0, Date.now() + auraMs);
+                        enemy.auraSlowed = true;
+                    }
                 }
             }
         }
@@ -2779,16 +2945,17 @@ function updateEnemyAI(enemy, deltaTime) {
             const acidCfg = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC)
                 ? BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC.acid
                 : { spitRange: 540, spitCooldownMinMs: 2000, spitCooldownMaxMs: 2800 };
+            const blueCoreR = getEnemyCollisionRadius(enemy);
             if (
                 gameState.gameActive &&
                 !gameState.blackTurboActive &&
                 !enemy.deadClass &&
                 distance <= acidCfg.spitRange &&
-                distance > enemy.radius + 10 &&
+                distance > blueCoreR + 10 &&
                 now >= (enemy.nextAcidSpitAt || 0)
             ) {
                 const volley = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.createAcidSpitVolley)
-                    ? BLUE_BEAST_LOGIC.createAcidSpitVolley(enemy.x, enemy.y, enemy.radius, px + playerVx * 4, py + playerVy * 4, now)
+                    ? BLUE_BEAST_LOGIC.createAcidSpitVolley(enemy.x, enemy.y, blueCoreR * 1.15, px + playerVx * 4, py + playerVy * 4, now)
                     : [];
                 if (volley.length > 0) {
                     if (!Array.isArray(gameState.acidSpits)) gameState.acidSpits = [];
@@ -2799,8 +2966,8 @@ function updateEnemyAI(enemy, deltaTime) {
                             const spreadAng = baseAng + (Math.random() - 0.5) * 0.7;
                             const spd = 40 + Math.random() * 55;
                             CANVAS_RENDER.spawnParticle({
-                                x: enemy.x + Math.cos(baseAng) * enemy.radius * 0.85,
-                                y: enemy.y + Math.sin(baseAng) * enemy.radius * 0.85,
+                                x: enemy.x + Math.cos(baseAng) * blueCoreR * 1.05,
+                                y: enemy.y + Math.sin(baseAng) * blueCoreR * 1.05,
                                 vx: Math.cos(spreadAng) * spd,
                                 vy: Math.sin(spreadAng) * spd,
                                 life: 0.3,
@@ -3221,7 +3388,7 @@ function updateEnemies(deltaTime) {
 
         const dx = gameState.playerX - enemy.x;
         const dy = gameState.playerY - enemy.y;
-        const collisionDistance = 12 + enemy.radius;
+        const collisionDistance = 12 + getEnemyCollisionRadius(enemy);
         
         if (dx * dx + dy * dy < collisionDistance * collisionDistance) {
             if (enemy.type === 'blue') {
@@ -3334,12 +3501,13 @@ function shoot() {
 }
 
 function endGame() {
-    // SONIDO: Game Over
-    if (window.SOUND_SYSTEM) {
-        SOUND_SYSTEM.play('game_over', 0.6, 1.0);
-    }
-    
     gameState.gameActive = false;
+    gameState.keys = {};
+    if (typeof WEAPON_SYSTEM !== 'undefined' && WEAPON_SYSTEM) {
+        WEAPON_SYSTEM.isMouseDown = false;
+        if (typeof WEAPON_SYSTEM.stopMachinegun === 'function') WEAPON_SYSTEM.stopMachinegun();
+        if (typeof WEAPON_SYSTEM.stopMinigun === 'function') WEAPON_SYSTEM.stopMinigun();
+    }
     if (gameState.blackTurboTimer) {
         clearTimeout(gameState.blackTurboTimer);
         gameState.blackTurboTimer = null;
@@ -3354,11 +3522,19 @@ function endGame() {
         player.classList.remove('black-turbo', 'blue-player', 'turbo-active');
     }
     
-    // SONIDO: Detener sonido de vida baja si estaba activo
-    if (gameState.lowHealthSoundActive) {
-        if (window.SOUND_SYSTEM) SOUND_SYSTEM.stop('low_health_warn');
-        gameState.lowHealthSoundActive = false;
+    // SONIDO: Detener bucles en curso al morir para no bloquear voces y reproducir game_over
+    if (window.SOUND_SYSTEM) {
+        if (typeof SOUND_SYSTEM.stopAll === 'function') {
+            SOUND_SYSTEM.stopAll({ except: ['game_over'] });
+        } else {
+            SOUND_SYSTEM.stop('low_health_warn');
+            SOUND_SYSTEM.stop('turbo_on');
+            SOUND_SYSTEM.stop('shot_machinegun');
+            SOUND_SYSTEM.stop('shot_minigun');
+        }
+        SOUND_SYSTEM.play('game_over', 0.6, 1.0);
     }
+    gameState.lowHealthSoundActive = false;
     
     if (finalScoreElement) finalScoreElement.textContent = `Puntuación: ${formatScore(gameState.score)}`;
     if (document.getElementById('hits-final')) document.getElementById('hits-final').textContent = `Impactos: ${gameState.hits}`;

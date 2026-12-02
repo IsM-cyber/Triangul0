@@ -2,11 +2,20 @@
 const SOUND_SYSTEM = {
     context: null,
     buffers: {},
+    soundUrls: {},
+    loadingPromises: {},
+    pendingPlays: {},
     masterGain: null,
 
     init() {
-        // Inicializar el contexto cuando el usuario interactúe (click)
-        this.context = new (window.AudioContext || window.webkitAudioContext)();
+        if (this.context) {
+            this.ensureContextRunning();
+            return;
+        }
+        // Inicializar el contexto cuando el usuario interactúe (click/tecla)
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        this.context = new AudioCtx();
         this.masterGain = this.context.createGain();
         this.masterGain.connect(this.context.destination);
         this.masterGain.gain.value = 0.5; // Volumen master
@@ -18,6 +27,14 @@ const SOUND_SYSTEM = {
         console.log("Sistema de sonido inicializado con Pool de Nodos.");
     },
 
+    ensureContextRunning() {
+        if (!this.context) return false;
+        if (this.context.state === 'suspended' && typeof this.context.resume === 'function') {
+            this.context.resume().catch(() => {});
+        }
+        return this.context.state === 'running';
+    },
+
     getGainNode() {
         if (this.gainNodePool.length > 0) {
             return this.gainNodePool.pop();
@@ -26,40 +43,89 @@ const SOUND_SYSTEM = {
     },
 
     releaseGainNode(gainNode) {
+        if (!gainNode) return;
         try {
             gainNode.disconnect();
-            this.gainNodePool.push(gainNode);
+            if (this.gainNodePool.length < 48 && !this.gainNodePool.includes(gainNode)) {
+                this.gainNodePool.push(gainNode);
+            }
         } catch (e) {
             console.error("Error liberando GainNode al pool:", e);
         }
     },
 
     async load(name, url) {
-        try {
-            const response = await fetch(url);
-            const arrayBuffer = await response.arrayBuffer();
-            const audioBuffer = await this.context.decodeAudioData(arrayBuffer);
-            this.buffers[name] = audioBuffer;
-        } catch (e) {
-            console.error(`Error cargando sonido ${name} (${url}):`, e);
+        if (url) {
+            this.soundUrls[name] = url;
         }
+        if (this.buffers[name]) {
+            return this.buffers[name];
+        }
+        if (this.loadingPromises[name]) {
+            return this.loadingPromises[name];
+        }
+        const targetUrl = url || this.soundUrls[name];
+        if (!targetUrl) return null;
+        if (!this.context) {
+            this.init();
+        }
+        if (!this.context) return null;
+
+        const encodedUrl = encodeURI(targetUrl);
+        const promise = (async () => {
+            try {
+                const response = await fetch(encodedUrl);
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+                const arrayBuffer = await response.arrayBuffer();
+                const audioBuffer = await this.context.decodeAudioData(arrayBuffer);
+                this.buffers[name] = audioBuffer;
+                return audioBuffer;
+            } catch (e) {
+                console.error(`Error cargando sonido ${name} (${targetUrl}):`, e);
+                return null;
+            } finally {
+                delete this.loadingPromises[name];
+            }
+        })();
+
+        this.loadingPromises[name] = promise;
+        return promise;
+    },
+
+    ensureLoaded(soundsMap) {
+        if (!soundsMap || typeof soundsMap !== 'object') return [];
+        const tasks = [];
+        Object.entries(soundsMap).forEach(([name, url]) => {
+            this.soundUrls[name] = url;
+            if (!this.buffers[name]) {
+                tasks.push(this.load(name, url));
+            }
+        });
+        return tasks;
     },
 
     activeSounds: {},
+    activeInstances: new Set(),
     lastPlayedTimes: {},
     voiceCounts: {},
     gainNodePool: [],
+    playEpoch: 0,
     
     // Prioridad: 2=High, 1=Medium, 0=Low
     priorities: {
         'shot_rifle': 2, 'shot_shotgun': 2, 'shot_machinegun': 2, 'shot_minigun': 2,
-        'shot_sniper': 2, 'shot_bazooka': 2, 'player_damage': 2, 'spawn_start': 2,
-        'game_over': 2, 'low_health_warn': 1, 'organic_explosion': 1,
-        'beast_pain': 1, 'tentacle_hit': 1, 'brick_hit': 1,
+        'shot_sniper': 2, 'shot_bazooka': 2, 'shot_contact': 1,
+        'player_damage': 2, 'spawn_start': 2, 'game_over': 2,
+        'low_health_warn': 1, 'organic_explosion': 1,
+        'beast_pain': 1, 'tentacle_hit': 1, 'tentacle_explosion': 1,
+        'brick_hit': 1, 'brick_destroy': 1, 'ammo_pickup': 1,
+        'level_up': 1, 'cooldown': 1, 'empty_click': 1,
         'debris_step': 0, 'click_menu': 0
     },
     
-    maxGlobalVoices: 12,
+    maxGlobalVoices: 14,
     
     // Configuración de cooldowns (ms) para evitar saturación
     cooldowns: {
@@ -91,9 +157,36 @@ const SOUND_SYSTEM = {
 
     // Reproducir sonido: play(nombre, volumen=1, pitch=1, loop=false, forceStop=false)
     play(name, volume = 1, pitch = 1, loop = false, forceStop = false) {
+        if (!this.context) {
+            this.init();
+        }
+        if (!this.context) return null;
+        this.ensureContextRunning();
+
         if (!this.buffers[name]) {
+            if (this.loadingPromises[name]) {
+                if (!loop && !this.pendingPlays[name]) {
+                    const epochAtRequest = this.playEpoch;
+                    this.pendingPlays[name] = true;
+                    this.loadingPromises[name].then((buf) => {
+                        delete this.pendingPlays[name];
+                        if (buf && this.playEpoch === epochAtRequest) {
+                            this.play(name, volume, pitch, false, forceStop);
+                        }
+                    });
+                }
+                return null;
+            }
+            if (this.soundUrls[name]) {
+                this.load(name, this.soundUrls[name]);
+            }
             console.warn(`Sonido no encontrado: ${name}`);
-            return;
+            return null;
+        }
+
+        // Detener instancia previa ANTES de contar voces activas para no fugar voiceCounts
+        if (forceStop) {
+            this.stop(name);
         }
 
         const now = Date.now();
@@ -125,16 +218,6 @@ const SOUND_SYSTEM = {
         this.lastPlayedTimes[name] = now;
         this.voiceCounts[name] = currentVoices + 1;
 
-        // Solo detener si se solicita explícitamente (ej: turbo)
-        if (forceStop) {
-            this.stop(name);
-        }
-
-        // Necesario para reanudar el contexto si fue suspendido por el navegador
-        if (this.context.state === 'suspended') {
-            this.context.resume();
-        }
-
         const source = this.context.createBufferSource();
         source.buffer = this.buffers[name];
         source.playbackRate.value = pitch;
@@ -146,54 +229,94 @@ const SOUND_SYSTEM = {
         source.connect(gainNode);
         gainNode.connect(this.masterGain);
 
-        source.start();
-        
-        // Guardar referencia (para sonidos únicos o controlados)
-        this.activeSounds[name] = { source, gainNode };
-        
-        if (!loop) {
-            source.onended = () => { 
-                // Decrementar contador de voces
+        let cleanedUp = false;
+        const instance = {
+            name,
+            source,
+            gainNode,
+            cleanup: () => {
+                if (cleanedUp) return;
+                cleanedUp = true;
                 this.voiceCounts[name] = Math.max(0, (this.voiceCounts[name] || 1) - 1);
-
-                // Limpiar referencia única si es esta la instancia
                 if (this.activeSounds[name] && this.activeSounds[name].source === source) {
-                    this.releaseGainNode(gainNode);
-                    delete this.activeSounds[name]; 
-                } else {
-                    // Si ya no es la referencia activa, liberamos el nodo de igual forma
-                    this.releaseGainNode(gainNode);
+                    delete this.activeSounds[name];
                 }
-            };
+                this.activeInstances.delete(instance);
+                this.releaseGainNode(gainNode);
+            }
+        };
+
+        this.activeInstances.add(instance);
+        this.activeSounds[name] = instance;
+        source.onended = instance.cleanup;
+
+        try {
+            source.start();
+        } catch (e) {
+            instance.cleanup();
+            console.error(`Error iniciando sonido ${name}:`, e);
+            return null;
         }
         
         return { source, gainNode };
     },
 
     stop(name) {
-        if (this.activeSounds[name]) {
-            console.log("SOUND_SYSTEM.stop called for:", name);
+        const active = this.activeSounds[name];
+        if (active) {
             try {
-                this.activeSounds[name].source.stop();
-                this.releaseGainNode(this.activeSounds[name].gainNode);
-            } catch (e) {
-                console.log("Error stopping sound:", name, e);
-            }
-            // Importante: eliminar la referencia para permitir que se vuelva a reproducir
-            this.activeSounds[name].source.disconnect();
-            delete this.activeSounds[name];
-        } else {
-            console.log("SOUND_SYSTEM.stop called, but no active sound for:", name);
+                active.source.stop();
+            } catch (_) {}
+            try {
+                active.source.disconnect();
+            } catch (_) {}
+            active.cleanup();
         }
     },
 
     stopSource(source) {
         if (!source) return;
-        console.log("SOUND_SYSTEM.stopSource called");
+        for (const instance of Array.from(this.activeInstances)) {
+            if (instance.source === source) {
+                try {
+                    instance.source.stop();
+                } catch (_) {}
+                try {
+                    instance.source.disconnect();
+                } catch (_) {}
+                instance.cleanup();
+                return;
+            }
+        }
         try {
             source.stop();
-        } catch (e) {
-            console.log("Error stopping source directly:", e);
+        } catch (_) {}
+    },
+
+    stopAll(options = {}) {
+        const except = Array.isArray(options.except) ? new Set(options.except) : new Set();
+        this.playEpoch += 1;
+        this.pendingPlays = {};
+
+        for (const instance of Array.from(this.activeInstances)) {
+            if (except.has(instance.name)) continue;
+            try {
+                instance.source.stop();
+            } catch (_) {}
+            try {
+                instance.source.disconnect();
+            } catch (_) {}
+            instance.cleanup();
+        }
+
+        // Asegurar contadores limpios para evitar fugas tras muerte o reinicio
+        Object.keys(this.voiceCounts).forEach((key) => {
+            if (!except.has(key)) {
+                this.voiceCounts[key] = 0;
+            }
+        });
+        if (except.size === 0) {
+            this.lastPlayedTimes = {};
         }
     }
 };

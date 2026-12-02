@@ -41,15 +41,22 @@
         },
     
         resize() {
-            if (!this.canvas) return;
+            if (!this.canvas || !this.ctx) return;
             const dpr = Math.min(window.devicePixelRatio || 1, 2);
             const logicalW = 600;
             const logicalH = 600;
-            this.canvas.width = logicalW * dpr;
-            this.canvas.height = logicalH * dpr;
-            this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            const targetW = Math.round(logicalW * dpr);
+            const targetH = Math.round(logicalH * dpr);
+            if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+                this.canvas.width = targetW;
+                this.canvas.height = targetH;
+                this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            }
             this.logicalW = logicalW;
             this.logicalH = logicalH;
+            if (typeof gameState !== 'undefined' && gameState && gameState.gameStarted) {
+                this.render(0);
+            }
         },
     
         worldToScreen(wx, wy) {
@@ -102,21 +109,46 @@
             octx.arc(cx, cy, r + spread, 0, Math.PI * 2);
             octx.fill();
 
-            octx.fillStyle = color;
-            octx.beginPath();
-            octx.arc(cx, cy, r, 0, Math.PI * 2);
-            octx.fill();
-
             if (type === 'blue') {
-                octx.strokeStyle = 'rgba(128, 229, 255, 0.75)';
+                // Círculo exterior más claro tirando a celeste (aura ralentizadora, no sólida)
+                const auraGrad = octx.createRadialGradient(cx, cy, r * 0.45, cx, cy, r);
+                auraGrad.addColorStop(0, 'rgba(64, 196, 255, 0.34)');
+                auraGrad.addColorStop(0.65, 'rgba(110, 224, 255, 0.24)');
+                auraGrad.addColorStop(1, 'rgba(155, 240, 255, 0.14)');
+                octx.fillStyle = auraGrad;
+                octx.beginPath();
+                octx.arc(cx, cy, r, 0, Math.PI * 2);
+                octx.fill();
+
+                octx.strokeStyle = 'rgba(145, 236, 255, 0.78)';
                 octx.lineWidth = 2;
                 octx.beginPath();
                 octx.arc(cx, cy, r - 1.5, 0, Math.PI * 2);
                 octx.stroke();
 
-                octx.fillStyle = '#083b99';
+                // Círculo interno sólido (núcleo colisionable)
+                const coreR = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC)
+                    ? BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC.coreRadius
+                    : 24;
+                octx.fillStyle = '#0c43b8';
                 octx.beginPath();
-                octx.arc(cx, cy, r * 0.42, 0, Math.PI * 2);
+                octx.arc(cx, cy, coreR, 0, Math.PI * 2);
+                octx.fill();
+
+                octx.strokeStyle = '#3898ff';
+                octx.lineWidth = 2;
+                octx.beginPath();
+                octx.arc(cx, cy, coreR - 1, 0, Math.PI * 2);
+                octx.stroke();
+
+                octx.fillStyle = '#06266e';
+                octx.beginPath();
+                octx.arc(cx, cy, coreR * 0.52, 0, Math.PI * 2);
+                octx.fill();
+            } else {
+                octx.fillStyle = color;
+                octx.beginPath();
+                octx.arc(cx, cy, r, 0, Math.PI * 2);
                 octx.fill();
             }
 
@@ -145,6 +177,16 @@
                 drawHalf * 2,
                 drawHalf * 2
             );
+
+            if (e.type === 'blue' && (e.auraSlowed || e.slowZonesCount > 0)) {
+                ctx.save();
+                ctx.strokeStyle = 'rgba(175, 245, 255, 0.55)';
+                ctx.lineWidth = 2.5;
+                ctx.beginPath();
+                ctx.arc(pos.sx, pos.sy, (r - 2) * pulse, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.restore();
+            }
         },
 
         drawTentacles() {

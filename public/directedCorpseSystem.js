@@ -239,8 +239,32 @@ const DIRECTED_CORPSE_SYSTEM = {
     },
     
     createInitialParticles(corpse, isGreen, particleCount) {
+        if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+            const colors = isGreen ? this.GREEN_ORGANIC_COLORS : (corpse.isBlue ? this.BLUE_ORGANIC_COLORS : this.ORGANIC_COLORS);
+            const canvasBurst = Math.min(particleCount, isGreen ? 65 : (corpse.isBlue ? 48 : 32));
+            const baseAngle = corpse.impactAngle + Math.PI;
+            const speedMultiplier = isGreen ? 1.3 : 1;
+            const sizeMultiplier = isGreen ? 1.5 : (corpse.isBlue ? 1.25 : 1);
+            for (let i = 0; i < canvasBurst; i++) {
+                const angleVariation = (Math.random() - 0.5) * (isGreen ? 1.5 : 1.0);
+                const particleAngle = baseAngle + angleVariation;
+                const speed = (Math.random() * (this.MAX_SPEED - this.MIN_SPEED) + this.MIN_SPEED) * speedMultiplier * 42;
+                CANVAS_RENDER.spawnParticle({
+                    x: corpse.x,
+                    y: corpse.y,
+                    vx: Math.cos(particleAngle) * speed,
+                    vy: Math.sin(particleAngle) * speed,
+                    gravity: this.GRAVITY * (isGreen ? 1.2 : 1) * 140,
+                    life: 0.75 + Math.random() * 0.55,
+                    size: (Math.random() * 2 + 1) * sizeMultiplier,
+                    color: colors[Math.floor(Math.random() * colors.length)]
+                });
+            }
+            return;
+        }
         for (let i = 0; i < particleCount; i++) {
             setTimeout(() => {
+                if (!corpse.isActive) return;
                 this.createDirectedParticle(corpse, i, isGreen);
             }, i * 10);
         }
@@ -374,6 +398,30 @@ const DIRECTED_CORPSE_SYSTEM = {
         const waveParticleCount = isGreen ? 
             Math.floor(Math.random() * 20) + 15 : 
             Math.floor(Math.random() * 12) + 8;
+
+        if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+            const colors = isGreen ? this.GREEN_ORGANIC_COLORS : (corpse.isBlue ? this.BLUE_ORGANIC_COLORS : this.ORGANIC_COLORS);
+            const baseAngle = corpse.impactAngle + Math.PI;
+            const speedMultiplier = isGreen ? 1.5 : 1;
+            const sizeMultiplier = isGreen ? 1.5 : (corpse.isBlue ? 1.25 : 1);
+            for (let i = 0; i < waveParticleCount; i++) {
+                const angleVariation = (Math.random() - 0.5) * (isGreen ? 1.0 : 0.8);
+                const particleAngle = baseAngle + angleVariation;
+                const speed = (Math.random() * (this.MAX_SPEED * 1.2 - this.MIN_SPEED) + this.MIN_SPEED) * speedMultiplier * 40;
+                CANVAS_RENDER.spawnParticle({
+                    x: corpse.x,
+                    y: corpse.y,
+                    vx: Math.cos(particleAngle) * speed,
+                    vy: Math.sin(particleAngle) * speed,
+                    gravity: this.GRAVITY * 0.7 * (isGreen ? 1.2 : 1) * 120,
+                    life: 0.65 + Math.random() * 0.45,
+                    size: (Math.random() * 2 + 1) * sizeMultiplier,
+                    color: colors[Math.floor(Math.random() * colors.length)]
+                });
+            }
+            this.checkDirectedSplashDamage(corpse, isGreen);
+            return;
+        }
         
         for (let i = 0; i < waveParticleCount; i++) {
             setTimeout(() => {
@@ -505,13 +553,15 @@ const DIRECTED_CORPSE_SYSTEM = {
         updateHealthBar();
         this.createDirectedKnockback(playerX, playerY, corpse, isGreen);
         
-        document.getElementById('player').classList.add('pestilent');
-        document.getElementById('player').classList.add('splash-hit');
-        
-        setTimeout(() => {
-            document.getElementById('player').classList.remove('pestilent');
-            document.getElementById('player').classList.remove('splash-hit');
-        }, 400);
+        const playerEl = document.getElementById('player');
+        if (playerEl) {
+            playerEl.classList.add('pestilent');
+            playerEl.classList.add('splash-hit');
+            setTimeout(() => {
+                playerEl.classList.remove('pestilent');
+                playerEl.classList.remove('splash-hit');
+            }, 400);
+        }
         
         if (gameState.playerLives <= 0) {
             endGame();

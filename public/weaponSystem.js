@@ -275,7 +275,7 @@
             }
 
             // SONIDO: Iniciar bucle de ametralladora
-            if (window.SOUND_SYSTEM && window.SOUND_SYSTEM.context && window.SOUND_SYSTEM.context.state === 'running') {
+            if (window.SOUND_SYSTEM) {
                 SOUND_SYSTEM.play('shot_machinegun', 0.5, 1.0, true, true);
             }
             
@@ -349,7 +349,7 @@
             this.minigunHeat = 0;
             
             // SONIDO: Iniciar bucle de minigun
-            if (window.SOUND_SYSTEM && window.SOUND_SYSTEM.context && window.SOUND_SYSTEM.context.state === 'running') {
+            if (window.SOUND_SYSTEM) {
                 SOUND_SYSTEM.play('shot_minigun', 0.5, 1.0, true, true);
             }
             
@@ -462,7 +462,7 @@
             this.updateAmmoDisplay();
 
             // SONIDO: Disparo
-            if (window.SOUND_SYSTEM && window.SOUND_SYSTEM.context && window.SOUND_SYSTEM.context.state === 'running' && weapon.type !== 'contact' && weapon.type !== 'machinegun' && weapon.type !== 'minigun') {
+            if (window.SOUND_SYSTEM && weapon.type !== 'contact' && weapon.type !== 'machinegun' && weapon.type !== 'minigun') {
                 const pitch = 0.9 + Math.random() * 0.2;
                 SOUND_SYSTEM.play('shot_' + weapon.type, 0.5, pitch);
             }
@@ -883,13 +883,24 @@
                     const dx = enemy.x - originX;
                     const dy = enemy.y - originY;
                     const dist = Math.hypot(dx, dy);
-                    if (dist > range + (enemy.radius || 10)) continue;
+                    const hitR = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastCollisionRadius)
+                        ? BLUE_BEAST_LOGIC.getBlueBeastCollisionRadius(enemy)
+                        : (enemy.radius || 10);
+                    const outerR = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastOuterRadius)
+                        ? BLUE_BEAST_LOGIC.getBlueBeastOuterRadius(enemy)
+                        : (enemy.radius || 10);
+                    if (dist > range + outerR) continue;
                     // Ángulo entre el vector enemigo y la dirección del rayo
                     const dot = (dx * Math.cos(angle) + dy * Math.sin(angle)) / (dist || 1);
                     if (dot < cosHalf) continue; // fuera del cono
-                    if (window.handleEnemyHit(enemy, damage, angle)) {
-                        gameState.enemies.splice(i, 1);
-                        gameState.currentEnemyCount = Math.max(0, gameState.currentEnemyCount - 1);
+                    if (dist <= range + hitR) {
+                        if (window.handleEnemyHit(enemy, damage, angle)) {
+                            gameState.enemies.splice(i, 1);
+                            gameState.currentEnemyCount = Math.max(0, gameState.currentEnemyCount - 1);
+                        }
+                    } else if (enemy.type === 'blue') {
+                        enemy.auraSlowUntil = Math.max(enemy.auraSlowUntil || 0, Date.now() + 550);
+                        enemy.auraSlowed = true;
                     }
                 }
             }
@@ -957,13 +968,23 @@
                 const dy = enemy.y - y;
                 const distance = Math.sqrt(dx * dx + dy * dy);
     
-                if (distance < radius + enemy.radius) {
+                const hitR = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastCollisionRadius)
+                    ? BLUE_BEAST_LOGIC.getBlueBeastCollisionRadius(enemy)
+                    : enemy.radius;
+                const outerR = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastOuterRadius)
+                    ? BLUE_BEAST_LOGIC.getBlueBeastOuterRadius(enemy)
+                    : enemy.radius;
+
+                if (distance < radius + hitR) {
                     const impactAngle = Math.atan2(enemy.y - y, enemy.x - x);
                     this.createAreaDamageEffect(enemy.x, enemy.y);
                     if (handleEnemyHit(enemy, areaDamage, impactAngle)) {
                         gameState.enemies.splice(i, 1);
                         gameState.currentEnemyCount--;
                     }
+                } else if (enemy.type === 'blue' && distance < radius + outerR) {
+                    enemy.auraSlowUntil = Math.max(enemy.auraSlowUntil || 0, Date.now() + 550);
+                    enemy.auraSlowed = true;
                 }
             }
         },
