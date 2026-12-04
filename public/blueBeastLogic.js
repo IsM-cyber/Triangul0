@@ -183,9 +183,15 @@
     function computeBlueBeastSpeedFactor(enemy, now) {
         if (!enemy) return 1;
         const slowZones = Number(enemy.slowZonesCount || 0);
-        if (enemy.type !== 'blue') {
-            return slowZones > 0 ? Math.pow(0.5, slowZones) : 1;
+        if (enemy.type === 'violet') {
+            if (slowZones <= 0) return 1;
+            return slowZones === 1 ? 0.80 : 0.70;
         }
+        if (enemy.type !== 'blue') {
+            return slowZones > 0 ? Math.pow(0.5, Math.min(3, slowZones)) : 1;
+        }
+        // bestiAzul slows down when its outer celeste aura touches blue slow zones (isSlow),
+        // solid obstacles, bullets, player, or other beasts (capped at auraMultiSlowFactor).
         const currentTime = Number.isFinite(now) ? now : Date.now();
         const grazed = Number(enemy.auraSlowUntil || 0) > currentTime ? 1 : 0;
         const contacts = Number(enemy.auraSlowContacts || 0) + slowZones + grazed;

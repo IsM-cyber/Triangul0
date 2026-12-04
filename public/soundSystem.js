@@ -118,7 +118,7 @@ const SOUND_SYSTEM = {
         'shot_rifle': 2, 'shot_shotgun': 2, 'shot_machinegun': 2, 'shot_minigun': 2,
         'shot_sniper': 2, 'shot_bazooka': 2, 'shot_contact': 1,
         'player_damage': 2, 'spawn_start': 2, 'game_over': 2,
-        'low_health_warn': 1, 'organic_explosion': 1,
+        'low_health_warn': 1, 'energy_recharge': 1, 'organic_explosion': 1,
         'beast_pain': 1, 'tentacle_hit': 1, 'tentacle_explosion': 1,
         'brick_hit': 1, 'brick_destroy': 1, 'ammo_pickup': 1,
         'level_up': 1, 'cooldown': 1, 'empty_click': 1,
@@ -151,6 +151,7 @@ const SOUND_SYSTEM = {
         'shot_sniper': 2,
         'shot_bazooka': 2,
         'low_health_warn': 1,
+        'energy_recharge': 1,
         'game_over': 1
     },
     defaultMaxVoices: 5,
@@ -262,6 +263,16 @@ const SOUND_SYSTEM = {
     },
 
     stop(name) {
+        for (const instance of Array.from(this.activeInstances)) {
+            if (instance.name !== name) continue;
+            try {
+                instance.source.stop();
+            } catch (_) {}
+            try {
+                instance.source.disconnect();
+            } catch (_) {}
+            instance.cleanup();
+        }
         const active = this.activeSounds[name];
         if (active) {
             try {
@@ -272,6 +283,9 @@ const SOUND_SYSTEM = {
             } catch (_) {}
             active.cleanup();
         }
+        delete this.activeSounds[name];
+        this.voiceCounts[name] = 0;
+        delete this.pendingPlays[name];
     },
 
     stopSource(source) {
@@ -308,6 +322,12 @@ const SOUND_SYSTEM = {
             } catch (_) {}
             instance.cleanup();
         }
+
+        Object.keys(this.activeSounds).forEach((key) => {
+            if (!except.has(key)) {
+                delete this.activeSounds[key];
+            }
+        });
 
         // Asegurar contadores limpios para evitar fugas tras muerte o reinicio
         Object.keys(this.voiceCounts).forEach((key) => {

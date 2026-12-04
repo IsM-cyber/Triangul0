@@ -35,6 +35,7 @@ export type PersistedStainType =
   | 'corpse-green'
   | 'corpse-blue'
   | 'acid'
+  | 'violet'
   | 'brick'
   | 'brick-fragment';
 
@@ -60,6 +61,7 @@ export interface PersistedWorldState {
   };
   permanentStains: PersistedStain[];
   destroyedBricks: string[];
+  homeBase?: { x: number; y: number } | null;
 }
 
 export interface PersistedRunState {
@@ -73,6 +75,7 @@ export interface PersistedRunState {
   specialHits: number;
   greenHits: number;
   blueHits: number;
+  violetHits?: number;
   pestilenceDamageReceived: number;
   splashDamageReceived: number;
   tentacleDamageReceived: number;
@@ -124,6 +127,7 @@ const ALLOWED_STAIN_TYPES = new Set<PersistedStainType>([
   'corpse-green',
   'corpse-blue',
   'acid',
+  'violet',
   'brick',
   'brick-fragment',
 ]);
@@ -170,6 +174,7 @@ export function createEmptyRunState(): PersistedRunState {
     specialHits: 0,
     greenHits: 0,
     blueHits: 0,
+    violetHits: 0,
     pestilenceDamageReceived: 0,
     splashDamageReceived: 0,
     tentacleDamageReceived: 0,
@@ -338,7 +343,7 @@ function sanitizePermanentStains(raw: unknown): PersistedStain[] {
     if (typeof s.size === 'string' && ALLOWED_ORANGE_SIZES.has(s.size)) {
       entry.size = s.size as 'small' | 'medium' | 'large';
     } else if (typeof s.size === 'number' && Number.isFinite(s.size)) {
-      entry.size = Number(toFiniteNumber(s.size, 1, 0.1, 30).toFixed(2));
+      entry.size = Number(toFiniteNumber(s.size, 1, 0.1, 40).toFixed(2));
     }
     if (typeof s.opacity === 'number' && Number.isFinite(s.opacity)) {
       entry.opacity = Number(toFiniteNumber(s.opacity, 0.25, 0.05, 1).toFixed(2));
@@ -445,6 +450,20 @@ function sanitizeWorldState(raw: Record<string, unknown>, existingWorld?: Persis
       ? raw.seed.trim().slice(0, 64)
       : existingWorld?.seed ?? generateWorldSeed();
 
+  const rawHomeBase = raw.homeBase as Record<string, unknown> | null | undefined;
+  const homeBase =
+    rawHomeBase &&
+    typeof rawHomeBase === 'object' &&
+    typeof rawHomeBase.x === 'number' &&
+    Number.isFinite(rawHomeBase.x) &&
+    typeof rawHomeBase.y === 'number' &&
+    Number.isFinite(rawHomeBase.y)
+      ? {
+          x: Number(toFiniteNumber(rawHomeBase.x, START_SPAWN.x, -1_000_000, 1_000_000).toFixed(2)),
+          y: Number(toFiniteNumber(rawHomeBase.y, START_SPAWN.y, -1_000_000, 1_000_000).toFixed(2)),
+        }
+      : existingWorld?.homeBase ?? null;
+
   return {
     seed,
     exploredRegions: explored,
@@ -454,6 +473,7 @@ function sanitizeWorldState(raw: Record<string, unknown>, existingWorld?: Persis
     centralRegionTemplate: finalTemplate,
     permanentStains,
     destroyedBricks: Array.from(destroyedBrickSet),
+    ...(homeBase ? { homeBase } : {}),
   };
 }
 
@@ -492,6 +512,7 @@ export function buildSaveSnapshot(
     specialHits: toFiniteInt(raw.specialHits, 0, 0, 1_000_000_000),
     greenHits: toFiniteInt(raw.greenHits, 0, 0, 1_000_000_000),
     blueHits: toFiniteInt(raw.blueHits, 0, 0, 1_000_000_000),
+    violetHits: toFiniteInt(raw.violetHits, 0, 0, 1_000_000_000),
     pestilenceDamageReceived: toFiniteInt(raw.pestilenceDamageReceived, 0, 0, 1_000_000_000),
     splashDamageReceived: toFiniteInt(raw.splashDamageReceived, 0, 0, 1_000_000_000),
     tentacleDamageReceived: toFiniteInt(raw.tentacleDamageReceived, 0, 0, 1_000_000_000),
@@ -573,6 +594,7 @@ export function buildHydratedLoadState(profile: PersistedUserProfile) {
     destroyedBricks: Array.isArray(profile.world.destroyedBricks)
       ? [...profile.world.destroyedBricks]
       : [],
+    homeBase: profile.world.homeBase ? { ...profile.world.homeBase } : null,
     spawn,
     ammoCount: ammo,
     score: profile.savedRun.score,
@@ -581,6 +603,7 @@ export function buildHydratedLoadState(profile: PersistedUserProfile) {
     specialHits: profile.savedRun.specialHits,
     greenHits: profile.savedRun.greenHits,
     blueHits: profile.savedRun.blueHits ?? 0,
+    violetHits: profile.savedRun.violetHits ?? 0,
     pestilenceDamageReceived: profile.savedRun.pestilenceDamageReceived,
     splashDamageReceived: profile.savedRun.splashDamageReceived,
     tentacleDamageReceived: profile.savedRun.tentacleDamageReceived,

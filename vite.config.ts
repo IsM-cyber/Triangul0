@@ -25,6 +25,11 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          const srcTabla = path.resolve(__dirname, 'tabla-maestra');
+          const distTabla = path.resolve(distDir, 'tabla-maestra');
+          if (fs.existsSync(distDir) && fs.existsSync(srcTabla)) {
+            fs.cpSync(srcTabla, distTabla, {recursive: true, force: true});
+          }
         },
       },
     ],

@@ -146,6 +146,23 @@ function createRegionContent(regionX, regionY) {
     if (distanceFromCenter >= 2 && Math.random() < 0.1) {
         createEnemyInRegion('green', regionX, regionY);
     }
+
+    if (
+        typeof VIOLET_BEAST_LOGIC !== 'undefined' &&
+        VIOLET_BEAST_LOGIC.shouldSpawnVioletBeast(regionX, regionY, gameState) &&
+        !(gameState.enemies || []).some(
+            e => e && e.type === 'violet' && !e.deadClass &&
+                Math.floor(e.x / REGION_WIDTH) === regionX &&
+                Math.floor(e.y / REGION_HEIGHT) === regionY
+        ) &&
+        Math.random() < 0.45
+    ) {
+        if (typeof createVioletEnemyInRegion === 'function') {
+            createVioletEnemyInRegion(regionX, regionY);
+        } else {
+            createEnemyInRegion('violet', regionX, regionY);
+        }
+    }
     
     createRegionVisuals(regionX, regionY);
 }
@@ -246,7 +263,7 @@ function createEnemyInRegion(type, regionX, regionY) {
         }
         
         let positionValid = true;
-        const enemyRadius = type === 'green' ? 80 : (type === 'blue' ? 45 : (type === 'fuchsia' ? 20 : 10));
+        const enemyRadius = type === 'violet' ? 40 : (type === 'green' ? 80 : (type === 'blue' ? 45 : (type === 'fuchsia' ? 20 : 10)));
         
         for (let obstacle of gameState.obstacles) {
             if (obstacle.isBlack || obstacle.isDestructible) {
@@ -317,6 +334,14 @@ function unloadRegion(regionX, regionY) {
                 } else {
                     gameState.blueEnemiesCount = Math.max(0, (gameState.blueEnemiesCount || 0) - 1);
                 }
+            } else if (enemy.type === 'violet') {
+                if (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.releaseAbsorbedBeastsForViolet) {
+                    VIOLET_BEAST_LOGIC.releaseAbsorbedBeastsForViolet(enemy.id, gameState.enemies, enemy.x, enemy.y, 2.5);
+                }
+                gameState.violetEnemiesCount = Math.max(0, (gameState.violetEnemiesCount || 0) - 1);
+            }
+            if (enemy.absorbedByVioletId) {
+                enemy.absorbedByVioletId = null;
             }
             // Canvas guard: enemies rendered in canvas don't have DOM elements
             if (enemy.element && worldContainer.contains(enemy.element)) {
@@ -393,6 +418,9 @@ function updateDynamicLoading() {
     }
     
     unloadDistantRegions();
+    if (typeof ensureVioletEnemiesInFrontier === 'function') {
+        ensureVioletEnemiesInFrontier();
+    }
     updateEnemyActivity();
     
     if (gameState.levelUpdateCooldown <= 0) {

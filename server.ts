@@ -14,6 +14,15 @@ async function startServer(): Promise<void> {
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {
+    app.get(['/tabla-maestra', '/tabla-maestra/'], (_req, res) => {
+      res.sendFile(path.resolve(__dirname, 'tabla-maestra', 'index.html'));
+    });
+    app.use((req, _res, next) => {
+      if (req.path === '/juego') {
+        req.url = '/index.html';
+      }
+      next();
+    });
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -25,11 +34,19 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
+    app.get(['/tabla-maestra', '/tabla-maestra/'], (_req, res) => {
+      const tablaPath = path.join(distDir, 'tabla-maestra', 'index.html');
+      if (fs.existsSync(tablaPath)) {
+        res.sendFile(tablaPath);
+      } else {
+        res.status(404).send('Tabla Maestra build not found');
+      }
+    });
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      const indexPath = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexPath)) {
-        res.sendFile(indexPath);
+      const gamePath = path.join(distDir, 'index.html');
+      if (fs.existsSync(gamePath)) {
+        res.sendFile(gamePath);
       } else {
         res.status(404).send('Build not found');
       }

@@ -152,6 +152,8 @@
         isMouseDown: false,
         machinegunInterval: null,
         minigunInterval: null,
+        minigunSpinTimer: null,
+        minigunCoolInterval: null,
         minigunSpinning: false,
         minigunHeat: 0,
         lastMachinegunShot: 0,
@@ -159,6 +161,9 @@
         lastContactShot: 0,
     
         init() {
+            this.stopMachinegun();
+            this.stopMinigun();
+            this.isMouseDown = false;
             this.currentWeapon = this.CONTACT;
             this.minigunHeat = 0;
             this.updateWeaponDisplay();
@@ -263,7 +268,8 @@
         },
     
         startMachinegun() {
-            if (this.currentWeapon.type !== 'machinegun') return;
+            if (!this.currentWeapon || this.currentWeapon.type !== 'machinegun') return;
+            if (!window.gameState || !gameState.gameStarted || !gameState.gameActive || gameState.isPaused || gameState.mergingEnemies || !gameState.canShoot) return;
             if (this.machinegunInterval) return;
             
             // Verificar munición antes de arrancar
@@ -284,13 +290,23 @@
             this.lastMachinegunShot = Date.now();
             
             this.machinegunInterval = setInterval(() => {
-                // Solo verificar isMouseDown para disparos subsecuentes (después del inicial)
-                if (!this.isMouseDown || !gameState.gameActive || gameState.mergingEnemies || !gameState.canShoot) {
+                // Verificar que siga equipada la ametralladora y el juego activo
+                if (
+                    !this.isMouseDown ||
+                    !this.currentWeapon ||
+                    this.currentWeapon.type !== 'machinegun' ||
+                    !window.gameState ||
+                    !gameState.gameStarted ||
+                    !gameState.gameActive ||
+                    gameState.isPaused ||
+                    gameState.mergingEnemies ||
+                    !gameState.canShoot
+                ) {
                     this.stopMachinegun();
                     return;
                 }
                 this.shootMachinegun();
-            }, this.currentWeapon.fireRate);
+            }, this.MACHINEGUN.fireRate);
         },
     
         stopMachinegun() {
@@ -305,8 +321,21 @@
         },
     
         shootMachinegun() {
+                if (
+                    !this.currentWeapon ||
+                    this.currentWeapon.type !== 'machinegun' ||
+                    !window.gameState ||
+                    !gameState.gameStarted ||
+                    !gameState.gameActive ||
+                    gameState.isPaused ||
+                    gameState.mergingEnemies ||
+                    !gameState.canShoot
+                ) {
+                    this.stopMachinegun();
+                    return;
+                }
                 const now = Date.now();
-                if (now - this.lastMachinegunShot < this.currentWeapon.fireRate) return;
+                if (now - this.lastMachinegunShot < this.MACHINEGUN.fireRate) return;
                 
                 const projectiles = this.shoot(
                     gameState.playerX, gameState.playerY,
@@ -333,9 +362,10 @@
             },
     
         startMinigun() {
-            if (this.currentWeapon.type !== 'minigun') return;
+            if (!this.currentWeapon || this.currentWeapon.type !== 'minigun') return;
+            if (!window.gameState || !gameState.gameStarted || !gameState.gameActive || gameState.isPaused || gameState.mergingEnemies || !gameState.canShoot) return;
             // Evitar múltiples ciclos de preparación si ya está girando o disparando
-            if (this.minigunInterval || this.minigunSpinning) return;
+            if (this.minigunInterval || this.minigunSpinning || this.minigunSpinTimer) return;
             
             // Verificar munición antes de arrancar
             const ammo = window.gameState?.ammoCount?.minigun ?? 0;
@@ -343,6 +373,11 @@
                 // SONIDO: Arma vacía
                 if (window.SOUND_SYSTEM) SOUND_SYSTEM.play('empty_click', 0.5, 1.0);
                 return;
+            }
+
+            if (this.minigunCoolInterval) {
+                clearInterval(this.minigunCoolInterval);
+                this.minigunCoolInterval = null;
             }
 
             this.minigunSpinning = true;
@@ -353,22 +388,57 @@
                 SOUND_SYSTEM.play('shot_minigun', 0.5, 1.0, true, true);
             }
             
-            setTimeout(() => {
-                if (!this.minigunSpinning) return;
+            this.minigunSpinTimer = setTimeout(() => {
+                this.minigunSpinTimer = null;
+                if (
+                    !this.minigunSpinning ||
+                    !this.isMouseDown ||
+                    !this.currentWeapon ||
+                    this.currentWeapon.type !== 'minigun' ||
+                    !window.gameState ||
+                    !gameState.gameStarted ||
+                    !gameState.gameActive ||
+                    gameState.isPaused ||
+                    gameState.mergingEnemies ||
+                    !gameState.canShoot
+                ) {
+                    this.stopMinigun();
+                    return;
+                }
+                if (this.minigunInterval) {
+                    clearInterval(this.minigunInterval);
+                    this.minigunInterval = null;
+                }
                 this.minigunInterval = setInterval(() => {
-                    if (!this.isMouseDown || !gameState.gameActive || gameState.mergingEnemies || !gameState.canShoot || this.minigunHeat >= this.MINIGUN.maxHeat) {
+                    if (
+                        !this.minigunSpinning ||
+                        !this.isMouseDown ||
+                        !this.currentWeapon ||
+                        this.currentWeapon.type !== 'minigun' ||
+                        !window.gameState ||
+                        !gameState.gameStarted ||
+                        !gameState.gameActive ||
+                        gameState.isPaused ||
+                        gameState.mergingEnemies ||
+                        !gameState.canShoot ||
+                        this.minigunHeat >= this.MINIGUN.maxHeat
+                    ) {
                         this.stopMinigun();
                         return;
                     }
                     this.minigunHeat += this.MINIGUN.heatPerShot;
                     this.shootMinigun();
                     this.updateAmmoDisplay();
-                }, this.currentWeapon.fireRate);
+                }, this.MINIGUN.fireRate);
             }, this.MINIGUN.spinUpTime);
         },
     
         stopMinigun() {
             this.minigunSpinning = false;
+            if (this.minigunSpinTimer) {
+                clearTimeout(this.minigunSpinTimer);
+                this.minigunSpinTimer = null;
+            }
             if (this.minigunInterval) {
                 clearInterval(this.minigunInterval);
                 this.minigunInterval = null;
@@ -377,15 +447,39 @@
             if (window.SOUND_SYSTEM) {
                 SOUND_SYSTEM.stop('shot_minigun');
             }
-            const coolInterval = setInterval(() => {
-                this.minigunHeat = Math.max(0, this.minigunHeat - this.MINIGUN.heatDecayRate);
-                if (this.minigunHeat <= 0) clearInterval(coolInterval);
-            }, 100);
+            if (this.minigunCoolInterval) {
+                clearInterval(this.minigunCoolInterval);
+                this.minigunCoolInterval = null;
+            }
+            if (this.minigunHeat > 0) {
+                this.minigunCoolInterval = setInterval(() => {
+                    this.minigunHeat = Math.max(0, this.minigunHeat - this.MINIGUN.heatDecayRate);
+                    if (this.minigunHeat <= 0) {
+                        clearInterval(this.minigunCoolInterval);
+                        this.minigunCoolInterval = null;
+                    }
+                }, 100);
+            }
         },
     
         shootMinigun() {
+                if (
+                    !this.minigunSpinning ||
+                    !this.isMouseDown ||
+                    !this.currentWeapon ||
+                    this.currentWeapon.type !== 'minigun' ||
+                    !window.gameState ||
+                    !gameState.gameStarted ||
+                    !gameState.gameActive ||
+                    gameState.isPaused ||
+                    gameState.mergingEnemies ||
+                    !gameState.canShoot
+                ) {
+                    this.stopMinigun();
+                    return;
+                }
                 const now = Date.now();
-                if (now - this.lastMinigunShot < this.currentWeapon.fireRate) return;
+                if (now - this.lastMinigunShot < this.MINIGUN.fireRate) return;
                 const currentMinigunAmmo = window.gameState?.ammoCount?.minigun ?? 0;
                 if (currentMinigunAmmo <= 0) {
                     // SONIDO: Arma vacía
@@ -471,94 +565,96 @@
         },
     
         createProjectile(x, y, angle, weapon, index) {
-            const projectile = document.createElement('div');
-            projectile.className = weapon.projectileClass;
-    
-            if (weapon.type === "machinegun") {
-                projectile.style.cssText = `
-                    width:${weapon.projectileWidth}px;
-                    height:${weapon.projectileHeight}px;
-                    background-color:${weapon.projectileColor};
-                    left:${x}px;
-                    top:${y}px;
-                    position:absolute;
-                    border-radius:1px;
-                    z-index:5;
-                    pointer-events:none;
-                    transform:translate(-50%, -50%) rotate(${angle}rad);
-                    box-shadow:0 0 4px rgba(255,51,51,0.8);
-                `;
-            } else if (weapon.type === "sniper") {
-                projectile.style.cssText = `
-                    width:${weapon.projectileSize}px;
-                    height:${weapon.projectileLength}px;
-                    background-color:${weapon.projectileColor};
-                    left:${x}px;
-                    top:${y}px;
-                    position:absolute;
-                    border-radius:0;
-                    z-index:6;
-                    pointer-events:none;
-                    transform:translate(-50%, -50%) rotate(${angle}rad);
-                    box-shadow:0 0 6px #00ff00, 0 0 12px #00ff00;
-                    animation: sniperTrail 0.5s linear forwards;
-                `;
-            } else if (weapon.type === "bazooka") {
-                projectile.style.cssText = `
-                    width:${weapon.projectileWidth}px;
-                    height:${weapon.projectileHeight}px;
-                    background-color:${weapon.projectileColor};
-                    left:${x}px;
-                    top:${y}px;
-                    position:absolute;
-                    border-radius:2px;
-                    z-index:6;
-                    pointer-events:none;
-                    transform:translate(-50%, -50%) rotate(${angle}rad);
-                    box-shadow:0 0 8px #ff00ff, 0 0 16px #ff00ff;
-                    animation: rocketTrail 0.3s linear forwards;
-                `;
-            } else if (weapon.type === "minigun") {
-                projectile.style.cssText = `
-                    width:${weapon.projectileWidth}px;
-                    height:${weapon.projectileHeight}px;
-                    background-color:${weapon.projectileColor};
-                    left:${x}px;
-                    top:${y}px;
-                    position:absolute;
-                    border-radius:1px;
-                    z-index:5;
-                    pointer-events:none;
-                    transform:translate(-50%, -50%) rotate(${angle}rad);
-                    box-shadow:0 0 6px rgba(255,0,255,0.9);
-                `;
-            } else {
-                projectile.style.cssText = `
-                    width:${weapon.projectileSize}px;
-                    height:${weapon.projectileSize}px;
-                    background-color:${weapon.projectileColor};
-                    left:${x}px;
-                    top:${y}px;
-                    position:absolute;
-                    border-radius:50%;
-                    z-index:5;
-                    pointer-events:none;
-                    transform:translate(-50%, -50%);
-                `;
-                if (weapon.type === "shotgun") {
-                    projectile.style.boxShadow = '0 0 4px rgba(255,204,0,0.8)';
-                    const sizeVariation = 0.8 + Math.random() * 0.4;
-                    projectile.style.width = `${weapon.projectileSize * sizeVariation}px`;
-                    projectile.style.height = `${weapon.projectileSize * sizeVariation}px`;
+            const useCanvas = (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER);
+            let projectile = null;
+            const sizeVariation = weapon.type === "shotgun" ? (0.8 + Math.random() * 0.4) : 1;
+
+            if (!useCanvas) {
+                projectile = document.createElement('div');
+                projectile.className = weapon.projectileClass;
+
+                if (weapon.type === "machinegun") {
+                    projectile.style.cssText = `
+                        width:${weapon.projectileWidth}px;
+                        height:${weapon.projectileHeight}px;
+                        background-color:${weapon.projectileColor};
+                        left:${x}px;
+                        top:${y}px;
+                        position:absolute;
+                        border-radius:1px;
+                        z-index:5;
+                        pointer-events:none;
+                        transform:translate(-50%, -50%) rotate(${angle}rad);
+                        box-shadow:0 0 4px rgba(255,51,51,0.8);
+                    `;
+                } else if (weapon.type === "sniper") {
+                    projectile.style.cssText = `
+                        width:${weapon.projectileSize}px;
+                        height:${weapon.projectileLength}px;
+                        background-color:${weapon.projectileColor};
+                        left:${x}px;
+                        top:${y}px;
+                        position:absolute;
+                        border-radius:0;
+                        z-index:6;
+                        pointer-events:none;
+                        transform:translate(-50%, -50%) rotate(${angle}rad);
+                        box-shadow:0 0 6px #00ff00, 0 0 12px #00ff00;
+                        animation: sniperTrail 0.5s linear forwards;
+                    `;
+                } else if (weapon.type === "bazooka") {
+                    projectile.style.cssText = `
+                        width:${weapon.projectileWidth}px;
+                        height:${weapon.projectileHeight}px;
+                        background-color:${weapon.projectileColor};
+                        left:${x}px;
+                        top:${y}px;
+                        position:absolute;
+                        border-radius:2px;
+                        z-index:6;
+                        pointer-events:none;
+                        transform:translate(-50%, -50%) rotate(${angle}rad);
+                        box-shadow:0 0 8px #ff00ff, 0 0 16px #ff00ff;
+                        animation: rocketTrail 0.3s linear forwards;
+                    `;
+                } else if (weapon.type === "minigun") {
+                    projectile.style.cssText = `
+                        width:${weapon.projectileWidth}px;
+                        height:${weapon.projectileHeight}px;
+                        background-color:${weapon.projectileColor};
+                        left:${x}px;
+                        top:${y}px;
+                        position:absolute;
+                        border-radius:1px;
+                        z-index:5;
+                        pointer-events:none;
+                        transform:translate(-50%, -50%) rotate(${angle}rad);
+                        box-shadow:0 0 6px rgba(255,0,255,0.9);
+                    `;
+                } else {
+                    projectile.style.cssText = `
+                        width:${weapon.projectileSize}px;
+                        height:${weapon.projectileSize}px;
+                        background-color:${weapon.projectileColor};
+                        left:${x}px;
+                        top:${y}px;
+                        position:absolute;
+                        border-radius:50%;
+                        z-index:5;
+                        pointer-events:none;
+                        transform:translate(-50%, -50%);
+                    `;
+                    if (weapon.type === "shotgun") {
+                        projectile.style.boxShadow = '0 0 4px rgba(255,204,0,0.8)';
+                        projectile.style.width = `${weapon.projectileSize * sizeVariation}px`;
+                        projectile.style.height = `${weapon.projectileSize * sizeVariation}px`;
+                    }
                 }
+
+                const worldEl = document.getElementById('world-container');
+                if (worldEl) worldEl.appendChild(projectile);
             }
-    
-            document.getElementById('world-container').appendChild(projectile);
-    
-            if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
-                projectile.style.display = 'none';
-            }
-    
+
             return {
                 element: projectile,
                 x: x,
@@ -570,6 +666,7 @@
                 weaponType: weapon.type,
                 damage: weapon.damagePerShot,
                 originalAngle: angle,
+                sizeVariation: weapon.type === "shotgun" ? (sizeVariation - 0.8) / 0.4 : 0.5,
                 areaDamage: weapon.areaDamage || 0,
                 explosionRadius: weapon.explosionRadius || 0,
                 penetrating: weapon.type === 'sniper',
@@ -626,6 +723,19 @@
         },
     
         createSniperMuzzleEffect(x, y, angle) {
+            if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+                CANVAS_RENDER.spawnParticle({
+                    x,
+                    y,
+                    life: 0.12,
+                    size: 9,
+                    color: '#00ff00',
+                    shape: 'shard',
+                    angle,
+                    alphaDecay: 0.9
+                });
+                return;
+            }
             const flash = document.createElement('div');
             flash.style.cssText = `
                 position: absolute;
@@ -644,6 +754,23 @@
         },
     
         createBazookaMuzzleEffect(x, y, angle) {
+            if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+                for (let i = 0; i < 5; i++) {
+                    const flashAngle = angle + (Math.random() - 0.5) * 0.4;
+                    const flashSpeed = (Math.random() * 2 + 1) * 24;
+                    CANVAS_RENDER.spawnParticle({
+                        x,
+                        y,
+                        vx: Math.cos(flashAngle) * flashSpeed,
+                        vy: Math.sin(flashAngle) * flashSpeed,
+                        life: 0.35,
+                        size: (Math.random() * 6 + 4) * 0.5,
+                        color: '#ff8800',
+                        alphaDecay: 0.8
+                    });
+                }
+                return;
+            }
             for (let i = 0; i < 5; i++) {
                 const flash = document.createElement('div');
                 flash.className = 'explosion-particle';
@@ -727,54 +854,65 @@
                 projectile.speedY * projectile.speedY
             );
     
-                    const useCanvas = (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER);
-                    if (!useCanvas && projectile.element && projectile.element.parentNode) {
-                        projectile.element.style.left = `${projectile.x}px`;
-                        projectile.element.style.top = `${projectile.y}px`;
+            const useCanvas = (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER);
+            if (!useCanvas) {
+                if (projectile.element && projectile.element.parentNode) {
+                    projectile.element.style.left = `${projectile.x}px`;
+                    projectile.element.style.top = `${projectile.y}px`;
+                }
+
+                if (projectile.weaponType === "machinegun" || projectile.weaponType === "minigun") {
+                    const angle = Math.atan2(projectile.speedY, projectile.speedX);
+                    if (projectile.element) projectile.element.style.transform = `translate(-50%, -50%) rotate(${angle}rad)`;
+                    const fadeStart = projectile.maxDistance * 0.7;
+                    if (projectile.distanceTraveled > fadeStart && projectile.element) {
+                        const fadeAmount = (projectile.distanceTraveled - fadeStart) / (projectile.maxDistance - fadeStart);
+                        projectile.element.style.opacity = (1 - fadeAmount * 0.8).toString();
                     }
-    
-            if (projectile.weaponType === "machinegun" || projectile.weaponType === "minigun") {
-                const angle = Math.atan2(projectile.speedY, projectile.speedX);
-                if (projectile.element) projectile.element.style.transform = `translate(-50%, -50%) rotate(${angle}rad)`;
-                const fadeStart = projectile.maxDistance * 0.7;
-                if (projectile.distanceTraveled > fadeStart && projectile.element) {
-                    const fadeAmount = (projectile.distanceTraveled - fadeStart) / (projectile.maxDistance - fadeStart);
-                    projectile.element.style.opacity = (1 - fadeAmount * 0.8).toString();
+                } else if (projectile.weaponType === "shotgun") {
+                    const fadeStart = projectile.maxDistance * 0.7;
+                    if (projectile.distanceTraveled > fadeStart && projectile.element) {
+                        const fadeAmount = (projectile.distanceTraveled - fadeStart) / (projectile.maxDistance - fadeStart);
+                        projectile.element.style.opacity = (1 - fadeAmount * 0.8).toString();
+                    }
+                } else if (projectile.weaponType === "sniper") {
+                    const angle = Math.atan2(projectile.speedY, projectile.speedX);
+                    if (projectile.element) projectile.element.style.transform = `translate(-50%, -50%) rotate(${angle}rad)`;
+                    const fadeStart = projectile.maxDistance * 0.9;
+                    if (projectile.distanceTraveled > fadeStart && projectile.element) {
+                        const fadeAmount = (projectile.distanceTraveled - fadeStart) / (projectile.maxDistance - fadeStart);
+                        projectile.element.style.opacity = (1 - fadeAmount * 0.5).toString();
+                    }
+                } else if (projectile.weaponType === "bazooka") {
+                    const angle = Math.atan2(projectile.speedY, projectile.speedX);
+                    if (projectile.element) projectile.element.style.transform = `translate(-50%, -50%) rotate(${angle}rad)`;
+                    if (Math.random() < 0.3) {
+                        const trail = document.createElement('div');
+                        trail.className = 'explosion-particle';
+                        trail.style.cssText = `
+                            left:${projectile.x}px;
+                            top:${projectile.y}px;
+                            width:${Math.random() * 3 + 2}px;
+                            height:${Math.random() * 3 + 2}px;
+                            background-color: #ff66ff;
+                            border-radius: 50%;
+                            opacity: 0.6;
+                            position: absolute;
+                            z-index: 4;
+                        `;
+                        document.getElementById('world-container').appendChild(trail);
+                        setTimeout(() => { if (trail.parentNode) trail.remove(); }, 200);
+                    }
                 }
-            } else if (projectile.weaponType === "shotgun") {
-                const fadeStart = projectile.maxDistance * 0.7;
-                if (projectile.distanceTraveled > fadeStart && projectile.element) {
-                    const fadeAmount = (projectile.distanceTraveled - fadeStart) / (projectile.maxDistance - fadeStart);
-                    projectile.element.style.opacity = (1 - fadeAmount * 0.8).toString();
-                }
-            } else if (projectile.weaponType === "sniper") {
-                const angle = Math.atan2(projectile.speedY, projectile.speedX);
-                if (projectile.element) projectile.element.style.transform = `translate(-50%, -50%) rotate(${angle}rad)`;
-                const fadeStart = projectile.maxDistance * 0.9;
-                if (projectile.distanceTraveled > fadeStart && projectile.element) {
-                    const fadeAmount = (projectile.distanceTraveled - fadeStart) / (projectile.maxDistance - fadeStart);
-                    projectile.element.style.opacity = (1 - fadeAmount * 0.5).toString();
-                }
-            } else if (projectile.weaponType === "bazooka") {
-                const angle = Math.atan2(projectile.speedY, projectile.speedX);
-                if (projectile.element) projectile.element.style.transform = `translate(-50%, -50%) rotate(${angle}rad)`;
-                if (Math.random() < 0.3) {
-                    const trail = document.createElement('div');
-                    trail.className = 'explosion-particle';
-                    trail.style.cssText = `
-                        left:${projectile.x}px;
-                        top:${projectile.y}px;
-                        width:${Math.random() * 3 + 2}px;
-                        height:${Math.random() * 3 + 2}px;
-                        background-color: #ff66ff;
-                        border-radius: 50%;
-                        opacity: 0.6;
-                        position: absolute;
-                        z-index: 4;
-                    `;
-                    document.getElementById('world-container').appendChild(trail);
-                    setTimeout(() => { if (trail.parentNode) trail.remove(); }, 200);
-                }
+            } else if (projectile.weaponType === "bazooka" && Math.random() < 0.3) {
+                CANVAS_RENDER.spawnParticle({
+                    x: projectile.x,
+                    y: projectile.y,
+                    life: 0.2,
+                    size: (Math.random() * 3 + 2) * 0.5,
+                    color: '#ff66ff',
+                    alphaDecay: 0.6
+                });
             }
     
             if (projectile.distanceTraveled >= projectile.maxDistance) {
@@ -883,12 +1021,16 @@
                     const dx = enemy.x - originX;
                     const dy = enemy.y - originY;
                     const dist = Math.hypot(dx, dy);
-                    const hitR = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastCollisionRadius)
-                        ? BLUE_BEAST_LOGIC.getBlueBeastCollisionRadius(enemy)
-                        : (enemy.radius || 10);
-                    const outerR = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastOuterRadius)
-                        ? BLUE_BEAST_LOGIC.getBlueBeastOuterRadius(enemy)
-                        : (enemy.radius || 10);
+                    const hitR = typeof getEnemyCollisionRadius === 'function'
+                        ? getEnemyCollisionRadius(enemy)
+                        : ((typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastCollisionRadius)
+                            ? BLUE_BEAST_LOGIC.getBlueBeastCollisionRadius(enemy)
+                            : (enemy.radius || 10));
+                    const outerR = typeof getEnemyOuterRadius === 'function'
+                        ? getEnemyOuterRadius(enemy)
+                        : ((typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastOuterRadius)
+                            ? BLUE_BEAST_LOGIC.getBlueBeastOuterRadius(enemy)
+                            : (enemy.radius || 10));
                     if (dist > range + outerR) continue;
                     // Ángulo entre el vector enemigo y la dirección del rayo
                     const dot = (dx * Math.cos(angle) + dy * Math.sin(angle)) / (dist || 1);
@@ -908,9 +1050,18 @@
             // 3b) Bricks (paredes destructibles)
             if (gameState.obstacles) {
                 const maxBrickRange = range + 60;
-                for (let i = gameState.obstacles.length - 1; i >= 0; i--) {
-                    const obs = gameState.obstacles[i];
-                    if (!obs.isBrick) continue;
+                const useBrickGrid = typeof obstacleGrid !== 'undefined' && obstacleGrid && typeof obstacleGrid.getNearbyObstacles === 'function';
+                const brickCandidates = useBrickGrid
+                    ? obstacleGrid.getNearbyObstacles(originX, originY, maxBrickRange)
+                    : gameState.obstacles;
+                const seenBricks = useBrickGrid ? new Set() : null;
+                for (let i = brickCandidates.length - 1; i >= 0; i--) {
+                    const obs = brickCandidates[i];
+                    if (!obs || !obs.isBrick) continue;
+                    if (seenBricks) {
+                        if (seenBricks.has(obs)) continue;
+                        seenBricks.add(obs);
+                    }
                     if (Math.abs(obs.x - originX) > maxBrickRange || Math.abs(obs.y - originY) > maxBrickRange) continue;
                     // Punto más cercano del rectángulo al origen
                     const closestX = Math.max(obs.left, Math.min(originX, obs.right));
@@ -930,7 +1081,7 @@
                         BRICK_SYSTEM.createBrickImpactEffect(obs.x, obs.y, dmgLevel);
                         BRICK_SYSTEM.applyDamageVisual(obs.element, dmgLevel);
                         if (obs.health <= 0) {
-                            BRICK_SYSTEM.destroyBrick(obs, i);
+                            BRICK_SYSTEM.destroyBrick(obs, -1);
                         }
                     }
                 }
@@ -938,12 +1089,22 @@
         },
     
         applyBazookaAreaDamage(x, y, radius, areaDamage) {
-            const explosion = this.createBazookaExplosion(x, y, radius);
+            this.createBazookaExplosion(x, y, radius);
     
             const maxExplosionBox = radius + 60;
-            for (let i = gameState.obstacles.length - 1; i >= 0; i--) {
-                const obstacle = gameState.obstacles[i];
-                if (!obstacle.isDestructible) continue;
+            const useBazookaGrid = typeof obstacleGrid !== 'undefined' && obstacleGrid && typeof obstacleGrid.getNearbyObstacles === 'function';
+            const areaCandidates = useBazookaGrid
+                ? obstacleGrid.getNearbyObstacles(x, y, maxExplosionBox)
+                : (gameState.obstacles || []);
+            const seenArea = useBazookaGrid ? new Set() : null;
+
+            for (let i = areaCandidates.length - 1; i >= 0; i--) {
+                const obstacle = areaCandidates[i];
+                if (!obstacle || !obstacle.isDestructible) continue;
+                if (seenArea) {
+                    if (seenArea.has(obstacle)) continue;
+                    seenArea.add(obstacle);
+                }
                 
                 const dx = obstacle.x - x;
                 if (dx > maxExplosionBox || dx < -maxExplosionBox) continue;
@@ -957,7 +1118,7 @@
                     BRICK_SYSTEM.createBrickImpactEffect(obstacle.x, obstacle.y, BRICK_SYSTEM.BRICK_HEALTH - obstacle.health);
                     BRICK_SYSTEM.applyDamageVisual(obstacle.element, BRICK_SYSTEM.BRICK_HEALTH - obstacle.health);
                     if (obstacle.health <= 0) {
-                        BRICK_SYSTEM.destroyBrick(obstacle, i);
+                        BRICK_SYSTEM.destroyBrick(obstacle, -1);
                     }
                 }
             }
@@ -968,12 +1129,16 @@
                 const dy = enemy.y - y;
                 const distance = Math.sqrt(dx * dx + dy * dy);
     
-                const hitR = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastCollisionRadius)
-                    ? BLUE_BEAST_LOGIC.getBlueBeastCollisionRadius(enemy)
-                    : enemy.radius;
-                const outerR = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastOuterRadius)
-                    ? BLUE_BEAST_LOGIC.getBlueBeastOuterRadius(enemy)
-                    : enemy.radius;
+                const hitR = typeof getEnemyCollisionRadius === 'function'
+                    ? getEnemyCollisionRadius(enemy)
+                    : ((typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastCollisionRadius)
+                        ? BLUE_BEAST_LOGIC.getBlueBeastCollisionRadius(enemy)
+                        : enemy.radius);
+                const outerR = typeof getEnemyOuterRadius === 'function'
+                    ? getEnemyOuterRadius(enemy)
+                    : ((typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastOuterRadius)
+                        ? BLUE_BEAST_LOGIC.getBlueBeastOuterRadius(enemy)
+                        : enemy.radius);
 
                 if (distance < radius + hitR) {
                     const impactAngle = Math.atan2(enemy.y - y, enemy.x - x);
@@ -990,6 +1155,47 @@
         },
     
         createBazookaExplosion(x, y, radius) {
+            if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+                CANVAS_RENDER.spawnParticle({
+                    x, y,
+                    life: 0.45,
+                    size: radius * 0.4,
+                    color: '#ff00ff',
+                    shape: 'shockwave',
+                    alphaDecay: 0.9
+                });
+                CANVAS_RENDER.spawnParticle({
+                    x, y,
+                    life: 0.5,
+                    size: radius * 0.35,
+                    color: '#ff8800',
+                    shape: 'shockwave',
+                    alphaDecay: 0.85
+                });
+                CANVAS_RENDER.spawnParticle({
+                    x, y,
+                    life: 0.35,
+                    size: radius * 0.5,
+                    color: '#ff44ff',
+                    shape: 'glow',
+                    alphaDecay: 0.55
+                });
+                const fireColors = ['#ff8800', '#ffaa00', '#ff4400', '#ff6600', '#ff00ff', '#cc00cc'];
+                for (let i = 0; i < 32; i++) {
+                    const ang = Math.random() * Math.PI * 2;
+                    const spd = (Math.random() * 4 + 1.5) * 32;
+                    CANVAS_RENDER.spawnParticle({
+                        x, y,
+                        vx: Math.cos(ang) * spd,
+                        vy: Math.sin(ang) * spd,
+                        life: 0.55 + Math.random() * 0.45,
+                        size: 2.2 + Math.random() * 3,
+                        color: fireColors[i % fireColors.length],
+                        alphaDecay: 0.9
+                    });
+                }
+                return null;
+            }
             const explosion = document.createElement('div');
             explosion.className = 'bazooka-explosion';
             explosion.style.cssText = `

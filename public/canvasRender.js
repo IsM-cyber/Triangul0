@@ -18,6 +18,8 @@
     
         // Crea el canvas y lo inserta dentro de game-container (antes del world-container)
         init() {
+            this.resetStainCache();
+            this.particles.length = 0;
             if (this.canvas) return;
             const container = document.getElementById('game-container');
             if (!container) return;
@@ -69,8 +71,36 @@
         },
     
         _seenObstacles: new Set(),
+        _nearbyObsScratch: [],
+        _slowBucket: [],
+        _brickBucket: [],
+        _blackBucket: [],
         _frameNow: 0,
         _enemySprites: null,
+        _violetPtsX: [],
+        _violetPtsY: [],
+        _violetGradCache: null,
+        _stainTiles: new Map(),
+        _stainCacheRef: null,
+        _stainCacheLen: -1,
+        _stainCacheFirst: null,
+        _stainCacheLast: null,
+        _stainCacheKey: '',
+
+        resetStainCache() {
+            if (this._stainTiles) this._stainTiles.clear();
+            this._stainCacheRef = null;
+            this._stainCacheLen = -1;
+            this._stainCacheFirst = null;
+            this._stainCacheLast = null;
+        },
+
+        getObstacleLayerRank(o) {
+            if (!o) return 0;
+            if (o.isBlack || (o.element && o.element.classList && o.element.classList.contains('black'))) return 3;
+            if (o.isBrick || o.isDestructible || (o.element && o.element.classList && o.element.classList.contains('brick'))) return 2;
+            return 1; // isSlow (zonas azules) sobre terreno
+        },
 
         _getEnemySprite(type) {
             if (!this._enemySprites) this._enemySprites = {};
@@ -157,6 +187,109 @@
             return entry;
         },
 
+        drawVioletBeast(e, pos) {
+            const ctx = this.ctx;
+            const now = this._frameNow;
+            const coreR = Number.isFinite(e.coreRadius) ? e.coreRadius : 40;
+            const outerR = Number.isFinite(e.outerRadius) ? e.outerRadius : (e.radius || 160);
+            const radii = e.auraRadii;
+            const count = Array.isArray(radii) && radii.length >= 12 ? radii.length : 48;
+            const angleStep = (Math.PI * 2) / count;
+
+            ctx.save();
+            ctx.translate(pos.sx, pos.sy);
+
+            const ptsX = this._violetPtsX;
+            const ptsY = this._violetPtsY;
+            ptsX.length = count;
+            ptsY.length = count;
+            const span = Math.max(1, outerR - coreR);
+            for (let i = 0; i < count; i++) {
+                const ang = i * angleStep;
+                const baseR = Array.isArray(radii) && radii.length === count ? radii[i] : outerR;
+                const openRatio = Math.max(0, Math.min(1, (baseR - coreR) / span));
+                const wobble = Math.sin(now * 0.004 + i * 0.42 + e.x * 0.01) * 2.6 * openRatio;
+                const rr = Math.max(coreR * 0.85, Math.min(baseR, baseR + wobble));
+                ptsX[i] = Math.cos(ang) * rr;
+                ptsY[i] = Math.sin(ang) * rr;
+            }
+
+            // Smooth closed quadratic loop wrapping around walls/blocks/slow-zones
+            ctx.beginPath();
+            const firstMidX = (ptsX[count - 1] + ptsX[0]) * 0.5;
+            const firstMidY = (ptsY[count - 1] + ptsY[0]) * 0.5;
+            ctx.moveTo(firstMidX, firstMidY);
+            for (let i = 0; i < count; i++) {
+                const next = (i + 1) % count;
+                const midX = (ptsX[i] + ptsX[next]) * 0.5;
+                const midY = (ptsY[i] + ptsY[next]) * 0.5;
+                ctx.quadraticCurveTo(ptsX[i], ptsY[i], midX, midY);
+            }
+            ctx.closePath();
+
+            if (!this._violetGradCache || this._violetGradCache.coreR !== coreR || this._violetGradCache.outerR !== outerR) {
+                const auraGrad = ctx.createRadialGradient(0, 0, coreR * 0.75, 0, 0, outerR);
+                auraGrad.addColorStop(0, 'rgba(157, 78, 221, 0.44)');
+                auraGrad.addColorStop(0.55, 'rgba(123, 44, 191, 0.28)');
+                auraGrad.addColorStop(1, 'rgba(199, 125, 255, 0.14)');
+                const coreGlow = ctx.createRadialGradient(0, 0, coreR * 0.6, 0, 0, coreR + 12);
+                coreGlow.addColorStop(0, 'rgba(157, 78, 221, 0.38)');
+                coreGlow.addColorStop(1, 'rgba(157, 78, 221, 0)');
+                this._violetGradCache = { coreR, outerR, auraGrad, coreGlow };
+            }
+
+            ctx.fillStyle = this._violetGradCache.auraGrad;
+            ctx.fill();
+
+            ctx.strokeStyle = 'rgba(212, 165, 255, 0.78)';
+            ctx.lineWidth = 2.2;
+            ctx.stroke();
+
+            // Subtle drifting venom motes inside the adapted aura
+            ctx.fillStyle = 'rgba(224, 170, 255, 0.42)';
+            for (let m = 0; m < 6; m++) {
+                const mAng = now * 0.0012 * (m % 2 === 0 ? 1 : -1) + m * 1.05;
+                const maxLocalR = typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.getAdaptedAuraRadiusAtAngle
+                    ? VIOLET_BEAST_LOGIC.getAdaptedAuraRadiusAtAngle(radii, mAng, outerR)
+                    : outerR;
+                const orbitDist = Math.min(maxLocalR - 10, coreR + 28 + (m % 3) * 28);
+                if (orbitDist > coreR + 6) {
+                    const mx = Math.cos(mAng) * orbitDist;
+                    const my = Math.sin(mAng) * orbitDist;
+                    ctx.beginPath();
+                    ctx.arc(mx, my, 3.2 + (m % 2) * 1.6, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+
+            // Solid 1/4 center core (40px radius)
+            const pulse = 1 + 0.025 * Math.sin(now * 0.0038 + e.y * 0.01);
+            const drawCoreR = coreR * pulse;
+
+            ctx.fillStyle = this._violetGradCache.coreGlow;
+            ctx.beginPath();
+            ctx.arc(0, 0, drawCoreR + 12, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = '#5a189a';
+            ctx.beginPath();
+            ctx.arc(0, 0, drawCoreR, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.strokeStyle = '#c77dff';
+            ctx.lineWidth = 2.6;
+            ctx.beginPath();
+            ctx.arc(0, 0, drawCoreR - 1.2, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.fillStyle = '#240046';
+            ctx.beginPath();
+            ctx.arc(0, 0, drawCoreR * 0.52, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.restore();
+        },
+
         drawEnemy(e) {
             if (!e || e.deadClass) return;
             const ctx = this.ctx;
@@ -165,6 +298,11 @@
     
             if (pos.sx + r < -32 || pos.sx - r > this.logicalW + 32 ||
                 pos.sy + r < -32 || pos.sy - r > this.logicalH + 32) return;
+
+            if (e.type === 'violet') {
+                this.drawVioletBeast(e, pos);
+                return;
+            }
     
             const sprite = this._getEnemySprite(e.type);
             const pulse = 1 + 0.03 * Math.sin(this._frameNow * 0.00333 + e.x * 0.01);
@@ -530,13 +668,21 @@
             const camY = gameState.cameraY || 0;
             const useGrid = typeof obstacleGrid !== 'undefined' && obstacleGrid && typeof obstacleGrid.getNearbyObstacles === 'function';
             const obstacles = useGrid
-                ? obstacleGrid.getNearbyObstacles(camX + this.logicalW * 0.5, camY + this.logicalH * 0.5, this.logicalW * 0.5 + 160)
+                ? obstacleGrid.getNearbyObstacles(camX + this.logicalW * 0.5, camY + this.logicalH * 0.5, this.logicalW * 0.5 + 160, this._nearbyObsScratch)
                 : (gameState.obstacles || []);
             const seen = this._seenObstacles;
             if (useGrid) seen.clear();
 
+            const slowBucket = this._slowBucket;
+            const brickBucket = this._brickBucket;
+            const blackBucket = this._blackBucket;
+            slowBucket.length = 0;
+            brickBucket.length = 0;
+            blackBucket.length = 0;
+
             for (let i = 0; i < obstacles.length; i++) {
                 const o = obstacles[i];
+                if (!o) continue;
                 if (useGrid) {
                     if (seen.has(o)) continue;
                     seen.add(o);
@@ -546,52 +692,220 @@
                 }
                 if (o.x + o.width < camX || o.x - o.width > camX + this.logicalW) continue;
                 if (o.y + o.height < camY || o.y - o.height > camY + this.logicalH) continue;
-                this.drawObstacle(o);
+
+                const rank = this.getObstacleLayerRank(o);
+                if (rank === 3) blackBucket.push(o);
+                else if (rank === 2) brickBucket.push(o);
+                else slowBucket.push(o);
             }
+
+            // Orden estricto sobre terreno: 1) zonas azules, 2) paredes, 3) bloques negros
+            for (let i = 0; i < slowBucket.length; i++) this.drawObstacle(slowBucket[i]);
+            for (let i = 0; i < brickBucket.length; i++) this.drawObstacle(brickBucket[i]);
+            for (let i = 0; i < blackBucket.length; i++) this.drawObstacle(blackBucket[i]);
         },
     
-        drawStains() {
-            const stains = gameState.stains || [];
-            if (stains.length === 0) return;
-            const camX = gameState.cameraX || 0;
-            const camY = gameState.cameraY || 0;
-            const maxX = this.logicalW + 15;
-            const maxY = this.logicalH + 15;
-            const ctx = this.ctx;
-            for (let i = 0; i < stains.length; i++) {
-                const s = stains[i];
-                if (s.type === 'acid') {
-                    const sx = s.x - camX;
-                    if (sx < -15 || sx > maxX) continue;
-                    const sy = s.y - camY;
-                    if (sy < -15 || sy > maxY) continue;
-                    const r = (typeof s.size === 'number' ? s.size : 2.5) * 0.75;
-                    ctx.globalAlpha = typeof s.opacity === 'number' ? s.opacity : 0.25;
-                    ctx.fillStyle = s.color || '#8cff00';
+        _drawSingleStain(ctx, s, originX, originY) {
+            if (!s) return;
+            if (s.type === 'violet') {
+                const r = typeof s.size === 'number' ? s.size : 6;
+                const sx = s.x - originX;
+                const sy = s.y - originY;
+                const op = typeof s.opacity === 'number' ? s.opacity : 0.62;
+                const shape = typeof s.shape === 'number' ? s.shape : 0.5;
+                const ang = shape * Math.PI * 2;
+                ctx.globalAlpha = op;
+                ctx.fillStyle = s.color || '#2b0938';
+                ctx.beginPath();
+                ctx.arc(sx, sy, r, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.globalAlpha = op * 0.78;
+                ctx.beginPath();
+                ctx.arc(
+                    sx + Math.cos(ang) * r * 0.58,
+                    sy + Math.sin(ang) * r * 0.58,
+                    Math.max(1.2, r * 0.62),
+                    0,
+                    Math.PI * 2
+                );
+                ctx.fill();
+                if (r >= 4) {
+                    ctx.globalAlpha = op * 0.52;
+                    ctx.fillStyle = '#0e0118';
                     ctx.beginPath();
-                    ctx.arc(sx, sy, r, 0, Math.PI * 2);
+                    ctx.arc(
+                        sx - Math.cos(ang) * r * 0.18,
+                        sy - Math.sin(ang) * r * 0.18,
+                        Math.max(1.0, r * 0.44),
+                        0,
+                        Math.PI * 2
+                    );
                     ctx.fill();
+                }
+                return;
+            }
+            if (s.type === 'acid') {
+                const sx = s.x - originX;
+                const sy = s.y - originY;
+                const r = (typeof s.size === 'number' ? s.size : 2.5) * 0.75;
+                ctx.globalAlpha = typeof s.opacity === 'number' ? s.opacity : 0.25;
+                ctx.fillStyle = s.color || '#8cff00';
+                ctx.beginPath();
+                ctx.arc(sx, sy, r, 0, Math.PI * 2);
+                ctx.fill();
+                return;
+            }
+            if (s.type !== 'brick' && s.type !== 'brick-fragment') return;
+            const sx = s.x - originX;
+            const sy = s.y - originY;
+            ctx.globalAlpha = 1;
+            let sz = s.size || 0.5;
+            sz = 2 + sz * 6;
+            if (s.grayValue === undefined) {
+                s.grayValue = 100 + Math.floor(Math.random() * 80);
+            }
+            const gray = s.grayValue;
+            ctx.fillStyle = 'rgba(' + gray + ',' + gray + ',' + gray + ',0.5)';
+            if ((s.shape || 0.5) > 0.5) {
+                ctx.fillRect(sx - sz * 0.5, sy - sz * 0.5, sz, sz);
+            } else {
+                ctx.beginPath();
+                ctx.arc(sx, sy, sz * 0.5, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        },
+
+        _syncStainTileBuckets(stains) {
+            const tileSize = 600;
+            const len = stains.length;
+            const first = len > 0 ? stains[0] : null;
+            const last = len > 0 ? stains[len - 1] : null;
+
+            if (
+                this._stainCacheRef === stains &&
+                this._stainCacheLen === len &&
+                this._stainCacheFirst === first &&
+                this._stainCacheLast === last
+            ) {
+                return;
+            }
+
+            const isAppendOnly =
+                this._stainCacheRef === stains &&
+                this._stainCacheLen >= 0 &&
+                len >= this._stainCacheLen &&
+                (this._stainCacheLen === 0 || this._stainCacheFirst === first);
+
+            let startIdx = 0;
+            if (isAppendOnly) {
+                startIdx = this._stainCacheLen;
+            } else {
+                this._stainTiles.clear();
+            }
+
+            for (let i = startIdx; i < len; i++) {
+                const s = stains[i];
+                if (!s || (s.type !== 'violet' && s.type !== 'acid' && s.type !== 'brick' && s.type !== 'brick-fragment')) {
                     continue;
                 }
-                if (s.type !== 'brick' && s.type !== 'brick-fragment') continue;
-                const sx = s.x - camX;
-                if (sx < -15 || sx > maxX) continue;
-                const sy = s.y - camY;
-                if (sy < -15 || sy > maxY) continue;
-                ctx.globalAlpha = 1;
-                let sz = s.size || 0.5;
-                sz = 2 + sz * 6;
-                if (s.grayValue === undefined) {
-                    s.grayValue = 100 + Math.floor(Math.random() * 80);
+                const tx = Math.floor(s.x / tileSize);
+                const ty = Math.floor(s.y / tileSize);
+                const key = `${tx},${ty}`;
+                let tile = this._stainTiles.get(key);
+                if (!tile) {
+                    tile = { tx, ty, items: [], canvas: null, ctx: null, dirty: true };
+                    this._stainTiles.set(key, tile);
                 }
-                const gray = s.grayValue;
-                ctx.fillStyle = 'rgba(' + gray + ',' + gray + ',' + gray + ',0.5)';
-                if ((s.shape || 0.5) > 0.5) {
-                    ctx.fillRect(sx - sz * 0.5, sy - sz * 0.5, sz, sz);
-                } else {
-                    ctx.beginPath();
-                    ctx.arc(sx, sy, sz * 0.5, 0, Math.PI * 2);
-                    ctx.fill();
+                tile.items.push(s);
+                tile.dirty = true;
+            }
+
+            this._stainCacheRef = stains;
+            this._stainCacheLen = len;
+            this._stainCacheFirst = first;
+            this._stainCacheLast = last;
+        },
+
+        drawStains() {
+            const stains = gameState.stains || [];
+            if (stains.length === 0) {
+                if (this._stainCacheLen > 0) this.resetStainCache();
+                return;
+            }
+
+            const camX = gameState.cameraX || 0;
+            const camY = gameState.cameraY || 0;
+            const logW = this.logicalW || 600;
+            const logH = this.logicalH || 600;
+            const ctx = this.ctx;
+
+            this._syncStainTileBuckets(stains);
+
+            const tileSize = 600;
+            const pad = 28;
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const tileLogSize = tileSize + pad * 2;
+            const tilePxSize = Math.round(tileLogSize * dpr);
+
+            const minTx = Math.floor((camX - pad) / tileSize);
+            const maxTx = Math.floor((camX + logW + pad) / tileSize);
+            const minTy = Math.floor((camY - pad) / tileSize);
+            const maxTy = Math.floor((camY + logH + pad) / tileSize);
+
+            for (let tx = minTx; tx <= maxTx; tx++) {
+                for (let ty = minTy; ty <= maxTy; ty++) {
+                    const tile = this._stainTiles.get(`${tx},${ty}`);
+                    if (!tile || tile.items.length === 0) continue;
+
+                    if (!tile.canvas && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+                        const off = document.createElement('canvas');
+                        if (off && typeof off.getContext === 'function') {
+                            off.width = tilePxSize;
+                            off.height = tilePxSize;
+                            const octx = off.getContext('2d');
+                            if (octx) {
+                                octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                                tile.canvas = off;
+                                tile.ctx = octx;
+                                tile.dirty = true;
+                            }
+                        }
+                    }
+
+                    if (!tile.canvas || !tile.ctx) {
+                        // Fallback directo cuando no existe canvas offscreen (p. ej. mocks mínimos)
+                        const maxX = logW + 15;
+                        const maxY = logH + 15;
+                        for (let i = 0; i < tile.items.length; i++) {
+                            const s = tile.items[i];
+                            const sx = s.x - camX;
+                            const sy = s.y - camY;
+                            if (sx < -28 || sx > maxX + 15 || sy < -28 || sy > maxY + 15) continue;
+                            this._drawSingleStain(ctx, s, camX, camY);
+                        }
+                        ctx.globalAlpha = 1;
+                        continue;
+                    }
+
+                    if (tile.dirty) {
+                        const octx = tile.ctx;
+                        octx.clearRect(0, 0, tileLogSize, tileLogSize);
+                        const originX = tx * tileSize - pad;
+                        const originY = ty * tileSize - pad;
+                        for (let i = 0; i < tile.items.length; i++) {
+                            this._drawSingleStain(octx, tile.items[i], originX, originY);
+                        }
+                        octx.globalAlpha = 1;
+                        tile.dirty = false;
+                    }
+
+                    ctx.drawImage(
+                        tile.canvas,
+                        tx * tileSize - pad - camX,
+                        ty * tileSize - pad - camY,
+                        tileLogSize,
+                        tileLogSize
+                    );
                 }
             }
             ctx.globalAlpha = 1;
@@ -644,6 +958,81 @@
             }
         },
     
+        drawHomeBase() {
+            const base = gameState && gameState.homeBase;
+            if (!base || !Number.isFinite(base.x) || !Number.isFinite(base.y)) return;
+            const pos = this.worldToScreen(base.x, base.y);
+            if (pos.sx < -40 || pos.sx > this.logicalW + 40 || pos.sy < -40 || pos.sy > this.logicalH + 40) return;
+
+            const ctx = this.ctx;
+            const sx = pos.sx;
+            const sy = pos.sy;
+            const recharging = Boolean(base.recharging);
+            const now = this._frameNow || Date.now();
+            const spec = (typeof HOME_BASE_LOGIC !== 'undefined' && HOME_BASE_LOGIC.HOME_BASE_SPEC)
+                ? HOME_BASE_LOGIC.HOME_BASE_SPEC
+                : null;
+            const idleRadPerMs = spec && Number.isFinite(spec.beaconIdleRadPerMs) ? spec.beaconIdleRadPerMs : 0.0065;
+            const rechargeRadPerMs = spec && Number.isFinite(spec.beaconRechargeRadPerMs) ? spec.beaconRechargeRadPerMs : 0.015;
+            const beaconSpeed = recharging ? rechargeRadPerMs : idleRadPerMs;
+
+            // Exact twin of #player (16x16 centered, pointing up)
+            const hw = spec ? spec.halfWidth : 8;
+            const hh = spec ? spec.height * 0.5 : 8;
+            const extraPx = spec ? spec.extraPeripheryPx : 1;
+
+            ctx.save();
+
+            // White twin triangle + 1px extra outer white periphery (lineWidth = extraPx * 2)
+            ctx.beginPath();
+            ctx.moveTo(sx, sy - hh);
+            ctx.lineTo(sx + hw, sy + hh);
+            ctx.lineTo(sx - hw, sy + hh);
+            ctx.closePath();
+
+            ctx.fillStyle = '#ffffff';
+            ctx.fill();
+            ctx.lineJoin = 'miter';
+            ctx.miterLimit = 6;
+            ctx.lineWidth = extraPx * 2;
+            ctx.strokeStyle = '#ffffff';
+            ctx.stroke();
+
+            // Red beacon at each vertex (placed on the +1px periphery vertices)
+            const verts = (typeof HOME_BASE_LOGIC !== 'undefined' && HOME_BASE_LOGIC.getHomeBaseVertices)
+                ? HOME_BASE_LOGIC.getHomeBaseVertices(sx, sy, extraPx)
+                : {
+                    top: { x: sx, y: sy - hh - extraPx * 1.2 },
+                    right: { x: sx + hw + extraPx, y: sy + hh + extraPx },
+                    left: { x: sx - hw - extraPx, y: sy + hh + extraPx },
+                };
+            const pts = [verts.top, verts.right, verts.left];
+            const beaconR = spec ? spec.beaconRadius : 1.9;
+
+            for (let i = 0; i < pts.length; i++) {
+                const vp = pts[i];
+                const vPulse = 0.5 + 0.5 * Math.sin(now * beaconSpeed + i * 0.45);
+                const haloR = (recharging ? 4.4 : 3.4) + vPulse * 1.6;
+
+                ctx.fillStyle = `rgba(255, 30, 56, ${(0.28 + 0.34 * vPulse).toFixed(2)})`;
+                ctx.beginPath();
+                ctx.arc(vp.x, vp.y, haloR, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.fillStyle = '#ff1e38';
+                ctx.beginPath();
+                ctx.arc(vp.x, vp.y, beaconR, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.fillStyle = '#ffd6dc';
+                ctx.beginPath();
+                ctx.arc(vp.x, vp.y, 0.7, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            ctx.restore();
+        },
+
         drawParticles(deltaTime) {
             this.updateParticles(deltaTime);
             const arr = this.particles;
@@ -659,10 +1048,20 @@
                 }
     
                 const pos = this.worldToScreen(p.x, p.y);
-                if (pos.sx < -20 || pos.sx > this.logicalW + 20 || pos.sy < -20 || pos.sy > this.logicalH + 20) continue;
+                const cullMargin = p.shape === 'shockwave'
+                    ? (p.size * 3.2 + 24)
+                    : (p.shape === 'collision-flash' ? (p.size * 1.6 + 24) : 24);
+                if (pos.sx < -cullMargin || pos.sx > this.logicalW + cullMargin || pos.sy < -cullMargin || pos.sy > this.logicalH + cullMargin) continue;
                 const alpha = Math.max(0, p.life / p.maxLife) * p.alphaDecay;
                 ctx.globalAlpha = alpha;
-                if (p.shape === 'shockwave') {
+                if (p.shape === 'collision-flash') {
+                    const progress = 1 - Math.max(0, p.life / p.maxLife);
+                    const radius = p.size * (0.5 + progress * 1.0);
+                    ctx.fillStyle = p.color || '#ffffff';
+                    ctx.beginPath();
+                    ctx.arc(pos.sx, pos.sy, radius, 0, Math.PI * 2);
+                    ctx.fill();
+                } else if (p.shape === 'shockwave') {
                     const progress = 1 - (p.life / p.maxLife);
                     const radius = p.size * (0.3 + progress * 3);
                     ctx.strokeStyle = p.color;
@@ -710,6 +1109,7 @@
             this.drawStains();
             this.drawAcidPools();
             this.drawObstacles();
+            this.drawHomeBase();
             this.drawTentacles();
     
             const enemies = gameState.enemies || [];
@@ -718,7 +1118,15 @@
                 if (e.element && e.active && e.element.style.display !== 'none') {
                     e.element.style.display = 'none';
                 }
-                this.drawEnemy(e);
+                if (e.type === 'violet') {
+                    this.drawEnemy(e);
+                }
+            }
+            for (let i = 0; i < enemies.length; i++) {
+                const e = enemies[i];
+                if (e.type !== 'violet') {
+                    this.drawEnemy(e);
+                }
             }
     
             const projectiles = gameState.projectiles || [];

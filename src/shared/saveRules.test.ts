@@ -364,12 +364,17 @@ test('bestiAzul dual-circle: inner core handles collisions while outer celeste a
   assert.equal(circleOverlapsRect(100, 100, BLUE_BEAST_SPEC.coreRadius, wall), false);
 
   assert.equal(computeBlueBeastSpeedFactor({ type: 'blue', slowZonesCount: 0, auraSlowContacts: 0, auraSlowUntil: 0 }, 1000), 1);
+  // bestiAzul slows down when its celeste aura overlaps blue slow zones (0.52 / 0.36)
+  const blueOnSlow = computeBlueBeastSpeedFactor({ type: 'blue', slowZonesCount: 1, auraSlowContacts: 0, auraSlowUntil: 0 }, 1000);
+  assert.ok(blueOnSlow < 1 && blueOnSlow > 0.4);
   const oneContactSpeed = computeBlueBeastSpeedFactor({ type: 'blue', slowZonesCount: 0, auraSlowContacts: 1, auraSlowUntil: 0 }, 1000);
   const grazeSpeed = computeBlueBeastSpeedFactor({ type: 'blue', slowZonesCount: 0, auraSlowContacts: 0, auraSlowUntil: 1500 }, 1000);
   const multiContactSpeed = computeBlueBeastSpeedFactor({ type: 'blue', slowZonesCount: 1, auraSlowContacts: 1, auraSlowUntil: 0 }, 1000);
   assert.ok(oneContactSpeed < 1 && oneContactSpeed > 0.4);
   assert.ok(grazeSpeed < 1 && grazeSpeed > 0.4);
   assert.ok(multiContactSpeed < oneContactSpeed && multiContactSpeed >= 0.3);
+  // Normal beasts stack slow zones up to cap 3 (min 12.5%, never stalled)
+  assert.equal(computeBlueBeastSpeedFactor({ type: 'orange', slowZonesCount: 5 }, 1000), 0.125);
 
   // Only outer celeste circles overlap (dist = 60 < 90), cores (24+24=48) do NOT collide -> no push
   const aFar = { type: 'blue', x: 100, y: 100, coreRadius: 24 };
@@ -565,6 +570,7 @@ test('SOUND_SYSTEM does not leak voices on looped/stopped sounds and recovers cl
   SOUND_SYSTEM.init();
   const catalog = {
     turbo_on: 'sounds/turbo.mp3',
+    spawn_start: 'sounds/spawn.mp3',
     shot_machinegun: 'sounds/machinegun.mp3',
     low_health_warn: 'sounds/vidaBaja.mp3',
     organic_explosion: 'sounds/explosionOrganica.mp3',
@@ -592,26 +598,975 @@ test('SOUND_SYSTEM does not leak voices on looped/stopped sounds and recovers cl
   assert.equal(SOUND_SYSTEM.voiceCounts.shot_machinegun || 0, 0);
   assert.equal(SOUND_SYSTEM.voiceCounts.low_health_warn || 0, 0);
 
+  // Multiple spawn_start instances (e.g. looped Black Turbo sonar + one-shot spawn): stop('spawn_start') must stop ALL
+  SOUND_SYSTEM.play('spawn_start', 1.0, 1.5, true, false);
+  SOUND_SYSTEM.play('spawn_start', 0.6, 1.0, false, false);
+  assert.equal(SOUND_SYSTEM.voiceCounts.spawn_start, 2);
+  SOUND_SYSTEM.stop('spawn_start');
+  assert.equal(SOUND_SYSTEM.voiceCounts.spawn_start || 0, 0);
+
   // Priority-1 sounds (like organic_explosion, brick_hit, ammo_pickup) must STILL play!
   assert.ok(SOUND_SYSTEM.play('organic_explosion', 0.7, 1));
   assert.ok(SOUND_SYSTEM.play('brick_hit', 0.4, 1));
   assert.ok(SOUND_SYSTEM.play('ammo_pickup', 0.6, 1));
   assert.ok(resumeCount >= 1);
 
-  // Simulate dying while looped sounds are active -> stopAll except game_over, then play game_over
+  // Simulate dying while looped sonar & weapon sounds are active -> stopAll except game_over, then play game_over
+  SOUND_SYSTEM.play('spawn_start', 1.0, 1.5, true, false);
   SOUND_SYSTEM.play('shot_machinegun', 0.5, 1, true, true);
   SOUND_SYSTEM.play('turbo_on', 0.5, 1, true, true);
   SOUND_SYSTEM.stopAll({ except: ['game_over'] });
+  assert.equal(SOUND_SYSTEM.voiceCounts.spawn_start || 0, 0);
   assert.equal(SOUND_SYSTEM.voiceCounts.shot_machinegun || 0, 0);
   assert.equal(SOUND_SYSTEM.voiceCounts.turbo_on || 0, 0);
   const overHandle = SOUND_SYSTEM.play('game_over', 0.6, 1);
   assert.ok(overHandle);
 
-  // Simulate clicking Reintentar (stopAll) -> all sounds including low_health_warn & brick_hit play cleanly
+  // Simulate clicking Reintentar or exiting to title (stopAll) -> clears sonar & allows fresh sounds
+  SOUND_SYSTEM.play('spawn_start', 1.0, 1.5, true, false);
   SOUND_SYSTEM.stopAll();
+  assert.equal(SOUND_SYSTEM.voiceCounts.spawn_start || 0, 0);
   assert.ok(SOUND_SYSTEM.play('low_health_warn', 0.4, 1, true, false));
   assert.ok(SOUND_SYSTEM.play('brick_hit', 0.4, 1));
 });
+
+test('violet permanent stains and violetHits persist cleanly across save and load', () => {
+  const existing = createInitialProfile('violet_slayer', 'SEED-VIOLET');
+  const { world, savedRun } = buildSaveSnapshot(
+    {
+      violetHits: 2,
+      permanentStains: [
+        { type: 'violet', x: 2640, y: 1120, size: 22.5, color: '#7b2cbf', opacity: 0.45, shape: 0.3 },
+      ],
+    },
+    existing.world,
+  );
+  assert.equal(world.permanentStains.length, 1);
+  assert.equal(world.permanentStains[0].type, 'violet');
+  assert.equal(world.permanentStains[0].size, 22.5);
+  assert.equal(savedRun.violetHits, 2);
+
+  const hydrated = buildHydratedLoadState({ ...existing, world, savedRun });
+  assert.equal(hydrated.violetHits, 2);
+  assert.equal(hydrated.permanentStains[0].type, 'violet');
+});
+
+test('WEAPON_SYSTEM stops minigun cleanly on weapon switch during spin-up and active firing', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const path = await import('node:path');
+  const weaponCode = fs.readFileSync(path.resolve(process.cwd(), 'public/weaponSystem.js'), 'utf8');
+
+  let nextTimerId = 1;
+  const timeouts = new Map<number, { fn: () => void; delay: number }>();
+  const intervals = new Map<number, { fn: () => void; delay: number }>();
+  const stoppedSounds: string[] = [];
+
+  const gameState = {
+    gameStarted: true,
+    gameActive: true,
+    isPaused: false,
+    mergingEnemies: false,
+    canShoot: true,
+    playerX: 900,
+    playerY: 900,
+    playerRotation: 0,
+    mouseX: 400,
+    mouseY: 300,
+    cameraX: 0,
+    cameraY: 0,
+    projectiles: [] as Array<{ weaponType: string }>,
+    ammoCount: {
+      rifle: 15,
+      shotgun: 4,
+      machinegun: 30,
+      sniper: 1,
+      bazooka: 1,
+      minigun: 500,
+    },
+  };
+
+  let fakeNow = 10_000;
+  class FakeDate extends Date {
+    static override now() {
+      return fakeNow;
+    }
+  }
+
+  const sandbox: Record<string, unknown> = {
+    gameState,
+    USE_CANVAS_RENDER: true,
+    CANVAS_RENDER: { spawnParticle: () => {} },
+    SOUND_SYSTEM: {
+      play: () => ({}),
+      stop: (name: string) => stoppedSounds.push(name),
+    },
+    COOLDOWN_SYSTEM: {
+      incrementShots: () => false,
+    },
+    document: {
+      createElement: () => ({
+        className: '',
+        style: { cssText: '', setProperty: () => {} },
+        classList: { add: () => {}, remove: () => {} },
+        remove: () => {},
+      }),
+      getElementById: (id: string) =>
+        id === 'world-container'
+          ? { appendChild: () => {}, style: {}, className: '', classList: { add: () => {}, remove: () => {} } }
+          : null,
+    },
+    Math,
+    Date: FakeDate,
+    Set,
+    setTimeout: (fn: () => void, delay = 0) => {
+      const id = nextTimerId++;
+      timeouts.set(id, { fn, delay });
+      return id;
+    },
+    clearTimeout: (id: number) => {
+      timeouts.delete(id);
+    },
+    setInterval: (fn: () => void, delay = 0) => {
+      const id = nextTimerId++;
+      intervals.set(id, { fn, delay });
+      return id;
+    },
+    clearInterval: (id: number) => {
+      intervals.delete(id);
+    },
+  };
+  sandbox.window = sandbox;
+
+  vm.createContext(sandbox);
+  vm.runInContext(`${weaponCode}; this.__WEAPON_SYSTEM = WEAPON_SYSTEM;`, sandbox);
+  const WEAPON_SYSTEM = sandbox.__WEAPON_SYSTEM as {
+    init: () => void;
+    switchWeapon: (id: number) => void;
+    startMinigun: () => void;
+    stopMinigun: () => void;
+    shootMinigun: () => void;
+    shoot: (x: number, y: number, tx: number, ty: number) => Array<{ weaponType: string }>;
+    currentWeapon: { id: number; type: string };
+    isMouseDown: boolean;
+    minigunSpinning: boolean;
+    minigunInterval: number | null;
+    minigunSpinTimer: number | null;
+  };
+
+  WEAPON_SYSTEM.init();
+
+  // Case 1: Start minigun -> switch away mid spin-up -> switch back & start -> switch away again
+  WEAPON_SYSTEM.switchWeapon(6);
+  WEAPON_SYSTEM.isMouseDown = true;
+  WEAPON_SYSTEM.startMinigun();
+  assert.equal(WEAPON_SYSTEM.minigunSpinning, true);
+  assert.equal(timeouts.size, 1);
+
+  WEAPON_SYSTEM.switchWeapon(1); // Rifle mid spin-up
+  assert.equal(WEAPON_SYSTEM.minigunSpinning, false);
+  assert.equal(WEAPON_SYSTEM.minigunSpinTimer, null);
+  assert.equal(timeouts.size, 0);
+
+  WEAPON_SYSTEM.switchWeapon(6);
+  WEAPON_SYSTEM.startMinigun();
+  WEAPON_SYSTEM.switchWeapon(0); // Contact mid spin-up while isMouseDown still true
+
+  // Flush any timeouts/intervals that could exist: zero minigun projectiles may spawn
+  for (const [, entry] of Array.from(timeouts.entries())) entry.fn();
+  for (const [, entry] of Array.from(intervals.entries())) entry.fn();
+  assert.equal(gameState.projectiles.length, 0);
+  assert.equal(WEAPON_SYSTEM.minigunInterval, null);
+
+  // Case 2: Spin up completely, fire several minigun bullets, then switch to Rifle while holding fire
+  WEAPON_SYSTEM.switchWeapon(6);
+  WEAPON_SYSTEM.isMouseDown = true;
+  WEAPON_SYSTEM.startMinigun();
+  assert.equal(timeouts.size, 1);
+  const [[spinId, spinEntry]] = Array.from(timeouts.entries());
+  timeouts.delete(spinId);
+  fakeNow += 310;
+  spinEntry.fn();
+
+  assert.ok(WEAPON_SYSTEM.minigunInterval !== null);
+  const fireInterval = intervals.get(WEAPON_SYSTEM.minigunInterval)!;
+  assert.equal(fireInterval.delay, 22);
+
+  for (let i = 0; i < 4; i++) {
+    fakeNow += 25;
+    fireInterval.fn();
+  }
+  const firedCount = gameState.projectiles.length;
+  assert.equal(firedCount, 4);
+  assert.equal(gameState.projectiles.every((p) => p.weaponType === 'minigun'), true);
+
+  // Switch to Rifle without releasing mouse button
+  WEAPON_SYSTEM.switchWeapon(1);
+  assert.equal(WEAPON_SYSTEM.currentWeapon.type, 'rifle');
+  assert.equal(WEAPON_SYSTEM.minigunSpinning, false);
+  assert.equal(WEAPON_SYSTEM.minigunInterval, null);
+  assert.equal(WEAPON_SYSTEM.minigunSpinTimer, null);
+  assert.equal(stoppedSounds.includes('shot_minigun'), true);
+
+  // Even if the old interval callback or shootMinigun were somehow invoked late, zero minigun bullets spawn
+  fakeNow += 30;
+  fireInterval.fn();
+  WEAPON_SYSTEM.shootMinigun();
+  assert.equal(gameState.projectiles.length, firedCount);
+
+  // New weapon (Rifle) shoots rifle bullets normally
+  const rifleProj = WEAPON_SYSTEM.shoot(900, 900, 1100, 900);
+  assert.equal(rifleProj.length, 1);
+  assert.equal(rifleProj[0].weaponType, 'rifle');
+});
+
+test('CANVAS_RENDER draws obstacles in strict order: blue slow zones, then walls, then black blocks', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const path = await import('node:path');
+  const canvasCode = fs.readFileSync(path.resolve(process.cwd(), 'public/canvasRender.js'), 'utf8');
+
+  const slowZone = { id: 'slow', x: 900, y: 900, width: 80, height: 80, isSlow: true, isBlack: false, isBrick: false };
+  const brickWall = { id: 'wall', x: 910, y: 910, width: 16, height: 8, isBrick: true, isDestructible: true, isBlack: false, health: 5 };
+  const blackBlock = { id: 'black', x: 905, y: 905, width: 60, height: 60, isBlack: true, isSlow: false, isBrick: false };
+
+  const gameState = {
+    cameraX: 600,
+    cameraY: 600,
+    obstacles: [blackBlock, brickWall, slowZone],
+  };
+
+  const sandbox: Record<string, unknown> = {
+    gameState,
+    BRICK_SYSTEM: { BRICK_HEALTH: 5 },
+    obstacleGrid: {
+      // Deliberately scrambled spatial-hash cell order (black -> brick -> slow + duplicate brick)
+      getNearbyObstacles: () => [blackBlock, brickWall, slowZone, brickWall],
+    },
+    document: { getElementById: () => null, createElement: () => ({}) },
+    Math,
+    Date,
+    Set,
+  };
+  sandbox.window = sandbox;
+
+  vm.createContext(sandbox);
+  vm.runInContext(`${canvasCode}; this.__CANVAS_RENDER = CANVAS_RENDER;`, sandbox);
+  const CANVAS_RENDER = sandbox.__CANVAS_RENDER as {
+    logicalW: number;
+    logicalH: number;
+    getObstacleLayerRank: (o: unknown) => number;
+    drawObstacle: (o: { id: string }) => void;
+    drawObstacles: () => void;
+  };
+  CANVAS_RENDER.logicalW = 600;
+  CANVAS_RENDER.logicalH = 600;
+
+  assert.equal(CANVAS_RENDER.getObstacleLayerRank(slowZone), 1);
+  assert.equal(CANVAS_RENDER.getObstacleLayerRank(brickWall), 2);
+  assert.equal(CANVAS_RENDER.getObstacleLayerRank(blackBlock), 3);
+
+  const drawOrder: string[] = [];
+  CANVAS_RENDER.drawObstacle = (o: { id: string }) => {
+    drawOrder.push(o.id);
+  };
+
+  CANVAS_RENDER.drawObstacles();
+  assert.deepEqual(drawOrder, ['slow', 'wall', 'black']);
+});
+
+test('createCollisionEffect and detectProjectileObstacleCollision draw collision-flash above black blocks using spatial grid and surface hit coords', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const path = await import('node:path');
+  const gameFunctionsCode = fs.readFileSync(path.resolve(process.cwd(), 'public/gameFunctions.js'), 'utf8');
+  const canvasCode = fs.readFileSync(path.resolve(process.cwd(), 'public/canvasRender.js'), 'utf8');
+
+  let domCreated = 0;
+  const brickCalls: Array<{ x: number; y: number }> = [];
+  const destroyedBricks: unknown[] = [];
+
+  const brickFront = {
+    id: 'brick-front',
+    x: 920,
+    y: 900,
+    width: 8,
+    height: 16,
+    left: 916,
+    right: 924,
+    top: 892,
+    bottom: 908,
+    isBrick: true,
+    isDestructible: true,
+    health: 5,
+  };
+  const blackWall = {
+    id: 'black-wall',
+    x: 940,
+    y: 900,
+    width: 20,
+    height: 40,
+    left: 930,
+    right: 950,
+    top: 880,
+    bottom: 920,
+    isBlack: true,
+    isDestructible: false,
+  };
+  const brickBehindBlack = {
+    id: 'brick-behind',
+    x: 958,
+    y: 900,
+    width: 8,
+    height: 16,
+    left: 954,
+    right: 962,
+    top: 892,
+    bottom: 908,
+    isBrick: true,
+    isDestructible: true,
+    health: 5,
+  };
+
+  let gridQueries = 0;
+  const gameState = {
+    cameraX: 600,
+    cameraY: 600,
+    obstacles: [brickFront, blackWall, brickBehindBlack],
+    enemies: [],
+    projectiles: [],
+    acidSpits: [],
+    acidPools: [],
+    stains: [],
+  };
+
+  const drawOps: string[] = [];
+  const fakeCtx = {
+    clearRect: () => {},
+    setTransform: () => {},
+    save: () => {},
+    restore: () => {},
+    translate: () => {},
+    scale: () => {},
+    rotate: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    arcTo: () => {},
+    arc: () => { drawOps.push('arc'); },
+    rect: () => {},
+    roundRect: () => {},
+    fill: () => { drawOps.push('fill'); },
+    stroke: () => {},
+    fillRect: () => { drawOps.push('fillRect'); },
+    strokeRect: () => {},
+    drawImage: () => {},
+    createRadialGradient: () => ({ addColorStop: () => {} }),
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+  };
+
+  const configCode = fs.readFileSync(path.resolve(process.cwd(), 'public/config.js'), 'utf8');
+  const sandbox: Record<string, unknown> = {
+    gameState,
+    USE_CANVAS_RENDER: true,
+    WEAPON_SYSTEM: { BAZOOKA: { areaDamage: 11 } },
+    BRICK_SYSTEM: {
+      BRICK_HEALTH: 5,
+      createBrickImpactEffect: (x: number, y: number) => brickCalls.push({ x, y }),
+      applyDamageVisual: () => {},
+      destroyBrick: (obs: unknown) => destroyedBricks.push(obs),
+    },
+    obstacleGrid: {
+      getNearbyObstacles: (_x: number, _y: number, _r: number, out?: unknown[]) => {
+        gridQueries++;
+        const list = [brickBehindBlack, blackWall, brickFront];
+        if (Array.isArray(out)) {
+          out.length = 0;
+          out.push(...list);
+          return out;
+        }
+        return list;
+      },
+    },
+    worldContainer: { appendChild: () => { domCreated++; } },
+    document: {
+      createElement: () => {
+        domCreated++;
+        return { className: '', style: { cssText: '' }, remove: () => {} };
+      },
+      getElementById: () => null,
+    },
+    Math,
+    Date,
+    Set,
+    Map,
+    Array,
+    Number,
+    setTimeout: () => 0,
+  };
+  sandbox.window = sandbox;
+
+  vm.createContext(sandbox);
+  vm.runInContext(`${configCode}; ${canvasCode}; ${gameFunctionsCode}; this.__CANVAS_RENDER = CANVAS_RENDER;`, sandbox);
+
+  const CANVAS_RENDER = sandbox.__CANVAS_RENDER as {
+    ctx: unknown;
+    logicalW: number;
+    logicalH: number;
+    particles: Array<{ x: number; y: number; shape: string; color: string }>;
+    render: (dt: number) => void;
+  };
+  CANVAS_RENDER.ctx = fakeCtx;
+  CANVAS_RENDER.logicalW = 600;
+  CANVAS_RENDER.logicalH = 600;
+
+  const detectCollision = sandbox.detectProjectileObstacleCollision as (
+    proj: { x: number; y: number; damage: number; penetrating: boolean; penetrationLoss: number },
+    px: number,
+    py: number
+  ) => number;
+
+  // Sniper shot passes through brickFront (x=916..924), hits blackWall front face at x=930,
+  // and must stop there without hitting brickBehindBlack (x=954..962).
+  const sniperProj = { x: 965, y: 900, damage: 10, penetrating: true, penetrationLoss: 2 };
+  const hitResult = detectCollision(sniperProj, 900, 900);
+
+  assert.equal(hitResult, 1);
+  assert.equal(gridQueries, 1);
+  assert.equal(domCreated, 0);
+  assert.equal(brickFront.health, -5);
+  assert.equal(destroyedBricks.includes(brickFront), true);
+  assert.equal(brickBehindBlack.health, 5);
+  assert.equal(CANVAS_RENDER.particles.length, 1);
+  assert.equal(CANVAS_RENDER.particles[0].shape, 'collision-flash');
+  assert.ok(Math.abs(CANVAS_RENDER.particles[0].x - 930) < 0.01);
+  assert.equal(CANVAS_RENDER.particles[0].y, 900);
+
+  // Rendering frame draws blackWall before drawing collision-flash particle
+  drawOps.length = 0;
+  CANVAS_RENDER.render(0.016);
+  assert.ok(drawOps.includes('arc') && drawOps.includes('fill'));
+});
+
+test('WEAPON_SYSTEM creates zero DOM elements in canvas mode and CANVAS_RENDER stain tile cache handles appends and cleanup', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const path = await import('node:path');
+  const weaponCode = fs.readFileSync(path.resolve(process.cwd(), 'public/weaponSystem.js'), 'utf8');
+  const canvasCode = fs.readFileSync(path.resolve(process.cwd(), 'public/canvasRender.js'), 'utf8');
+
+  let domCreated = 0;
+  const offscreenDraws: number[] = [];
+  const mainTileDraws: Array<{ dx: number; dy: number }> = [];
+
+  const makeMockCtx = (isMain: boolean) => ({
+    clearRect: () => {},
+    setTransform: () => {},
+    save: () => {},
+    restore: () => {},
+    translate: () => {},
+    scale: () => {},
+    rotate: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    arc: () => { if (!isMain) offscreenDraws.push(1); },
+    fill: () => {},
+    stroke: () => {},
+    fillRect: () => { if (!isMain) offscreenDraws.push(2); },
+    drawImage: (_img: unknown, dx: number, dy: number) => {
+      if (isMain) mainTileDraws.push({ dx, dy });
+    },
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+  });
+
+  const gameState = {
+    cameraX: 0,
+    cameraY: 0,
+    stains: [
+      { type: 'violet', x: 120, y: 120, size: 6, color: '#2b0938', opacity: 0.6, shape: 0.2 },
+      { type: 'brick', x: 750, y: 150, size: 0.5, shape: 0.8 },
+    ] as Array<Record<string, unknown>>,
+    enemies: [],
+    projectiles: [],
+    obstacles: [],
+    acidSpits: [],
+    acidPools: [],
+  };
+
+  const sandbox: Record<string, unknown> = {
+    gameState,
+    USE_CANVAS_RENDER: true,
+    SOUND_SYSTEM: null,
+    COOLDOWN_SYSTEM: null,
+    BRICK_SYSTEM: { BRICK_HEALTH: 5, createBrickImpactEffect: () => {}, applyDamageVisual: () => {}, destroyBrick: () => {} },
+    document: {
+      createElement: (tag: string) => {
+        if (tag === 'canvas') {
+          return {
+            width: 0,
+            height: 0,
+            getContext: () => makeMockCtx(false),
+          };
+        }
+        domCreated++;
+        return { className: '', style: { cssText: '' }, remove: () => {} };
+      },
+      getElementById: () => null,
+    },
+    Math,
+    Date,
+    Set,
+    Map,
+    Array,
+    Number,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+  };
+  sandbox.window = sandbox;
+
+  vm.createContext(sandbox);
+  vm.runInContext(`${canvasCode}; ${weaponCode}; this.__CANVAS_RENDER = CANVAS_RENDER; this.__WEAPON_SYSTEM = WEAPON_SYSTEM;`, sandbox);
+
+  const CANVAS_RENDER = sandbox.__CANVAS_RENDER as {
+    ctx: unknown;
+    logicalW: number;
+    logicalH: number;
+    particles: unknown[];
+    drawStains: () => void;
+    resetStainCache: () => void;
+  };
+  const WEAPON_SYSTEM = sandbox.__WEAPON_SYSTEM as {
+    init: () => void;
+    MINIGUN: unknown;
+    SNIPER: unknown;
+    BAZOOKA: unknown;
+    SHOTGUN: unknown;
+    createProjectile: (x: number, y: number, ang: number, w: unknown, i: number) => { element: unknown; x: number; y: number };
+    updateProjectile: (p: unknown) => boolean;
+    createBazookaExplosion: (x: number, y: number, r: number) => unknown;
+    createSniperMuzzleEffect: (x: number, y: number, a: number) => void;
+    createBazookaMuzzleEffect: (x: number, y: number, a: number) => void;
+  };
+
+  WEAPON_SYSTEM.init();
+  const minigunProj = WEAPON_SYSTEM.createProjectile(100, 100, 0, WEAPON_SYSTEM.MINIGUN, 0);
+  const bazookaProj = WEAPON_SYSTEM.createProjectile(100, 100, 0, WEAPON_SYSTEM.BAZOOKA, 0);
+  WEAPON_SYSTEM.updateProjectile(minigunProj);
+  WEAPON_SYSTEM.updateProjectile(bazookaProj);
+  WEAPON_SYSTEM.createSniperMuzzleEffect(100, 100, 0);
+  WEAPON_SYSTEM.createBazookaMuzzleEffect(100, 100, 0);
+  WEAPON_SYSTEM.createBazookaExplosion(200, 200, 60);
+
+  assert.equal(domCreated, 0);
+  assert.equal(minigunProj.element, null);
+  assert.equal(bazookaProj.element, null);
+  assert.ok(CANVAS_RENDER.particles.length >= 35);
+
+  // First drawStains renders visible tiles offscreen once; second frame reuses cache with 0 offscreen draws
+  CANVAS_RENDER.ctx = makeMockCtx(true);
+  CANVAS_RENDER.logicalW = 600;
+  CANVAS_RENDER.logicalH = 600;
+  CANVAS_RENDER.drawStains();
+  const drawsAfterFirst = offscreenDraws.length;
+  const tilesDrawnFirst = mainTileDraws.length;
+  assert.ok(drawsAfterFirst > 0);
+  assert.equal(tilesDrawnFirst, 2);
+
+  CANVAS_RENDER.drawStains();
+  assert.equal(offscreenDraws.length, drawsAfterFirst);
+  assert.equal(mainTileDraws.length, tilesDrawnFirst * 2);
+
+  // Appending a new stain in tile (0,0) marks it dirty and redraws cleanly; removing stains also invalidates cache
+  gameState.stains.push({ type: 'acid', x: 200, y: 200, size: 3, color: '#8cff00', opacity: 0.3 });
+  CANVAS_RENDER.drawStains();
+  assert.ok(offscreenDraws.length > drawsAfterFirst);
+
+  const drawsBeforeCleanup = offscreenDraws.length;
+  gameState.stains.shift();
+  CANVAS_RENDER.drawStains();
+  assert.ok(offscreenDraws.length > drawsBeforeCleanup);
+
+  CANVAS_RENDER.resetStainCache();
+});
+
+test('violet beast core collision knocks player back and drains exact 1/10 of total health bar per hit', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const path = await import('node:path');
+  const configCode = fs.readFileSync(path.resolve(process.cwd(), 'public/config.js'), 'utf8');
+  const violetCode = fs.readFileSync(path.resolve(process.cwd(), 'public/violetBeastLogic.js'), 'utf8');
+  const gameFunctionsCode = fs.readFileSync(path.resolve(process.cwd(), 'public/gameFunctions.js'), 'utf8');
+
+  let fakeNow = 10_000;
+  class FakeDate extends Date {
+    static now() {
+      return fakeNow;
+    }
+  }
+
+  let endGameCalls = 0;
+  const healthBar = { style: { width: '100%', transform: '' } };
+  const player = { style: { opacity: '1' } };
+  const violet = {
+    id: 'v1',
+    type: 'violet',
+    active: true,
+    deadClass: '',
+    x: 900,
+    y: 900,
+    prevX: 900,
+    prevY: 900,
+    speedX: 0,
+    speedY: 0,
+    coreRadius: 40,
+    outerRadius: 160,
+    radius: 160,
+    nextContactDamageAt: 0,
+  };
+
+  const gameState = {
+    gameActive: true,
+    mergingEnemies: false,
+    blackTurboActive: false,
+    spawnInvulnerableUntil: 0,
+    playerX: 930,
+    playerY: 900,
+    playerLives: 99,
+    playerSpeed: 3.75,
+    enemies: [violet],
+    obstacles: [],
+    acidSpits: [],
+    acidPools: [],
+    stains: [],
+    projectiles: [],
+    useSpatialHash: false,
+    lowHealthSoundActive: false,
+    lastVioletPoisonAt: fakeNow,
+  };
+
+  const sandbox: Record<string, unknown> = {
+    gameState,
+    healthBar,
+    player,
+    worldContainer: { appendChild: () => {} },
+    USE_CANVAS_RENDER: true,
+    CANVAS_RENDER: null,
+    WEAPON_SYSTEM: { BAZOOKA: { areaDamage: 11 } },
+    SOUND_SYSTEM: null,
+    BLUE_BEAST_LOGIC: undefined,
+    TENTACLE_SYSTEM: { updateTentacles: () => {}, removeAllTentaclesForEnemy: () => {} },
+    CollisionSystem: { sweepCircleAgainstObstacles: (_px: number, _py: number, x: number, y: number) => ({ x, y, collision: false, obstacle: null }) },
+    obstacleGrid: { getNearbyObstacles: () => [] },
+    getActiveEnemies: () => gameState.enemies,
+    getEnemySpeedFactor: () => 0,
+    separateBlueEnemyCores: () => {},
+    detectBorderCollisions: () => {},
+    endGame: () => {
+      endGameCalls++;
+      gameState.gameActive = false;
+    },
+    document: { createElement: () => ({ className: '', style: { cssText: '' }, remove: () => {} }), getElementById: () => null },
+    Math,
+    Date: FakeDate,
+    Set,
+    Map,
+    Array,
+    Number,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  };
+  sandbox.window = sandbox;
+
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${configCode}; ${violetCode}; ${gameFunctionsCode}; this.endGame = () => { this.__onEndGame(); }; this.__updateEnemies = updateEnemies;`,
+    Object.assign(sandbox, {
+      __onEndGame: () => {
+        endGameCalls++;
+        gameState.gameActive = false;
+      },
+    })
+  );
+
+  const updateEnemies = sandbox.__updateEnemies as (dt: number) => void;
+
+  // Hit 1: player at x=930 overlaps violet core at x=900 (collision dist = 52).
+  // Expect 28px knockback away from core + 10% energy bar reduction (99 -> 89.1, width -> 90%).
+  updateEnemies(0.016);
+  assert.ok(gameState.playerX > 950, 'violet core collision must push/reject player outward');
+  assert.ok(Math.abs(gameState.playerLives - 89.1) < 1e-6);
+  assert.equal(healthBar.style.width, '90%');
+  assert.equal(endGameCalls, 0);
+
+  // Hits 2..9 cleanly drain 10% per core knockback
+  for (let hit = 2; hit <= 9; hit++) {
+    fakeNow += 800;
+    gameState.lastVioletPoisonAt = fakeNow;
+    gameState.playerX = 930;
+    gameState.playerY = 900;
+    updateEnemies(0.016);
+    const expectedPct = (10 - hit) * 10;
+    assert.ok(Math.abs(parseFloat(healthBar.style.width) - expectedPct) < 1e-4);
+    assert.equal(endGameCalls, 0);
+  }
+
+  // Hit 10 brings health cleanly to 0% (not float residue) and triggers endGame()
+  fakeNow += 800;
+  gameState.lastVioletPoisonAt = fakeNow;
+  gameState.playerX = 930;
+  gameState.playerY = 900;
+  updateEnemies(0.016);
+  assert.equal(gameState.playerLives, 0);
+  assert.equal(healthBar.style.width, '0%');
+  assert.equal(endGameCalls, 1);
+});
+
+test('home base renders white twin triangle with 1px periphery + 3 red beacons, recharges energy smoothly, and persists across saves', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const path = await import('node:path');
+  const homeBaseCode = fs.readFileSync(path.resolve(process.cwd(), 'public/homeBaseLogic.js'), 'utf8');
+  const canvasCode = fs.readFileSync(path.resolve(process.cwd(), 'public/canvasRender.js'), 'utf8');
+
+  const base = { x: 900, y: 900, recharging: true };
+  const strokes: Array<{ strokeStyle: string; lineWidth: number }> = [];
+  const fills: string[] = [];
+  const arcs: Array<{ x: number; y: number; r: number }> = [];
+
+  const ctx = {
+    clearRect: () => {},
+    save: () => {},
+    restore: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    arc: (x: number, y: number, r: number) => arcs.push({ x, y, r }),
+    fill: () => fills.push(ctx.fillStyle),
+    stroke: () => strokes.push({ strokeStyle: ctx.strokeStyle, lineWidth: ctx.lineWidth }),
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineJoin: 'miter',
+    miterLimit: 10,
+  };
+
+  const sandbox: Record<string, unknown> = {
+    gameState: { cameraX: 600, cameraY: 600, homeBase: base },
+    document: { getElementById: () => null, createElement: () => ({}) },
+    Math,
+    Date,
+    Set,
+    Map,
+  };
+  sandbox.window = sandbox;
+
+  vm.createContext(sandbox);
+  vm.runInContext(`${homeBaseCode}; ${canvasCode}; this.__HOME = HOME_BASE_LOGIC; this.__CANVAS_RENDER = CANVAS_RENDER;`, sandbox);
+
+  const HOME_BASE_LOGIC = sandbox.__HOME as {
+    HOME_BASE_SPEC: {
+      halfWidth: number;
+      height: number;
+      extraPeripheryPx: number;
+      triggerRadius: number;
+      beaconIdleRadPerMs: number;
+      beaconRechargeRadPerMs: number;
+      beaconPulseHz: number;
+      rechargeRatePerSec: number;
+    };
+    getHomeBaseVertices: (cx: number, cy: number, extra?: number) => { top: { x: number; y: number }; right: { x: number; y: number }; left: { x: number; y: number } };
+    stepHomeBaseRecharge: (px: number, py: number, lives: number, max: number, b: unknown, dt: number) => { lives: number; recharging: boolean; onBase: boolean; full: boolean };
+  };
+  const CANVAS_RENDER = sandbox.__CANVAS_RENDER as {
+    ctx: unknown;
+    logicalW: number;
+    logicalH: number;
+    drawHomeBase: () => void;
+  };
+
+  assert.equal(HOME_BASE_LOGIC.HOME_BASE_SPEC.halfWidth, 8);
+  assert.equal(HOME_BASE_LOGIC.HOME_BASE_SPEC.height, 16);
+  assert.equal(HOME_BASE_LOGIC.HOME_BASE_SPEC.extraPeripheryPx, 1);
+  assert.equal(HOME_BASE_LOGIC.HOME_BASE_SPEC.triggerRadius, 9);
+  assert.equal(HOME_BASE_LOGIC.HOME_BASE_SPEC.beaconIdleRadPerMs, 0.0065);
+  assert.equal(HOME_BASE_LOGIC.HOME_BASE_SPEC.beaconRechargeRadPerMs, HOME_BASE_LOGIC.HOME_BASE_SPEC.beaconIdleRadPerMs);
+  const expectedBeaconHz = (HOME_BASE_LOGIC.HOME_BASE_SPEC.beaconIdleRadPerMs * 1000) / (2 * Math.PI);
+  assert.ok(Math.abs(HOME_BASE_LOGIC.HOME_BASE_SPEC.rechargeRatePerSec - expectedBeaconHz) < 1e-9);
+  assert.ok(HOME_BASE_LOGIC.HOME_BASE_SPEC.rechargeRatePerSec > 1 && HOME_BASE_LOGIC.HOME_BASE_SPEC.rechargeRatePerSec < 1.1);
+
+  // Far away or merely near outer edge (12px > 9px) -> no recharge (requires being inside base)
+  const farStep = HOME_BASE_LOGIC.stepHomeBaseRecharge(1200, 900, 50, 99, base, 0.5);
+  assert.equal(farStep.onBase, false);
+  assert.equal(farStep.recharging, false);
+  assert.equal(farStep.lives, 50);
+
+  const edgeStep = HOME_BASE_LOGIC.stepHomeBaseRecharge(912, 900, 50, 99, base, 0.5);
+  assert.equal(edgeStep.onBase, false);
+  assert.equal(edgeStep.recharging, false);
+  assert.equal(edgeStep.lives, 50);
+
+  // Inside the base triangle (~6.4px <= 9px) -> energy recharges slowly at idle beacon blink speed (~1.0345/sec)
+  const healStep = HOME_BASE_LOGIC.stepHomeBaseRecharge(905, 904, 50, 99, base, 0.25);
+  assert.equal(healStep.onBase, true);
+  assert.equal(healStep.recharging, true);
+  assert.ok(healStep.lives > 50.25 && healStep.lives < 50.3);
+
+  // Already full -> stops recharging
+  const fullStep = HOME_BASE_LOGIC.stepHomeBaseRecharge(900, 900, 99, 99, base, 0.5);
+  assert.equal(fullStep.recharging, false);
+  assert.equal(fullStep.full, true);
+
+  // Dead -> never revives
+  const deadStep = HOME_BASE_LOGIC.stepHomeBaseRecharge(900, 900, 0, 99, base, 0.5);
+  assert.equal(deadStep.recharging, false);
+  assert.equal(deadStep.lives, 0);
+
+  // Canvas draws white triangle with 2px stroke (1px outward periphery) and 3 red beacons at vertices, WITHOUT any white aura circle
+  CANVAS_RENDER.ctx = ctx;
+  CANVAS_RENDER.logicalW = 600;
+  CANVAS_RENDER.logicalH = 600;
+  CANVAS_RENDER.drawHomeBase();
+
+  assert.ok(fills.includes('#ffffff'));
+  assert.equal(strokes.length, 1);
+  assert.deepEqual(strokes[0], { strokeStyle: '#ffffff', lineWidth: 2 });
+  assert.ok(!arcs.some((a) => a.r >= 15));
+  const redBeacons = fills.filter((c) => c === '#ff1e38');
+  assert.equal(redBeacons.length, 3);
+
+  // Verify persistence round-trip keeps homeBase anchored at initial spawn sector even when saving elsewhere
+  const snap = buildSaveSnapshot({
+    seed: 'T0-BASE',
+    exploredRegions: ['1,1', '2,1'],
+    homeBase: { x: 912.5, y: 888.25 },
+    spawn: { x: 1500, y: 900, regionX: 2, regionY: 1 },
+  });
+  assert.deepEqual(snap.world.homeBase, { x: 912.5, y: 888.25 });
+  const hydrated = buildHydratedLoadState({
+    username: 'tester',
+    world: snap.world,
+    savedRun: snap.savedRun,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  assert.deepEqual(hydrated.homeBase, { x: 912.5, y: 888.25 });
+  assert.equal(hydrated.spawn.x, 1500);
+});
+
+test('home base plays recargaEnergetica MP3 continuously while recharging and stops on exit or completion', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const path = await import('node:path');
+  const configCode = fs.readFileSync(path.resolve(process.cwd(), 'public/config.js'), 'utf8');
+  const homeBaseCode = fs.readFileSync(path.resolve(process.cwd(), 'public/homeBaseLogic.js'), 'utf8');
+  const gameFunctionsCode = fs.readFileSync(path.resolve(process.cwd(), 'public/gameFunctions.js'), 'utf8');
+  const mainJsCode = fs.readFileSync(path.resolve(process.cwd(), 'public/main.js'), 'utf8');
+
+  assert.equal(
+    fs.existsSync(path.resolve(process.cwd(), 'public/assets/aistudio/recargaEnergetica_a00758fe.mp3')),
+    true
+  );
+  assert.match(
+    mainJsCode,
+    /'energy_recharge'\s*:\s*'assets\/aistudio\/recargaEnergetica_a00758fe\.mp3'/
+  );
+
+  const plays: Array<{ name: string; loop: boolean }> = [];
+  const stops: string[] = [];
+  const activeSounds: Record<string, unknown> = {};
+
+  const SOUND_SYSTEM = {
+    activeSounds,
+    play(name: string, _vol: number, _pitch: number, loop: boolean) {
+      plays.push({ name, loop: Boolean(loop) });
+      const handle = { source: { stop: () => {} }, gainNode: {} };
+      activeSounds[name] = handle;
+      return handle;
+    },
+    stop(name: string) {
+      stops.push(name);
+      delete activeSounds[name];
+    },
+  };
+
+  const gameState = {
+    gameActive: true,
+    playerX: 900,
+    playerY: 900,
+    playerLives: 60,
+    lowHealthSoundActive: false,
+    homeBase: { x: 900, y: 900, radius: 9, recharging: false, soundActive: false, lastSparkAt: 0 },
+  };
+
+  const spawnedParticles: Array<{ color: string }> = [];
+  const sandbox: Record<string, unknown> = {
+    gameState,
+    healthBar: { style: { width: '60%', transform: '' } },
+    SOUND_SYSTEM,
+    WEAPON_SYSTEM: { BAZOOKA: { areaDamage: 11 } },
+    USE_CANVAS_RENDER: true,
+    CANVAS_RENDER: {
+      spawnParticle(opts: { color: string }) {
+        spawnedParticles.push(opts);
+      },
+    },
+    document: { createElement: () => ({}), getElementById: () => null },
+    Math,
+    Date,
+    Set,
+    Map,
+    Array,
+    Number,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  };
+  sandbox.window = sandbox;
+
+  vm.createContext(sandbox);
+  vm.runInContext(`${configCode}; ${homeBaseCode}; ${gameFunctionsCode}; this.__updateHomeBase = updateHomeBase;`, sandbox);
+  const updateHomeBase = sandbox.__updateHomeBase as (dt: number) => void;
+
+  // Frame 1 & 2 on base with low energy -> plays loop ONCE and emits multiple red regeneration particles
+  updateHomeBase(0.1);
+  assert.equal(spawnedParticles.length, 3);
+  assert.ok(spawnedParticles.every((p) => p.color.startsWith('#ff')));
+  updateHomeBase(0.1);
+  assert.equal(plays.length, 1);
+  assert.deepEqual(plays[0], { name: 'energy_recharge', loop: true });
+  assert.equal(stops.length, 0);
+
+  // Stepping off the base immediately stops the recharge sound
+  gameState.playerX = 980;
+  updateHomeBase(0.1);
+  assert.deepEqual(stops, ['energy_recharge']);
+  assert.equal(Boolean(activeSounds['energy_recharge']), false);
+
+  // Returning to base restarts loop, then stops automatically once bar hits 100% (MAX_LIVES)
+  gameState.playerX = 900;
+  gameState.playerLives = 98.85;
+  updateHomeBase(0.1); // ~98.95 (still recharging at ~1.0345/s)
+  assert.equal(plays.length, 2);
+  updateHomeBase(0.1); // reaches 99 (still recharging during that step)
+  updateHomeBase(0.1); // already at 99 -> stops recharge loop
+  assert.equal(stops.length, 2);
+  assert.equal(Boolean(activeSounds['energy_recharge']), false);
+});
+
+
+
+
 
 
 

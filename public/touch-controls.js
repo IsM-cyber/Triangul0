@@ -1008,9 +1008,11 @@ class TouchControls {
 
         this.fireTouchId = null;
 
-        // Clear isMouseDown
+        // Clear isMouseDown and stop automatic fire timers immediately
         if (window.WEAPON_SYSTEM) {
             window.WEAPON_SYSTEM.isMouseDown = false;
+            if (typeof window.WEAPON_SYSTEM.stopMachinegun === 'function') window.WEAPON_SYSTEM.stopMachinegun();
+            if (typeof window.WEAPON_SYSTEM.stopMinigun === 'function') window.WEAPON_SYSTEM.stopMinigun();
         }
         const state = window.gameState;
         if (state) {

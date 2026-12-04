@@ -37,13 +37,14 @@ const obstacleGrid = {
 
     // Devuelve los obstáculos en las celdas alrededor de un punto (radio en px).
     // Reemplaza el barrido completo O(N) por una búsqueda en celdas vecinas.
-    getNearbyObstacles(x, y, radius) {
+    getNearbyObstacles(x, y, radius, out) {
         const minCellX = Math.floor((x - radius) / this.cellSize);
         const maxCellX = Math.floor((x + radius) / this.cellSize);
         const minCellY = Math.floor((y - radius) / this.cellSize);
         const maxCellY = Math.floor((y + radius) / this.cellSize);
         
-        const result = [];
+        const result = Array.isArray(out) ? out : [];
+        result.length = 0;
         for (let cellX = minCellX; cellX <= maxCellX; cellX++) {
             for (let cellY = minCellY; cellY <= maxCellY; cellY++) {
                 const cell = this.grid.get(`${cellX},${cellY}`);

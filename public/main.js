@@ -98,6 +98,12 @@
             clearTimeout(window.gameState.blackTurboTimer);
             window.gameState.blackTurboTimer = null;
         }
+        if (typeof cleanupExitTriangle === 'function') {
+            cleanupExitTriangle();
+        }
+        if (window.SOUND_SYSTEM && typeof SOUND_SYSTEM.stopAll === 'function') {
+            SOUND_SYSTEM.stopAll();
+        }
 
         if (worldContainer) worldContainer.innerHTML = '';
 
@@ -175,6 +181,7 @@
             specialHits: hydratedSave ? Number(hydratedSave.specialHits || 0) : 0,
             greenHits: hydratedSave ? Number(hydratedSave.greenHits || 0) : 0,
             blueHits: hydratedSave ? Number(hydratedSave.blueHits || 0) : 0,
+            violetHits: hydratedSave ? Number(hydratedSave.violetHits || 0) : 0,
             pestilenceDamageReceived: hydratedSave ? Number(hydratedSave.pestilenceDamageReceived || 0) : 0,
             splashDamageReceived: hydratedSave ? Number(hydratedSave.splashDamageReceived || 0) : 0,
             tentacleDamageReceived: hydratedSave ? Number(hydratedSave.tentacleDamageReceived || 0) : 0,
@@ -202,6 +209,8 @@
             fuchsiaEnemiesCount: 0,
             greenEnemiesCount: 0,
             blueEnemiesCount: 0,
+            violetEnemiesCount: 0,
+            lastVioletAlertAt: 0,
             keys: {},
             projectiles: [],
             acidSpits: [],
@@ -243,11 +252,17 @@
             lastRubbleCheck: 0,
             isInCorpse: false,
             lastCorpseDamage: 0,
+            isInVioletAura: false,
+            lastVioletPoisonAt: 0,
+            hasVioletStains: false,
+            isOnVioletStain: false,
+            violetSlipState: { vx: 0, vy: 0, phase: 0, active: false },
             lastDebrisSound: 0,
             lowHealthSoundActive: false,
             cooldownWeaponType: null,
             ammoCount: restoredAmmo,
-            ammoPickups: []
+            ammoPickups: [],
+            homeBase: null
         };
 
         WEAPON_SYSTEM.init();
@@ -307,6 +322,18 @@
                         size: typeof savedStain.size === 'number' ? savedStain.size : 2.5,
                         color: typeof savedStain.color === 'string' ? savedStain.color : '#8cff00',
                         opacity: typeof savedStain.opacity === 'number' ? savedStain.opacity : 0.25
+                    });
+                } else if (savedStain.type === 'violet') {
+                    gameState.hasVioletStains = true;
+                    gameState.stains.push({
+                        x: savedStain.x,
+                        y: savedStain.y,
+                        type: 'violet',
+                        createdAt: Date.now(),
+                        size: typeof savedStain.size === 'number' ? savedStain.size : 14,
+                        color: typeof savedStain.color === 'string' ? savedStain.color : '#7b2cbf',
+                        opacity: typeof savedStain.opacity === 'number' ? savedStain.opacity : 0.4,
+                        shape: typeof savedStain.shape === 'number' ? savedStain.shape : 0.5
                     });
                 } else if (savedStain.type === 'brick' || savedStain.type === 'brick-fragment') {
                     gameState.stains.push({
@@ -410,6 +437,25 @@
         gameState.playerPrevX = safePosition.x;
         gameState.playerPrevY = safePosition.y;
 
+        const baseRadius = (typeof HOME_BASE_LOGIC !== 'undefined' && HOME_BASE_LOGIC.HOME_BASE_SPEC)
+            ? HOME_BASE_LOGIC.HOME_BASE_SPEC.triggerRadius
+            : 9;
+        let baseOrigin;
+        if (hydratedSave && hydratedSave.homeBase && Number.isFinite(hydratedSave.homeBase.x) && Number.isFinite(hydratedSave.homeBase.y)) {
+            baseOrigin = { x: Number(hydratedSave.homeBase.x), y: Number(hydratedSave.homeBase.y) };
+        } else if (!hydratedSave) {
+            baseOrigin = { x: safePosition.x, y: safePosition.y };
+        } else {
+            baseOrigin = findSafeStartPosition(900, 900);
+        }
+        gameState.homeBase = {
+            x: baseOrigin.x,
+            y: baseOrigin.y,
+            radius: baseRadius,
+            recharging: false,
+            lastSparkAt: 0
+        };
+
         gameState.currentRegionX = Math.floor(gameState.playerX / REGION_WIDTH);
         gameState.currentRegionY = Math.floor(gameState.playerY / REGION_HEIGHT);
 
@@ -465,36 +511,70 @@
                     _pausedFrameRendered = false;
                     updateTurbo();
                     updatePlayerPosition();
+                    if (typeof updateHomeBase === 'function') {
+                        updateHomeBase(deltaTime);
+                    }
                     updateProjectiles();
                     updateEnemies(deltaTime);
                     if (typeof updateAcidSpits === 'function') {
                         updateAcidSpits(deltaTime);
                     }
 
-                    updateDynamicLoading();
+                    if (gameState.gameActive) {
+                        updateDynamicLoading();
 
-                    // Verificar aislamiento (burbuja) periódicamente
-                    if (!window.lastIsolationCheck || timestamp - window.lastIsolationCheck > 3000) {
-                        window.lastIsolationCheck = timestamp;
-                        if (typeof detectIsolation === 'function') {
-                            detectIsolation();
+                        // Verificar aislamiento (burbuja) periódicamente solo si el jugador sigue vivo
+                        if (!window.lastIsolationCheck || timestamp - window.lastIsolationCheck > 3000) {
+                            window.lastIsolationCheck = timestamp;
+                            if (typeof detectIsolation === 'function') {
+                                detectIsolation();
+                            }
                         }
-                    }
 
-                    if (shouldCreateGreenEnemy() && gameState.greenEnemiesCount === 0) {
-                        createGreenEnemy();
-                    }
-
-                    if (typeof shouldCreateBlueEnemy === 'function' && shouldCreateBlueEnemy()) {
-                        if (typeof ensureBlueEnemiesPack === 'function') {
-                            ensureBlueEnemiesPack();
-                        } else {
-                            createBlueEnemy();
+                        if (shouldCreateGreenEnemy() && gameState.greenEnemiesCount === 0) {
+                            createGreenEnemy();
                         }
-                    }
 
-                    if (Math.random() < 0.01) {
-                        cleanupOldStains();
+                        if (typeof shouldCreateBlueEnemy === 'function' && shouldCreateBlueEnemy()) {
+                            if (typeof ensureBlueEnemiesPack === 'function') {
+                                ensureBlueEnemiesPack();
+                            } else {
+                                createBlueEnemy();
+                            }
+                        }
+
+                        if (Math.random() < 0.01) {
+                            cleanupOldStains();
+                        }
+
+                        // T5: Detección de colisión con el triángulo de salida
+                        if (gameState.exitTriangle) {
+                            const dx = gameState.playerX - gameState.exitTriangle.x;
+                            const dy = gameState.playerY - gameState.exitTriangle.y;
+                            const distance = Math.sqrt(dx * dx + dy * dy);
+
+                            // ACTIVACIÓN DEL TURBO NEGRO (30px de radio)
+                            if (distance < 30) {
+                                console.log("¡Colisión con triángulo de escape! Activando Turbo Negro.");
+                                startBlackTurbo();
+
+                                // Limpiar triángulo
+                                if (typeof cleanupExitTriangle === 'function') {
+                                    cleanupExitTriangle();
+                                } else {
+                                    if (gameState.exitTriangle.sound) SOUND_SYSTEM.stopSource(gameState.exitTriangle.sound.source);
+                                    if (gameState.exitTriangle.element) gameState.exitTriangle.element.remove();
+                                    gameState.exitTriangle = null;
+                                }
+                            } else {
+                                // Actualizar volumen del sonido (Radar)
+                                if (gameState.exitTriangle.sound && gameState.exitTriangle.sound.gainNode) {
+                                    const maxDist = 800; // Distancia máxima para oírlo
+                                    const vol = Math.max(0.1, Math.min(1.0, 1 - (distance / maxDist)));
+                                    gameState.exitTriangle.sound.gainNode.gain.value = vol;
+                                }
+                            }
+                        }
                     }
 
                     syncBodyTelemetry();
@@ -507,31 +587,6 @@
                     } else if (!_pausedFrameRendered) {
                         CANVAS_RENDER.render(0);
                         _pausedFrameRendered = true;
-                    }
-                }
-
-                // T5: Detección de colisión con el triángulo de salida
-                if (gameState.exitTriangle) {
-                    const dx = gameState.playerX - gameState.exitTriangle.x;
-                    const dy = gameState.playerY - gameState.exitTriangle.y;
-                    const distance = Math.sqrt(dx * dx + dy * dy);
-
-                    // ACTIVACIÓN DEL TURBO NEGRO (30px de radio)
-                    if (distance < 30) {
-                        console.log("¡Colisión con triángulo de escape! Activando Turbo Negro.");
-                        startBlackTurbo();
-
-                        // Limpiar triángulo
-                        if (gameState.exitTriangle.sound) SOUND_SYSTEM.stopSource(gameState.exitTriangle.sound.source);
-                        if (gameState.exitTriangle.element) gameState.exitTriangle.element.remove();
-                        gameState.exitTriangle = null;
-                    } else {
-                        // Actualizar volumen del sonido (Radar)
-                        if (gameState.exitTriangle.sound && gameState.exitTriangle.sound.gainNode) {
-                            const maxDist = 800; // Distancia máxima para oírlo
-                            const vol = Math.max(0.1, Math.min(1.0, 1 - (distance / maxDist)));
-                            gameState.exitTriangle.sound.gainNode.gain.value = vol;
-                        }
                     }
                 }
 
@@ -737,13 +792,19 @@
     
         gameContainer.addEventListener('mousedown', (e) => {
             e.preventDefault(); // Inhibir arrastre
+            if (!gameState.gameStarted || !gameState.gameActive || gameState.isPaused || gameState.mergingEnemies) {
+                WEAPON_SYSTEM.isMouseDown = false;
+                WEAPON_SYSTEM.stopMachinegun();
+                WEAPON_SYSTEM.stopMinigun();
+                return;
+            }
             WEAPON_SYSTEM.isMouseDown = true;
             
             if (WEAPON_SYSTEM.currentWeapon.type === 'machinegun') {
                 WEAPON_SYSTEM.startMachinegun();
             } else if (WEAPON_SYSTEM.currentWeapon.type === 'minigun') {
                 WEAPON_SYSTEM.startMinigun();
-            } else if (gameState.gameActive && !gameState.mergingEnemies && gameState.canShoot) {
+            } else if (gameState.canShoot) {
                 shoot();
             }
         });
@@ -790,7 +851,8 @@
         'debris_step': 'sounds/lightmetalcrash.mp3',
         'beast_pain': 'sounds/rugidoDolor.mp3',
         'spawn_start': 'sounds/spawn.mp3',
-        'low_health_warn': 'sounds/vidaBaja.mp3'
+        'low_health_warn': 'sounds/vidaBaja.mp3',
+        'energy_recharge': 'assets/aistudio/recargaEnergetica_a00758fe.mp3'
     };
 
     function loadGameSounds() {
@@ -856,7 +918,23 @@
             clearTimeout(gameState.cooldownTimer);
             gameState.cooldownTimer = null;
         }
-        if (window.SOUND_SYSTEM) SOUND_SYSTEM.stop('turbo_on');
+        if (typeof cleanupExitTriangle === 'function') {
+            cleanupExitTriangle();
+        }
+        if (window.SOUND_SYSTEM) {
+            if (typeof SOUND_SYSTEM.stopAll === 'function') {
+                SOUND_SYSTEM.stopAll();
+            } else {
+                SOUND_SYSTEM.stop('turbo_on');
+                SOUND_SYSTEM.stop('spawn_start');
+                SOUND_SYSTEM.stop('energy_recharge');
+            }
+        }
+        if (gameState.homeBase) {
+            gameState.homeBase.recharging = false;
+            gameState.homeBase.soundActive = false;
+        }
+        gameState.lowHealthSoundActive = false;
         if (window.TouchControls) window.TouchControls.setEnabled(false);
         try {
             if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
@@ -883,7 +961,13 @@
         gameState.isPaused = nextPaused;
         if (nextPaused) {
             clearActiveInputs();
-            if (window.SOUND_SYSTEM) SOUND_SYSTEM.stop('turbo_on');
+            if (window.SOUND_SYSTEM) {
+                SOUND_SYSTEM.stop('turbo_on');
+                SOUND_SYSTEM.stop('energy_recharge');
+            }
+            if (gameState.homeBase) {
+                gameState.homeBase.soundActive = false;
+            }
             document.body.dataset.state = 'paused';
         } else if (gameState.gameStarted && gameState.gameActive) {
             document.body.dataset.state = 'playing';
@@ -943,6 +1027,7 @@
             },
             permanentStains,
             destroyedBricks,
+            homeBase: gameState.homeBase ? { x: gameState.homeBase.x, y: gameState.homeBase.y } : null,
             spawn: {
                 x: Number(gameState.playerX ?? 900),
                 y: Number(gameState.playerY ?? 900),
@@ -963,6 +1048,7 @@
             specialHits: Number(gameState.specialHits || 0),
             greenHits: Number(gameState.greenHits || 0),
             blueHits: Number(gameState.blueHits || 0),
+            violetHits: Number(gameState.violetHits || 0),
             pestilenceDamageReceived: Number(gameState.pestilenceDamageReceived || 0),
             splashDamageReceived: Number(gameState.splashDamageReceived || 0),
             tentacleDamageReceived: Number(gameState.tentacleDamageReceived || 0),

@@ -17,6 +17,7 @@ let gameState = {
     specialHits: 0,
     greenHits: 0,
     blueHits: 0,
+    violetHits: 0,
     pestilenceDamageReceived: 0,
     splashDamageReceived: 0,
     tentacleDamageReceived: 0,
@@ -42,6 +43,7 @@ let gameState = {
     fuchsiaEnemiesCount: 0,
     greenEnemiesCount: 0,
     blueEnemiesCount: 0,
+    violetEnemiesCount: 0,
     keys: {},
     projectiles: [],
     acidSpits: [],
@@ -82,5 +84,9 @@ let gameState = {
     
     isInCorpse: false,
     lastCorpseDamage: 0,
+    isInVioletAura: false,
+    lastVioletPoisonAt: 0,
+    isOnVioletStain: false,
+    violetSlipState: { vx: 0, vy: 0, phase: 0, active: false },
     cooldownWeaponType: null
 };

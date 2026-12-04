@@ -32,6 +32,10 @@ function isSolidObstacle(obstacle) {
     return Boolean(obstacle && (obstacle.isBlack || obstacle.isDestructible));
 }
 
+const _sweptRawScratch = [];
+const _sweptSeenScratch = new Set();
+const _sweptCandidatesScratch = [];
+
 function getSweptObstacles(prevX, prevY, x, y, radius) {
     // The broad-phase must cover the whole segment. Querying only the final
     // position lets a fast entity skip a wall between two frames.
@@ -39,17 +43,18 @@ function getSweptObstacles(prevX, prevY, x, y, radius) {
     const midpointY = (prevY + y) / 2;
     const halfDistance = Math.hypot(x - prevX, y - prevY) / 2;
     const queryRadius = halfDistance + radius + 1;
-    const nearby = obstacleGrid.getNearbyObstacles(midpointX, midpointY, queryRadius);
-    const seen = new Set();
-    const candidates = [];
+    const nearby = obstacleGrid.getNearbyObstacles(midpointX, midpointY, queryRadius, _sweptRawScratch);
+    _sweptSeenScratch.clear();
+    _sweptCandidatesScratch.length = 0;
 
-    for (const obstacle of nearby) {
-        if (seen.has(obstacle) || !isSolidObstacle(obstacle)) continue;
-        seen.add(obstacle);
-        candidates.push(obstacle);
+    for (let i = 0; i < nearby.length; i++) {
+        const obstacle = nearby[i];
+        if (!obstacle || _sweptSeenScratch.has(obstacle) || !isSolidObstacle(obstacle)) continue;
+        _sweptSeenScratch.add(obstacle);
+        _sweptCandidatesScratch.push(obstacle);
     }
 
-    return candidates;
+    return _sweptCandidatesScratch;
 }
 
 function sweepEntityAgainstObstacles(prevX, prevY, x, y, radius) {
@@ -96,11 +101,14 @@ function checkPlayerCollisionAtPosition(x, y, prevX = gameState.playerX, prevY =
     };
 }
 
-function updateHealthBar() {
+function updateHealthBar(pulse = true) {
     if (!healthBar) return;
-    const healthPercent = (gameState.playerLives / MAX_LIVES) * 100;
+    const rawPercent = (gameState.playerLives / MAX_LIVES) * 100;
+    const healthPercent = Math.max(0, Math.min(100, Math.round(rawPercent * 100) / 100));
     healthBar.style.width = `${healthPercent}%`;
-    healthBar.style.transform = 'scale(1.05)';
+    if (pulse) {
+        healthBar.style.transform = 'scale(1.05)';
+    }
     
     // SONIDO: Vida baja
     if (healthPercent < 25 && gameState.playerLives > 0) {
@@ -115,9 +123,100 @@ function updateHealthBar() {
         }
     }
     
-    setTimeout(() => {
-        if (healthBar) healthBar.style.transform = 'scale(1)';
-    }, 200);
+    if (pulse) {
+        setTimeout(() => {
+            if (healthBar) healthBar.style.transform = 'scale(1)';
+        }, 200);
+    }
+}
+
+function updateHomeBase(deltaTime) {
+    const base = gameState && gameState.homeBase;
+    if (!base || !gameState.gameActive || gameState.playerLives <= 0) {
+        if (base) {
+            base.recharging = false;
+            if (base.soundActive || (window.SOUND_SYSTEM && SOUND_SYSTEM.activeSounds && SOUND_SYSTEM.activeSounds['energy_recharge'])) {
+                if (window.SOUND_SYSTEM) SOUND_SYSTEM.stop('energy_recharge');
+                base.soundActive = false;
+            }
+        }
+        return;
+    }
+
+    let result;
+    if (typeof HOME_BASE_LOGIC !== 'undefined' && typeof HOME_BASE_LOGIC.stepHomeBaseRecharge === 'function') {
+        result = HOME_BASE_LOGIC.stepHomeBaseRecharge(
+            gameState.playerX,
+            gameState.playerY,
+            gameState.playerLives,
+            MAX_LIVES,
+            base,
+            deltaTime
+        );
+    } else {
+        const dx = gameState.playerX - base.x;
+        const dy = gameState.playerY - base.y;
+        const radius = base.radius || 9;
+        const onBase = dx * dx + dy * dy <= radius * radius;
+        if (onBase && gameState.playerLives < MAX_LIVES) {
+            const dt = Math.min(0.25, Math.max(0, deltaTime || 0.016));
+            const fallbackRate = (0.0065 * 1000) / (2 * Math.PI);
+            const nextLives = Math.min(MAX_LIVES, gameState.playerLives + fallbackRate * dt);
+            result = { lives: nextLives, recharging: nextLives > gameState.playerLives, onBase: true, full: nextLives >= MAX_LIVES };
+        } else {
+            result = { lives: gameState.playerLives, recharging: false, onBase, full: gameState.playerLives >= MAX_LIVES };
+        }
+    }
+
+    base.recharging = Boolean(result.recharging);
+    if (result.recharging) {
+        gameState.playerLives = result.lives;
+        updateHealthBar(false);
+
+        if (window.SOUND_SYSTEM) {
+            const isPlaying = Boolean(SOUND_SYSTEM.activeSounds && SOUND_SYSTEM.activeSounds['energy_recharge']);
+            if (!isPlaying) {
+                const handle = SOUND_SYSTEM.play('energy_recharge', 0.55, 1.0, true, true);
+                base.soundActive = Boolean(handle);
+            } else {
+                base.soundActive = true;
+            }
+        }
+
+        const now = Date.now();
+        if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER &&
+            now - (base.lastSparkAt || 0) >= 60) {
+            base.lastSparkAt = now;
+            const redShades = ['#ff1e38', '#ff3b5c', '#ff5270'];
+            const verts = (typeof HOME_BASE_LOGIC !== 'undefined' && HOME_BASE_LOGIC.getHomeBaseVertices)
+                ? HOME_BASE_LOGIC.getHomeBaseVertices(base.x, base.y)
+                : null;
+            const vertList = verts ? [verts.top, verts.right, verts.left] : null;
+
+            for (let p = 0; p < 3; p++) {
+                const fromVertex = vertList && p === 0;
+                const origin = fromVertex
+                    ? vertList[Math.floor(Math.random() * vertList.length)]
+                    : null;
+                const ang = Math.random() * Math.PI * 2;
+                const dist = 5 + Math.random() * 14;
+                CANVAS_RENDER.spawnParticle({
+                    x: origin ? origin.x + (Math.random() - 0.5) * 3 : base.x + Math.cos(ang) * dist,
+                    y: origin ? origin.y + (Math.random() - 0.5) * 3 : base.y + Math.sin(ang) * dist,
+                    vx: Math.cos(ang) * (10 + Math.random() * 14),
+                    vy: Math.sin(ang) * (10 + Math.random() * 14) - (10 + Math.random() * 10),
+                    life: 0.45 + Math.random() * 0.25,
+                    size: 1.5 + Math.random() * 1.1,
+                    color: redShades[Math.floor(Math.random() * redShades.length)],
+                    shape: 'circle',
+                    alphaDecay: 0.92,
+                });
+            }
+        }
+    } else if (base.soundActive || (window.SOUND_SYSTEM && SOUND_SYSTEM.activeSounds && SOUND_SYSTEM.activeSounds['energy_recharge'])) {
+        if (window.SOUND_SYSTEM) SOUND_SYSTEM.stop('energy_recharge');
+        base.soundActive = false;
+    }
 }
 
 let _lastTurboPct = -1;
@@ -218,7 +317,7 @@ let minimapPlayerEl = null;      // div del indicador del jugador (se mueve a ma
     const MINIMAP_SLOW = { fill: '#0f3460', border: '#0cc0df' };
     const MINIMAP_BLACK = { fill: '#000000', border: '#333333' };
     const MINIMAP_BRICK_COLORS = ['#888888','#888888','#999999','#aaaaaa','#cccccc','#eeeeee','#ffffff'];
-    const MINIMAP_ENEMY_COLORS = { orange: '#ff9a00', fuchsia: '#ff00ff', blue: '#1e90ff', green: '#00ff00' };
+    const MINIMAP_ENEMY_COLORS = { orange: '#ff9a00', fuchsia: '#ff00ff', blue: '#1e90ff', green: '#00ff00', violet: '#9d4edd' };
     const MINIMAP_PLAYER_COLOR = '#e94560';
     let minimapCanvas = null;
     let minimapCtx = null;
@@ -270,7 +369,7 @@ let minimapPlayerEl = null;      // div del indicador del jugador (se mueve a ma
         }
         const nearby = obstacleGrid.getNearbyObstacles(px, py, MINIMAP_RANGE + MINIMAP_OBSTACLE_MARGIN);
         minimapObstacleSeen.clear();
-        for (let pass = 0; pass < 2; pass++) {
+        for (let pass = 0; pass < 3; pass++) {
             for (let i = 0; i < nearby.length; i++) {
                 const o = nearby[i];
                 const isSlow = !!o.isSlow;
@@ -278,7 +377,8 @@ let minimapPlayerEl = null;      // div del indicador del jugador (se mueve a ma
                 const isBrick = !!o.isBrick;
                 if (!isSlow && !isBlack && !isBrick) continue;
                 if (pass === 0 && !isSlow) continue;
-                if (pass === 1 && isSlow) continue;
+                if (pass === 1 && (!isBrick || isBlack || isSlow)) continue;
+                if (pass === 2 && !isBlack) continue;
                 const w0 = (o.width || 0) * MINIMAP_SCALE;
                 const h0 = (o.height || 0) * MINIMAP_SCALE;
                 if (w0 <= 0 || h0 <= 0) continue;
@@ -311,7 +411,8 @@ let minimapPlayerEl = null;      // div del indicador del jugador (se mueve a ma
                 if (ex < -2 || ex > MINIMAP_SIZE + 2 || ey < -2 || ey > MINIMAP_SIZE + 2) continue;
                 ctx.fillStyle = MINIMAP_ENEMY_COLORS[e.type] || MINIMAP_ENEMY_COLORS.orange;
                 ctx.beginPath();
-                ctx.arc(ex, ey, e.type === 'green' ? 3 : (e.type === 'blue' ? 2.5 : MINIMAP_ENEMY_MIN_R), 0, Math.PI * 2);
+                const dotR = e.type === 'violet' ? 3.5 : (e.type === 'green' ? 3 : (e.type === 'blue' ? 2.5 : MINIMAP_ENEMY_MIN_R));
+                ctx.arc(ex, ey, dotR, 0, Math.PI * 2);
                 ctx.fill();
             }
         }
@@ -325,6 +426,23 @@ let minimapPlayerEl = null;      // div del indicador del jugador (se mueve a ma
         ctx.strokeStyle = 'rgba(255,255,255,0.9)';
         ctx.lineWidth = 1;
         ctx.stroke();
+
+        // Home Base marker (white triangle with red tip accent)
+        if (gameState.homeBase) {
+            const bx = MINIMAP_CENTER + (gameState.homeBase.x - px) * MINIMAP_SCALE;
+            const by = MINIMAP_CENTER + (gameState.homeBase.y - py) * MINIMAP_SCALE;
+            if (bx >= -5 && bx <= MINIMAP_SIZE + 5 && by >= -5 && by <= MINIMAP_SIZE + 5) {
+                ctx.fillStyle = '#ffffff';
+                ctx.beginPath();
+                ctx.moveTo(bx, by - 4);
+                ctx.lineTo(bx + 3.5, by + 3);
+                ctx.lineTo(bx - 3.5, by + 3);
+                ctx.closePath();
+                ctx.fill();
+                ctx.fillStyle = '#ff1e38';
+                ctx.fillRect(bx - 0.75, by - 4.5, 1.5, 1.5);
+            }
+        }
 
         // Exit Triangle
         if (gameState.exitTriangle) {
@@ -390,6 +508,18 @@ function updateMinimap() {
 }
 
 function createCollisionEffect(x, y) {
+    if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+        CANVAS_RENDER.spawnParticle({
+            x,
+            y,
+            life: 0.3,
+            size: 15,
+            color: '#ffffff',
+            shape: 'collision-flash',
+            alphaDecay: 0.7
+        });
+        return;
+    }
     const effect = document.createElement('div');
     effect.className = 'collision-effect';
     effect.style.cssText = `left:${x - 15}px;top:${y - 15}px`;
@@ -878,6 +1008,12 @@ function createScaledObstacleFromTemplate(template, regionX, regionY, scaleFacto
 }
 
 function getEnemyCollisionRadius(enemy) {
+    if (enemy && enemy.type === 'violet') {
+        if (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.getVioletBeastCollisionRadius) {
+            return VIOLET_BEAST_LOGIC.getVioletBeastCollisionRadius(enemy);
+        }
+        return Number.isFinite(enemy.coreRadius) ? enemy.coreRadius : 40;
+    }
     if (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastCollisionRadius) {
         return BLUE_BEAST_LOGIC.getBlueBeastCollisionRadius(enemy);
     }
@@ -887,6 +1023,12 @@ function getEnemyCollisionRadius(enemy) {
 }
 
 function getEnemyOuterRadius(enemy) {
+    if (enemy && enemy.type === 'violet') {
+        if (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.getVioletBeastOuterRadius) {
+            return VIOLET_BEAST_LOGIC.getVioletBeastOuterRadius(enemy);
+        }
+        return Number.isFinite(enemy.outerRadius) ? enemy.outerRadius : (enemy.radius || 160);
+    }
     if (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.getBlueBeastOuterRadius) {
         return BLUE_BEAST_LOGIC.getBlueBeastOuterRadius(enemy);
     }
@@ -927,6 +1069,18 @@ function createEnemy(type = 'orange', x = null, y = null) {
             if (enemy) enemy.classList.add('green');
             radius = 80;
             hitsRequired = 100;
+            break;
+        case 'violet':
+            if (enemy) enemy.classList.add('violet');
+            radius = (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC)
+                ? VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.outerRadius
+                : 160;
+            coreRadius = (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC)
+                ? VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.coreRadius
+                : 40;
+            hitsRequired = (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC)
+                ? VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.hitsRequired
+                : 50;
             break;
     }
     
@@ -973,6 +1127,11 @@ function createEnemy(type = 'orange', x = null, y = null) {
         case 'green':
             baseSpeed = 0.4 * 1.25;
             break;
+        case 'violet':
+            baseSpeed = (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC)
+                ? VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.baseSpeed
+                : 0.72;
+            break;
     }
     
     const enemyId = `enemy_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
@@ -998,6 +1157,8 @@ function createEnemy(type = 'orange', x = null, y = null) {
         auraSlowContacts: 0,
         auraSlowUntil: 0,
         auraSlowed: false,
+        auraRadii: null,
+        absorbedByVioletId: null,
         active: false,
         regionX: Math.floor(enemyX / REGION_WIDTH),
         regionY: Math.floor(enemyY / REGION_HEIGHT),
@@ -1011,6 +1172,9 @@ function createEnemy(type = 'orange', x = null, y = null) {
     
     gameState.enemies.push(enemyObj);
     gameState.currentEnemyCount++;
+    if (type === 'violet') {
+        gameState.violetEnemiesCount = (gameState.violetEnemiesCount || 0) + 1;
+    }
     
     if (type === 'green' || type === 'blue') {
         TENTACLE_SYSTEM.createTentaclesForGreenEnemy(enemyObj);
@@ -1285,6 +1449,83 @@ function ensureBlueEnemiesPack() {
     while (shouldCreateBlueEnemy() && guard < 12) {
         if (!createBlueEnemy()) break;
         guard++;
+    }
+}
+
+function createVioletEnemyInRegion(regionX, regionY) {
+    if (typeof VIOLET_BEAST_LOGIC === 'undefined' || !VIOLET_BEAST_LOGIC.shouldSpawnVioletBeast(regionX, regionY, gameState)) {
+        return null;
+    }
+    const coreR = VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.coreRadius || 40;
+    let posX = regionX * REGION_WIDTH + REGION_WIDTH * 0.5;
+    let posY = regionY * REGION_HEIGHT + REGION_HEIGHT * 0.5;
+    let found = false;
+
+    for (let attempt = 0; attempt < 80; attempt++) {
+        const tx = regionX * REGION_WIDTH + Math.random() * (REGION_WIDTH - 160) + 80;
+        const ty = regionY * REGION_HEIGHT + Math.random() * (REGION_HEIGHT - 160) + 80;
+        if (Math.hypot(tx - gameState.playerX, ty - gameState.playerY) < 250) {
+            continue;
+        }
+        const nearbyObs = (typeof obstacleGrid !== 'undefined' && obstacleGrid && obstacleGrid.getNearbyObstacles)
+            ? obstacleGrid.getNearbyObstacles(tx, ty, coreR + 24)
+            : (gameState.obstacles || []);
+        let blocked = false;
+        for (let i = 0; i < nearbyObs.length; i++) {
+            const obs = nearbyObs[i];
+            if (!obs || (!obs.isBlack && !obs.isDestructible && !obs.isBrick)) continue;
+            if (tx + coreR >= obs.left && tx - coreR <= obs.right &&
+                ty + coreR >= obs.top && ty - coreR <= obs.bottom) {
+                blocked = true;
+                break;
+            }
+        }
+        if (!blocked) {
+            posX = tx;
+            posY = ty;
+            found = true;
+            break;
+        }
+    }
+
+    if (!found && Math.hypot(posX - gameState.playerX, posY - gameState.playerY) < 220) {
+        return null;
+    }
+
+    const violet = createEnemy('violet', posX, posY);
+    if (typeof updateEnemyActivity === 'function') {
+        updateEnemyActivity();
+    }
+    return violet;
+}
+
+function ensureVioletEnemiesInFrontier() {
+    if (typeof VIOLET_BEAST_LOGIC === 'undefined' || typeof regionState === 'undefined') return;
+    const playerRegion = getRegionFromWorldCoords(gameState.playerX, gameState.playerY);
+    const playerRegionDist = Math.abs(playerRegion.x) + Math.abs(playerRegion.y);
+    if (playerRegionDist < 3) return;
+
+    const maxViolet = VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.maxCount || 4;
+    if ((Number(gameState.violetEnemiesCount || 0) + Number(gameState.violetHits || 0)) >= maxViolet) return;
+
+    const candidates = [];
+    for (const [, regionData] of regionState.loadedRegions) {
+        if (!VIOLET_BEAST_LOGIC.isVioletSpawnRegion(regionData.x, regionData.y)) continue;
+        const alreadyHas = (gameState.enemies || []).some(
+            e => e && e.type === 'violet' && !e.deadClass &&
+                Math.floor(e.x / REGION_WIDTH) === regionData.x &&
+                Math.floor(e.y / REGION_HEIGHT) === regionData.y
+        );
+        if (alreadyHas) continue;
+        const dx = Math.abs(regionData.x - playerRegion.x);
+        const dy = Math.abs(regionData.y - playerRegion.y);
+        candidates.push({ x: regionData.x, y: regionData.y, dist: dx + dy });
+    }
+
+    candidates.sort((a, b) => a.dist - b.dist);
+    for (let i = 0; i < candidates.length; i++) {
+        if ((Number(gameState.violetEnemiesCount || 0) + Number(gameState.violetHits || 0)) >= maxViolet) break;
+        createVioletEnemyInRegion(candidates[i].x, candidates[i].y);
     }
 }
 
@@ -1647,6 +1888,7 @@ function startSpecialEvent() {
         if (enemy.type === 'orange' && enemy.active) {
             if (enemy.element) enemy.element.classList.add('merging');
             enemy.merging = true;
+            enemy.absorbedByVioletId = null;
         }
     });
     
@@ -1768,11 +2010,16 @@ function detectBorderCollisions() {
 }
 
 function getEnemySpeedFactor(enemy, now) {
+    if (enemy && enemy.type === 'violet') {
+        const slowZones = Number(enemy.slowZonesCount || 0);
+        if (slowZones <= 0) return 1;
+        return slowZones === 1 ? 0.80 : 0.70;
+    }
     if (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.computeBlueBeastSpeedFactor) {
         return BLUE_BEAST_LOGIC.computeBlueBeastSpeedFactor(enemy, now);
     }
     if (enemy && enemy.slowZonesCount > 0) {
-        return Math.pow(0.5, enemy.slowZonesCount);
+        return Math.pow(0.5, Math.min(3, enemy.slowZonesCount));
     }
     return 1;
 }
@@ -1800,6 +2047,16 @@ function detectEnemyCollisions() {
     
     activeEnemies.forEach(enemy => {
         if (!gameState.mergingEnemies) {
+            if (enemy.absorbedByVioletId) {
+                const host = gameState.enemies.find(v => v && v.id === enemy.absorbedByVioletId && !v.deadClass);
+                if (host && typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.computeAbsorbedTargetStep) {
+                    const step = VIOLET_BEAST_LOGIC.computeAbsorbedTargetStep(host, enemy, host.auraRadii, 1);
+                    enemy.x = step.x;
+                    enemy.y = step.y;
+                    return;
+                }
+                enemy.absorbedByVioletId = null;
+            }
             const speedFactor = getEnemySpeedFactor(enemy, now);
             enemy.x += enemy.speedX * speedFactor;
             enemy.y += enemy.speedY * speedFactor;
@@ -1827,8 +2084,27 @@ function detectObstacleCollisions() {
         );
 
         if (result.collision) {
-            enemy.x = result.x;
-            enemy.y = result.y;
+            if (enemy.type === 'violet') {
+                const targetX = enemy.x;
+                const targetY = enemy.y;
+                const slideX = sweepEntityAgainstObstacles(prevX, prevY, targetX, prevY, radius);
+                const slideY = sweepEntityAgainstObstacles(prevX, prevY, prevX, targetY, radius);
+                const dxMove = Math.abs(targetX - prevX);
+                const dyMove = Math.abs(targetY - prevY);
+                if (!slideX.collision && (!slideY.collision ? dxMove >= dyMove : true)) {
+                    enemy.x = targetX;
+                    enemy.y = prevY;
+                } else if (!slideY.collision) {
+                    enemy.x = prevX;
+                    enemy.y = targetY;
+                } else {
+                    enemy.x = result.x;
+                    enemy.y = result.y;
+                }
+            } else {
+                enemy.x = result.x;
+                enemy.y = result.y;
+            }
         }
     }
 }
@@ -1853,10 +2129,21 @@ function detectEnemyCollisions_Spatial() {
         enemy.prevY = enemy.y;
     }
     
-    // Move enemies (with blue inner-core separation for bestiAzul)
+    // Move enemies (with blue inner-core separation for bestiAzul & violet drag for absorbed beasts)
     for (let i = 0; i < activeEnemies.length; i++) {
         const enemy = activeEnemies[i];
         if (gameState.mergingEnemies) continue;
+
+        if (enemy.absorbedByVioletId) {
+            const host = gameState.enemies.find(v => v && v.id === enemy.absorbedByVioletId && !v.deadClass);
+            if (host && typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.computeAbsorbedTargetStep) {
+                const step = VIOLET_BEAST_LOGIC.computeAbsorbedTargetStep(host, enemy, host.auraRadii, 1);
+                enemy.x = step.x;
+                enemy.y = step.y;
+                continue;
+            }
+            enemy.absorbedByVioletId = null;
+        }
         
         const speedFactor = getEnemySpeedFactor(enemy, now);
         
@@ -1934,20 +2221,29 @@ function stepSimulationFrame() {
     }
 }
 
+const _slowNearbyScratch = [];
+const _slowZonesScratch = [];
+const _seenSlowZonesScratch = new Set();
+const _entityObsNearbyScratch = [];
+const _entityObsSeenScratch = new Set();
+
 function detectSlowZones() {
     gameState.playerSlowZonesCount = 0;
     
     // Recolectar las slow-zones cercanas al player UNA sola vez por frame.
     // Los enemigos están cerca del jugador, así que reutilizamos el mismo array
     // para todos en vez de crear un getNearbyObstacles por enemigo (evita ~200 arrays/frame).
-    const nearbyObstacles = obstacleGrid.getNearbyObstacles(gameState.playerX, gameState.playerY, 400);
-    const slowZones = [];
+    const nearbyObstacles = obstacleGrid.getNearbyObstacles(gameState.playerX, gameState.playerY, 400, _slowNearbyScratch);
+    _slowZonesScratch.length = 0;
+    _seenSlowZonesScratch.clear();
     for (let i = 0; i < nearbyObstacles.length; i++) {
         const obstacle = nearbyObstacles[i];
-        if (obstacle.isSlow) {
-            slowZones.push(obstacle);
+        if (obstacle && obstacle.isSlow && !_seenSlowZonesScratch.has(obstacle)) {
+            _seenSlowZonesScratch.add(obstacle);
+            _slowZonesScratch.push(obstacle);
         }
     }
+    const slowZones = _slowZonesScratch;
     
     const isBluePlayer = Boolean(
         gameState.bluePlayerActive ||
@@ -1956,7 +2252,8 @@ function detectSlowZones() {
 
     // Jugador (si ya es triángulo azul tras el Turbo Negro, las zonas azules no lo afectan)
     if (!isBluePlayer) {
-        for (let obstacle of slowZones) {
+        for (let i = 0; i < slowZones.length; i++) {
+            const obstacle = slowZones[i];
             if (gameState.playerX >= obstacle.left && gameState.playerX <= obstacle.right && 
                 gameState.playerY >= obstacle.top && gameState.playerY <= obstacle.bottom) {
                 gameState.playerSlowZonesCount++;
@@ -1986,19 +2283,20 @@ function detectSlowZones() {
         ? BLUE_BEAST_LOGIC.circleOverlapsRect
         : null;
     
-    for (let enemy of activeEnemies) {
+    for (let eIdx = 0; eIdx < activeEnemies.length; eIdx++) {
+        const enemy = activeEnemies[eIdx];
         enemy.slowZonesCount = 0;
         enemy.auraSlowContacts = 0;
         enemy.auraSlowed = false;
 
         if (enemy.type === 'blue') {
             const outerR = getEnemyOuterRadius(enemy);
-            const nearbyBlueObs = obstacleGrid.getNearbyObstacles(enemy.x, enemy.y, outerR + 12);
-            const seenObs = new Set();
+            const nearbyBlueObs = obstacleGrid.getNearbyObstacles(enemy.x, enemy.y, outerR + 12, _entityObsNearbyScratch);
+            _entityObsSeenScratch.clear();
             for (let i = 0; i < nearbyBlueObs.length; i++) {
                 const obstacle = nearbyBlueObs[i];
-                if (!obstacle || seenObs.has(obstacle)) continue;
-                seenObs.add(obstacle);
+                if (!obstacle || _entityObsSeenScratch.has(obstacle)) continue;
+                _entityObsSeenScratch.add(obstacle);
                 const overlaps = overlapFn
                     ? overlapFn(enemy.x, enemy.y, outerR, obstacle)
                     : (enemy.x + outerR >= obstacle.left && enemy.x - outerR <= obstacle.right &&
@@ -2034,6 +2332,31 @@ function detectSlowZones() {
             enemy.auraSlowed = (enemy.slowZonesCount > 0) ||
                 (enemy.auraSlowContacts > 0) ||
                 ((enemy.auraSlowUntil || 0) > now);
+        } else if (enemy.type === 'violet') {
+            // La aureola violeta atraviesa zonas azules (no las rodea como muro) y se ralentiza al tocarlas
+            const outerR = getEnemyOuterRadius(enemy);
+            const nearbyVioletObs = obstacleGrid.getNearbyObstacles(enemy.x, enemy.y, outerR + 12, _entityObsNearbyScratch);
+            _entityObsSeenScratch.clear();
+            const hasAuraTest = typeof VIOLET_BEAST_LOGIC !== 'undefined' &&
+                VIOLET_BEAST_LOGIC.isPointInsideAdaptiveAura &&
+                Array.isArray(enemy.auraRadii);
+            for (let i = 0; i < nearbyVioletObs.length; i++) {
+                const obstacle = nearbyVioletObs[i];
+                if (!obstacle || !obstacle.isSlow || _entityObsSeenScratch.has(obstacle)) continue;
+                _entityObsSeenScratch.add(obstacle);
+                const closestX = Math.max(obstacle.left, Math.min(enemy.x, obstacle.right));
+                const closestY = Math.max(obstacle.top, Math.min(enemy.y, obstacle.bottom));
+                const touchesAura = hasAuraTest
+                    ? VIOLET_BEAST_LOGIC.isPointInsideAdaptiveAura(closestX, closestY, enemy.x, enemy.y, enemy.auraRadii, outerR, 0)
+                    : (overlapFn
+                        ? overlapFn(enemy.x, enemy.y, outerR, obstacle)
+                        : (enemy.x + outerR >= obstacle.left && enemy.x - outerR <= obstacle.right &&
+                           enemy.y + outerR >= obstacle.top && enemy.y - outerR <= obstacle.bottom));
+                if (touchesAura) {
+                    enemy.slowZonesCount++;
+                }
+            }
+            enemy.auraSlowed = enemy.slowZonesCount > 0;
         } else {
             // Chequear contra las slow-zones ya recolectadas (sin crear arrays por enemigo)
             for (let obstacle of slowZones) {
@@ -2245,59 +2568,99 @@ function segmentRectEnterTime(prevX, prevY, x, y, left, top, right, bottom) {
     return Math.max(0, Math.min(tEnter, 1));
 }
 
+const _projObsScratch = [];
+const _projObsSeen = new Set();
+const _projBrickHits = [];
+
 function detectProjectileObstacleCollision(projectile, prevX, prevY) {
     // Devuelve: -1 sin impacto | 0 impacto destructible (daño aplicado) | 1 impacto indestructible (bloquea)
-    let hitDestructible = false;
+    const endX = projectile.x;
+    const endY = projectile.y;
+    const midX = (prevX + endX) * 0.5;
+    const midY = (prevY + endY) * 0.5;
+    const halfLen = Math.hypot(endX - prevX, endY - prevY) * 0.5;
 
-    // Ladrillos destructibles (paredes): daño en el punto real de impacto
-    for (let i = gameState.obstacles.length - 1; i >= 0; i--) {
-        const obstacle = gameState.obstacles[i];
-        if (!obstacle.isBrick) continue;
-        
+    const useGrid = typeof obstacleGrid !== 'undefined' && obstacleGrid && typeof obstacleGrid.getNearbyObstacles === 'function';
+    const candidates = useGrid
+        ? obstacleGrid.getNearbyObstacles(midX, midY, halfLen + 24, _projObsScratch)
+        : (gameState.obstacles || []);
+
+    _projObsSeen.clear();
+    _projBrickHits.length = 0;
+
+    let earliestBlackT = Infinity;
+    let blackHit = null;
+
+    for (let i = 0; i < candidates.length; i++) {
+        const obstacle = candidates[i];
+        if (!obstacle) continue;
+        if (useGrid) {
+            if (_projObsSeen.has(obstacle)) continue;
+            _projObsSeen.add(obstacle);
+        }
+
+        const isBrick = Boolean(obstacle.isBrick);
+        const isBlockingBlack = Boolean(obstacle.isBlack && !obstacle.isDestructible);
+        if (!isBrick && !isBlockingBlack) continue;
+
         const tEnter = segmentRectEnterTime(
-            prevX, prevY, projectile.x, projectile.y,
+            prevX, prevY, endX, endY,
             obstacle.left, obstacle.top, obstacle.right, obstacle.bottom
         );
         if (tEnter < 0) continue;
-        
-        const hitX = prevX + (projectile.x - prevX) * tEnter;
-        const hitY = prevY + (projectile.y - prevY) * tEnter;
-        
+
+        if (isBlockingBlack) {
+            if (tEnter < earliestBlackT) {
+                earliestBlackT = tEnter;
+                blackHit = obstacle;
+            }
+        } else if (isBrick) {
+            _projBrickHits.push({ obstacle, tEnter });
+        }
+    }
+
+    if (_projBrickHits.length > 1) {
+        _projBrickHits.sort((a, b) => a.tEnter - b.tEnter);
+    }
+
+    let hitDestructible = false;
+    const segDx = endX - prevX;
+    const segDy = endY - prevY;
+
+    for (let i = 0; i < _projBrickHits.length; i++) {
+        const hit = _projBrickHits[i];
+        if (blackHit !== null && hit.tEnter > earliestBlackT) break;
+
+        const obstacle = hit.obstacle;
+        const hitX = prevX + segDx * hit.tEnter;
+        const hitY = prevY + segDy * hit.tEnter;
+
         obstacle.health -= projectile.damage;
-        
         BRICK_SYSTEM.createBrickImpactEffect(hitX, hitY, BRICK_SYSTEM.BRICK_HEALTH - obstacle.health);
         BRICK_SYSTEM.applyDamageVisual(obstacle.element, BRICK_SYSTEM.BRICK_HEALTH - obstacle.health);
-        
+
         if (obstacle.health <= 0) {
-            BRICK_SYSTEM.destroyBrick(obstacle, i);
+            BRICK_SYSTEM.destroyBrick(obstacle, -1);
         }
-        
+
         hitDestructible = true;
-        
+
         if (!projectile.penetrating) {
-            // Munición normal: impacta y muere en el primer obstáculo
             return 0;
         }
-        // Sniper penetrante: atraviesa; pierde energia POR CADA pared atravesada.
-        // (Antes se descontaba una sola vez por frame en el caller, pero el loop
-        //  destruia TODAS las paredes del segmento -> la bala sobrevivia con mas
-        //  dano del esperado y el enemigo detras recibia dano inflado.)
         projectile.damage -= projectile.penetrationLoss;
-    }
-    
-    // Paredes negras indestructibles: bloquean SIEMPRE (incluso al sniper)
-    for (let obstacle of gameState.obstacles) {
-        if (obstacle.isBlack && !obstacle.isDestructible) {
-            const tEnter = segmentRectEnterTime(
-                prevX, prevY, projectile.x, projectile.y,
-                obstacle.left, obstacle.top, obstacle.right, obstacle.bottom
-            );
-            if (tEnter >= 0) {
-                createCollisionEffect(projectile.x, projectile.y);
-                return 1;
-            }
+        if (projectile.damage <= 0) {
+            return 0;
         }
     }
+
+    if (blackHit !== null) {
+        const hitX = prevX + segDx * earliestBlackT;
+        const hitY = prevY + segDy * earliestBlackT;
+        createCollisionEffect(hitX, hitY);
+        return 1;
+    }
+
     return hitDestructible ? 0 : -1;
 }
 
@@ -2383,7 +2746,8 @@ function updatePlayerPosition() {
                     if (!enemy.active) continue;
                     const dx = enemy.x - gameState.playerX;
                     const dy = enemy.y - gameState.playerY;
-                    if (Math.hypot(dx, dy) < 12 + (enemy.radius || 15)) {
+                    const hitRad = getEnemyCollisionRadius(enemy);
+                    if (Math.hypot(dx, dy) < 12 + hitRad) {
                         if (handleEnemyHit(enemy, 999, 0)) {
                             gameState.enemies.splice(k, 1);
                             gameState.currentEnemyCount = Math.max(0, gameState.currentEnemyCount - 1);
@@ -2413,36 +2777,73 @@ function updatePlayerPosition() {
         if (gameState.keys['d'] || gameState.keys['D']) {
             moveX += 1;
         }
+
+        const hasVioletLogic = typeof VIOLET_BEAST_LOGIC !== 'undefined';
+        const onVioletStain = Boolean(gameState.hasVioletStains) && hasVioletLogic && VIOLET_BEAST_LOGIC.isPlayerOnVioletStain
+            ? VIOLET_BEAST_LOGIC.isPlayerOnVioletStain(gameState.playerX, gameState.playerY, gameState.stains, PLAYER_COLLISION_RADIUS)
+            : false;
+        gameState.isOnVioletStain = onVioletStain;
         
+        let normalizedMoveX = 0;
+        let normalizedMoveY = 0;
         if (moveX !== 0 || moveY !== 0) {
             const moveMagnitude = Math.sqrt(moveX * moveX + moveY * moveY);
-            const normalizedMoveX = moveX / moveMagnitude;
-            const normalizedMoveY = moveY / moveMagnitude;
-            
+            normalizedMoveX = moveX / moveMagnitude;
+            normalizedMoveY = moveY / moveMagnitude;
             const moveAngle = Math.atan2(normalizedMoveY, normalizedMoveX);
-            
             currentSpeed = calculateDirectionalSpeed(moveAngle, lookAngle);
-            
-            const isBluePlayer = Boolean(
-                gameState.bluePlayerActive ||
-                (player && player.classList.contains('blue-player'))
-            );
-            if (!isBluePlayer && gameState.playerSlowZonesCount > 0) {
-                currentSpeed *= Math.pow(0.5, gameState.playerSlowZonesCount);
+        }
+
+        const isBluePlayer = Boolean(
+            gameState.bluePlayerActive ||
+            (player && player.classList.contains('blue-player'))
+        );
+        if (!isBluePlayer && gameState.playerSlowZonesCount > 0) {
+            currentSpeed *= Math.pow(0.5, gameState.playerSlowZonesCount);
+        }
+        if (gameState.isInVioletAura) {
+            const violetSlow = hasVioletLogic && VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC
+                ? VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.auraSlowFactor
+                : 0.58;
+            currentSpeed *= violetSlow;
+        }
+
+        const slipInput = !gameState.blackTurboActive && hasVioletLogic && VIOLET_BEAST_LOGIC.computeVioletSlipStep
+            ? VIOLET_BEAST_LOGIC.computeVioletSlipStep(
+                normalizedMoveX,
+                normalizedMoveY,
+                currentSpeed,
+                gameState.violetSlipState,
+                onVioletStain,
+                1
+            )
+            : { vx: 0, vy: 0, phase: 0, active: false };
+        gameState.violetSlipState = slipInput;
+
+        if (slipInput.active) {
+            gameState.playerX += slipInput.vx;
+            gameState.playerY += slipInput.vy;
+            if (onVioletStain && Math.random() < 0.35 && typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+                const skidAng = Math.atan2(slipInput.vy, slipInput.vx) + Math.PI + (Math.random() - 0.5) * 0.9;
+                CANVAS_RENDER.spawnParticle({
+                    x: gameState.playerX,
+                    y: gameState.playerY,
+                    vx: Math.cos(skidAng) * (18 + Math.random() * 24),
+                    vy: Math.sin(skidAng) * (18 + Math.random() * 24),
+                    life: 0.28,
+                    size: 2.2 + Math.random() * 1.8,
+                    color: Math.random() < 0.5 ? '#51196b' : '#310a42'
+                });
             }
-            
+        } else if (moveX !== 0 || moveY !== 0) {
             gameState.playerX += normalizedMoveX * currentSpeed;
             gameState.playerY += normalizedMoveY * currentSpeed;
-            
-            if (gameState.rubbleEffectActive) {
-                gameState.playerX += gameState.rubbleDeviationX;
-                gameState.playerY += gameState.rubbleDeviationY;
-            }
-        } else {
-            if (gameState.rubbleEffectActive) {
-                gameState.playerX += gameState.rubbleDeviationX * 0.5;
-                gameState.playerY += gameState.rubbleDeviationY * 0.5;
-            }
+        }
+
+        if (gameState.rubbleEffectActive) {
+            const rubbleScale = (moveX !== 0 || moveY !== 0) ? 1.0 : 0.5;
+            gameState.playerX += gameState.rubbleDeviationX * rubbleScale;
+            gameState.playerY += gameState.rubbleDeviationY * rubbleScale;
         }
     }
     
@@ -2508,6 +2909,9 @@ function updatePlayerPosition() {
     } else if (gameState.isOnRubble) {
         borderColor = '#888888';
         filterStyle = 'drop-shadow(0 0 8px rgba(136,136,136,0.7))';
+    } else if (gameState.isInVioletAura || gameState.isOnVioletStain) {
+        borderColor = '#c77dff';
+        filterStyle = 'drop-shadow(0 0 10px rgba(157,78,221,0.9))';
     } else if (gameState.isInCorpse) {
         borderColor = '#ff6b9d';
         filterStyle = 'drop-shadow(0 0 10px rgba(255,107,157,0.9))';
@@ -2715,6 +3119,42 @@ function handleEnemyHit(enemy, amount, impactAngle) {
         return false;
     }
 
+    if (enemy.type === 'violet') {
+        enemy.hitsTaken += amount;
+        gameState.hits += amount;
+        const requiredHits = (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC)
+            ? VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.hitsRequired
+            : 50;
+        if (enemy.hitsTaken >= requiredHits) {
+            if (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.releaseAbsorbedBeastsForViolet) {
+                VIOLET_BEAST_LOGIC.releaseAbsorbedBeastsForViolet(enemy.id, gameState.enemies, enemy.x, enemy.y, 3.6);
+            }
+            const outerR = getEnemyOuterRadius(enemy);
+            createVioletDeathExplosion(enemy.x, enemy.y, outerR, impactAngle);
+            spawnPermanentVioletStains(enemy.x, enemy.y, outerR);
+            if (enemy.element) enemy.element.remove();
+            const scoreBonus = (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC)
+                ? VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.scoreValue
+                : 1200;
+            gameState.score += scoreBonus;
+            updateScoreDisplay();
+            gameState.violetHits = (gameState.violetHits || 0) + 1;
+            gameState.violetEnemiesCount = Math.max(0, (gameState.violetEnemiesCount || 0) - 1);
+            spawnAmmoPickup(
+                enemy.x,
+                enemy.y,
+                {
+                    shotgun: WEAPON_SYSTEM.SHOTGUN.cooldownShots,
+                    bazooka: WEAPON_SYSTEM.BAZOOKA.cooldownShots,
+                    minigun: WEAPON_SYSTEM.MINIGUN.cooldownShots
+                },
+                '#c77dff'
+            );
+            return true;
+        }
+        return false;
+    }
+
     // Otros tipos: solo acumulan daño (misma regla que tenía el juego antes)
     enemy.hitsTaken += amount;
     return false;
@@ -2858,6 +3298,11 @@ function updateEnemyAI(enemy, deltaTime) {
     // Si está en estado de merge (naranjas unidas), no aplicar IA: deja que el
     // sistema de merging siga moviéndola hacia el jugador.
     if (enemy.merging) return;
+    if (enemy.absorbedByVioletId) {
+        const host = gameState.enemies.find(v => v && v.id === enemy.absorbedByVioletId && !v.deadClass);
+        if (host) return;
+        enemy.absorbedByVioletId = null;
+    }
 
     const px = gameState.playerX;
     const py = gameState.playerY;
@@ -2993,6 +3438,191 @@ function updateEnemyAI(enemy, deltaTime) {
                 enemy.speedY *= 1.0;
             }
             break;
+
+        case 'violet': {
+            if (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.computeVioletBeastVelocity) {
+                const vel = VIOLET_BEAST_LOGIC.computeVioletBeastVelocity(enemy, px, py);
+                enemy.speedX = vel.vx;
+                enemy.speedY = vel.vy;
+            } else if (distance > 0) {
+                enemy.speedX = (dx / distance) * 0.72;
+                enemy.speedY = (dy / distance) * 0.72;
+            }
+            break;
+        }
+    }
+}
+
+function createVioletDeathExplosion(x, y, radius = 160, impactAngle = 0) {
+    if (window.SOUND_SYSTEM) {
+        SOUND_SYSTEM.play('organic_explosion', 0.85, 0.72 + Math.random() * 0.16);
+    }
+    if (gameContainer) {
+        gameContainer.classList.add('screen-shake');
+        setTimeout(() => gameContainer.classList.remove('screen-shake'), 420);
+    }
+    if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+        const particles = (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.createVioletExplosionParticles)
+            ? VIOLET_BEAST_LOGIC.createVioletExplosionParticles(x, y, radius, impactAngle)
+            : [];
+        for (let i = 0; i < particles.length; i++) {
+            CANVAS_RENDER.spawnParticle(particles[i]);
+        }
+    }
+}
+
+function spawnPermanentVioletStains(x, y, radius = 160) {
+    if (!window.gameState || !Array.isArray(gameState.stains)) return;
+    const stainsList = (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.createVioletDeathStains)
+        ? VIOLET_BEAST_LOGIC.createVioletDeathStains(x, y, radius)
+        : [];
+    const now = Date.now();
+    if (stainsList.length > 0) gameState.hasVioletStains = true;
+    for (let i = 0; i < stainsList.length; i++) {
+        const s = stainsList[i];
+        gameState.stains.push({
+            element: null,
+            type: 'violet',
+            x: s.x,
+            y: s.y,
+            size: s.size,
+            color: s.color,
+            opacity: s.opacity,
+            shape: s.shape,
+            createdAt: now
+        });
+    }
+}
+
+function showVioletPoisonIndicator(x, y, damage) {
+    if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+        for (let i = 0; i < 6; i++) {
+            const ang = Math.random() * Math.PI * 2;
+            const spd = 20 + Math.random() * 40;
+            CANVAS_RENDER.spawnParticle({
+                x, y,
+                vx: Math.cos(ang) * spd,
+                vy: Math.sin(ang) * spd,
+                life: 0.36,
+                size: 2.2 + Math.random() * 1.5,
+                color: '#c77dff'
+            });
+        }
+    }
+    if (!worldContainer) return;
+    const indicator = document.createElement('div');
+    indicator.className = 'directed-damage-indicator';
+    indicator.textContent = `-${damage}`;
+    indicator.style.cssText = `left:${x}px;top:${y - 18}px;color:#d08eff;`;
+    worldContainer.appendChild(indicator);
+    setTimeout(() => {
+        if (indicator.parentNode) indicator.remove();
+    }, 850);
+}
+
+const _violetAuraObsScratch = [];
+
+function updateVioletAuraAndEffects(activeEnemies) {
+    if (typeof VIOLET_BEAST_LOGIC === 'undefined') {
+        gameState.isInVioletAura = false;
+        return;
+    }
+    const now = Date.now();
+    let playerInsideAny = false;
+    const rayCount = VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.rayCount || 48;
+
+    for (let i = 0; i < activeEnemies.length; i++) {
+        const violet = activeEnemies[i];
+        if (!violet || violet.type !== 'violet' || violet.deadClass) continue;
+
+        const outerR = getEnemyOuterRadius(violet);
+        const coreR = getEnemyCollisionRadius(violet);
+        const nearbyObs = (typeof obstacleGrid !== 'undefined' && obstacleGrid && obstacleGrid.getNearbyObstacles)
+            ? obstacleGrid.getNearbyObstacles(violet.x, violet.y, outerR + 36, _violetAuraObsScratch)
+            : (gameState.obstacles || []);
+
+        const poly = VIOLET_BEAST_LOGIC.computeAdaptiveAuraPolygon(
+            violet.x,
+            violet.y,
+            outerR,
+            coreR,
+            nearbyObs,
+            rayCount
+        );
+        if (VIOLET_BEAST_LOGIC.blendAdaptiveAuraRadii) {
+            if (!Array.isArray(violet._auraOutScratch)) violet._auraOutScratch = [];
+            violet.auraRadii = VIOLET_BEAST_LOGIC.blendAdaptiveAuraRadii(
+                violet.auraRadii,
+                poly.radii,
+                coreR,
+                1,
+                violet._auraOutScratch
+            );
+        } else {
+            violet.auraRadii = poly.radii;
+        }
+
+        // Contar bestias actualmente absorbidas por esta Violeta y absorber nuevas dentro del aura adaptada
+        let absorbedCount = 0;
+        for (let k = 0; k < activeEnemies.length; k++) {
+            const other = activeEnemies[k];
+            if (other && other.absorbedByVioletId === violet.id && !other.deadClass && !other.merging) {
+                absorbedCount++;
+            }
+        }
+
+        if (!gameState.mergingEnemies && absorbedCount < (VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.maxAbsorbed || 8)) {
+            for (let k = 0; k < activeEnemies.length; k++) {
+                const candidate = activeEnemies[k];
+                if (!candidate || candidate.absorbedByVioletId) continue;
+                if (VIOLET_BEAST_LOGIC.canVioletAbsorbEnemy(violet, candidate, violet.auraRadii, absorbedCount)) {
+                    candidate.absorbedByVioletId = violet.id;
+                    candidate.absorbedAngle = Math.atan2(candidate.y - violet.y, candidate.x - violet.x);
+                    candidate.absorbedDist = Math.max(
+                        coreR + (candidate.radius || 10) + 6,
+                        Math.min(outerR * 0.72, Math.hypot(candidate.x - violet.x, candidate.y - violet.y))
+                    );
+                    absorbedCount++;
+                    if (absorbedCount >= (VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.maxAbsorbed || 8)) break;
+                }
+            }
+        }
+
+        if (!playerInsideAny && VIOLET_BEAST_LOGIC.isPointInsideAdaptiveAura(
+            gameState.playerX,
+            gameState.playerY,
+            violet.x,
+            violet.y,
+            violet.auraRadii,
+            outerR,
+            8
+        )) {
+            playerInsideAny = true;
+        }
+    }
+
+    gameState.isInVioletAura = playerInsideAny;
+
+    const invulnerable = Boolean(
+        gameState.blackTurboActive ||
+        (gameState.spawnInvulnerableUntil && now < gameState.spawnInvulnerableUntil)
+    );
+    const poisonInterval = VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.poisonTickMs || 500;
+    const poisonDmg = VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.poisonDamage || 1;
+
+    if (playerInsideAny && !invulnerable && gameState.gameActive && gameState.playerLives > 0 &&
+        now - (gameState.lastVioletPoisonAt || 0) >= poisonInterval) {
+        gameState.lastVioletPoisonAt = now;
+        gameState.playerLives -= poisonDmg;
+        gameState.pestilenceDamageReceived = (gameState.pestilenceDamageReceived || 0) + poisonDmg;
+        if (window.SOUND_SYSTEM) {
+            SOUND_SYSTEM.play('player_damage', 0.3, 0.88 + Math.random() * 0.16);
+        }
+        updateHealthBar();
+        showVioletPoisonIndicator(gameState.playerX, gameState.playerY, poisonDmg);
+        if (gameState.playerLives <= 0) {
+            endGame();
+        }
     }
 }
 
@@ -3359,6 +3989,8 @@ function updateEnemies(deltaTime) {
     
     detectObstacleCollisions();
     detectBorderCollisions();
+    updateVioletAuraAndEffects(activeEnemies);
+    if (!gameState.gameActive) return;
     
     for (let i = 0; i < activeEnemies.length; i++) {
         const enemy = activeEnemies[i];
@@ -3391,6 +4023,45 @@ function updateEnemies(deltaTime) {
         const collisionDistance = 12 + getEnemyCollisionRadius(enemy);
         
         if (dx * dx + dy * dy < collisionDistance * collisionDistance) {
+            if (enemy.type === 'violet') {
+                const now = Date.now();
+                if (now >= (enemy.nextContactDamageAt || 0)) {
+                    const spec = typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC
+                        ? VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC
+                        : { contactDamage: MAX_LIVES / 10, contactCooldownMs: 700 };
+                    const coreDmg = (typeof VIOLET_BEAST_LOGIC !== 'undefined' && typeof VIOLET_BEAST_LOGIC.computeVioletCoreContactDamage === 'function')
+                        ? VIOLET_BEAST_LOGIC.computeVioletCoreContactDamage(MAX_LIVES)
+                        : (MAX_LIVES / 10);
+                    enemy.nextContactDamageAt = now + (spec.contactCooldownMs || 700);
+                    gameState.playerLives -= coreDmg;
+                    if (gameState.playerLives <= 0.001) {
+                        gameState.playerLives = 0;
+                    }
+                    if (window.SOUND_SYSTEM) {
+                        SOUND_SYSTEM.play('player_damage', 0.55, 0.8 + Math.random() * 0.15);
+                    }
+                    updateHealthBar();
+                    if (player) {
+                        player.style.opacity = '0.5';
+                        setTimeout(() => {
+                            if (gameState.gameActive) player.style.opacity = '1';
+                        }, 220);
+                    }
+                    const dist = Math.hypot(dx, dy) || 1;
+                    const kbX = gameState.playerX + (dx / dist) * 28;
+                    const kbY = gameState.playerY + (dy / dist) * 28;
+                    if (typeof checkPlayerCollisionAtPosition === 'function') {
+                        const safeCheck = checkPlayerCollisionAtPosition(kbX, kbY, gameState.playerX, gameState.playerY);
+                        gameState.playerX = safeCheck.collided ? safeCheck.safeX : kbX;
+                        gameState.playerY = safeCheck.collided ? safeCheck.safeY : kbY;
+                    }
+                    if (gameState.playerLives <= 0) {
+                        endGame();
+                    }
+                }
+                break;
+            }
+
             if (enemy.type === 'blue') {
                 const now = Date.now();
                 if (now >= (enemy.nextContactDamageAt || 0)) {
@@ -3516,10 +4187,22 @@ function endGame() {
     gameState.bluePlayerActive = false;
     gameState.blueEnemiesCount = 0;
     gameState.lastBlueAlertAt = 0;
+    gameState.violetEnemiesCount = 0;
+    gameState.isInVioletAura = false;
+    gameState.isOnVioletStain = false;
+    gameState.violetSlipState = { vx: 0, vy: 0, phase: 0, active: false };
     gameState.acidSpits = [];
     gameState.acidPools = [];
+    if (gameState.homeBase) {
+        gameState.homeBase.recharging = false;
+        gameState.homeBase.soundActive = false;
+    }
     if (player) {
         player.classList.remove('black-turbo', 'blue-player', 'turbo-active');
+    }
+    
+    if (typeof cleanupExitTriangle === 'function') {
+        cleanupExitTriangle();
     }
     
     // SONIDO: Detener bucles en curso al morir para no bloquear voces y reproducir game_over
@@ -3531,6 +4214,8 @@ function endGame() {
             SOUND_SYSTEM.stop('turbo_on');
             SOUND_SYSTEM.stop('shot_machinegun');
             SOUND_SYSTEM.stop('shot_minigun');
+            SOUND_SYSTEM.stop('spawn_start');
+            SOUND_SYSTEM.stop('energy_recharge');
         }
         SOUND_SYSTEM.play('game_over', 0.6, 1.0);
     }
@@ -3769,7 +4454,20 @@ function detectIsolation() {
     }
 }
 
+function cleanupExitTriangle() {
+    if (typeof gameState === 'undefined' || !gameState || !gameState.exitTriangle) return;
+    const et = gameState.exitTriangle;
+    if (et.sound && et.sound.source && window.SOUND_SYSTEM) {
+        SOUND_SYSTEM.stopSource(et.sound.source);
+    }
+    if (et.element) {
+        try { et.element.remove(); } catch (_) {}
+    }
+    gameState.exitTriangle = null;
+}
+
 function triggerBubbleEvent(targetPoint) {
+    if (!gameState.gameStarted || !gameState.gameActive) return;
     if (gameState.exitTriangle) return; 
 
     // T7: Validar accesibilidad

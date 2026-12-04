@@ -32,6 +32,10 @@ const COOLDOWN_SYSTEM = {
         gameState.canShoot = false;
         gameState.isCooldownActive = true;
         gameState.cooldownWeaponType = weaponType;
+        if (typeof WEAPON_SYSTEM !== 'undefined' && WEAPON_SYSTEM) {
+            if (typeof WEAPON_SYSTEM.stopMachinegun === 'function') WEAPON_SYSTEM.stopMachinegun();
+            if (typeof WEAPON_SYSTEM.stopMinigun === 'function') WEAPON_SYSTEM.stopMinigun();
+        }
         
         // SONIDO: Enfriamiento
         if (window.SOUND_SYSTEM) SOUND_SYSTEM.play('cooldown', 0.5, 1.0);
