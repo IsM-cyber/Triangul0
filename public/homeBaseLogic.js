@@ -83,10 +83,67 @@
         };
     }
 
+    function isPointClearOfSolidObstacles(px, py, obstacles, clearance = 12) {
+        if (!Array.isArray(obstacles) || obstacles.length === 0) return true;
+        for (let i = 0; i < obstacles.length; i++) {
+            const o = obstacles[i];
+            if (!o || (!o.isBlack && !o.isBrick && !o.isDestructible)) continue;
+            if (
+                px + clearance >= o.left &&
+                px - clearance <= o.right &&
+                py + clearance >= o.top &&
+                py - clearance <= o.bottom
+            ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    function ensureSafeHomeBaseInRegion11(base, obstacles, regionWidth = 600, regionHeight = 600) {
+        const minX = regionWidth;
+        const maxX = regionWidth * 2;
+        const minY = regionHeight;
+        const maxY = regionHeight * 2;
+        const centerX = regionWidth * 1.5;
+        const centerY = regionHeight * 1.5;
+
+        const targetX = base && Number.isFinite(base.x) ? Number(base.x) : centerX;
+        const targetY = base && Number.isFinite(base.y) ? Number(base.y) : centerY;
+        const in11 =
+            targetX >= minX + 24 &&
+            targetX <= maxX - 24 &&
+            targetY >= minY + 24 &&
+            targetY <= maxY - 24;
+
+        if (in11 && isPointClearOfSolidObstacles(targetX, targetY, obstacles)) {
+            return { x: targetX, y: targetY };
+        }
+        if (isPointClearOfSolidObstacles(centerX, centerY, obstacles)) {
+            return { x: centerX, y: centerY };
+        }
+
+        for (let radius = 16; radius <= 256; radius += 16) {
+            const steps = 16;
+            for (let s = 0; s < steps; s++) {
+                const ang = (s / steps) * Math.PI * 2;
+                const cx = Math.min(maxX - 40, Math.max(minX + 40, centerX + Math.cos(ang) * radius));
+                const cy = Math.min(maxY - 40, Math.max(minY + 40, centerY + Math.sin(ang) * radius));
+                if (isPointClearOfSolidObstacles(cx, cy, obstacles)) {
+                    return { x: Math.round(cx * 100) / 100, y: Math.round(cy * 100) / 100 };
+                }
+            }
+        }
+
+        return { x: centerX, y: centerY };
+    }
+
     return {
         HOME_BASE_SPEC,
         getHomeBaseVertices,
         isPlayerOnHomeBase,
         stepHomeBaseRecharge,
+        isPointClearOfSolidObstacles,
+        ensureSafeHomeBaseInRegion11,
     };
 });

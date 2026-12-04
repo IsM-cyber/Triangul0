@@ -5,7 +5,11 @@ import {
   buildHydratedLoadState,
   buildSaveSnapshot,
   createInitialProfile,
+  createInitialWorldState,
+  CURRENT_SAVE_SCHEMA_VERSION,
   EMPTY_AMMO,
+  migrateProfileToLatestSchema,
+  resolveSafeRegion11HomeBase,
   START_SPAWN,
   validatePassword,
   validateUsername,
@@ -1562,6 +1566,96 @@ test('home base plays recargaEnergetica MP3 continuously while recharging and st
   updateHomeBase(0.1); // already at 99 -> stops recharge loop
   assert.equal(stops.length, 2);
   assert.equal(Boolean(activeSounds['energy_recharge']), false);
+});
+
+test('migrateProfileToLatestSchema upgrades legacy v1 saves into schemaVersion 2 with safe homeBase in region (1,1)', async () => {
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const { ensureSafeHomeBaseInRegion11 } = require('../../public/homeBaseLogic.js');
+
+  const initialWorld = createInitialWorldState('SEED-V2');
+  assert.equal(initialWorld.schemaVersion, CURRENT_SAVE_SCHEMA_VERSION);
+  assert.deepEqual(initialWorld.homeBase, { x: 900, y: 900 });
+
+  // Simulate an existing MongoDB v1 document saved far away in region (4, 2) without schemaVersion or homeBase
+  const legacyProfile = createInitialProfile('veteran', 'SEED-LEGACY');
+  delete (legacyProfile.world as unknown as Record<string, unknown>).schemaVersion;
+  delete (legacyProfile.world as unknown as Record<string, unknown>).homeBase;
+  legacyProfile.world.exploredRegions = ['1,1', '2,1', '3,1', '4,1', '4,2'];
+  legacyProfile.world.regionScales = { '1,1': 2, '4,2': 4 };
+  legacyProfile.world.centralRegionTemplate.obstacles = [
+    // Black block covering exact (900, 900) center in region (1,1)
+    { isBlack: true, isSlow: false, width: 30, height: 30, relX: 0.5, relY: 0.5 },
+  ];
+  legacyProfile.savedRun.hasSavedRun = true;
+  legacyProfile.savedRun.score = 8400;
+  legacyProfile.savedRun.currentLevel = 4;
+  legacyProfile.savedRun.ammoCount = { rifle: 12, shotgun: 3, machinegun: 20, sniper: 1, bazooka: 1, minigun: 350 };
+  legacyProfile.savedRun.spawn = { x: 2700, y: 1500, regionX: 4, regionY: 2 };
+
+  const firstMigration = migrateProfileToLatestSchema(legacyProfile);
+  assert.equal(firstMigration.changed, true);
+  assert.equal(firstMigration.profile.world.schemaVersion, CURRENT_SAVE_SCHEMA_VERSION);
+  assert.ok(firstMigration.profile.world.homeBase);
+  const migratedBase = firstMigration.profile.world.homeBase!;
+  // Must stay inside region (1,1) [600..1200] and move clear of the black obstacle at (900, 900)
+  assert.ok(migratedBase.x >= 624 && migratedBase.x <= 1176);
+  assert.ok(migratedBase.y >= 624 && migratedBase.y <= 1176);
+  assert.ok(Math.hypot(migratedBase.x - 900, migratedBase.y - 900) >= 16);
+  // Preserves saved spawn and progress untouched
+  assert.deepEqual(firstMigration.profile.savedRun.spawn, { x: 2700, y: 1500, regionX: 4, regionY: 2 });
+  assert.equal(firstMigration.profile.savedRun.score, 8400);
+
+  // Idempotent on second run (no redundant DB write)
+  const secondMigration = migrateProfileToLatestSchema(firstMigration.profile);
+  assert.equal(secondMigration.changed, false);
+
+  // Brick wall blocking (900, 900) is avoided when intact, and (900, 900) is valid again if those bricks are destroyed
+  const brickWorld = {
+    regionScales: { '1,1': 2 },
+    centralRegionTemplate: {
+      obstacles: [
+        {
+          isBlack: false,
+          isSlow: false,
+          isDestructible: true,
+          isBrickWall: true,
+          wallType: 'principal',
+          orientation: 'horizontal',
+          length: 80,
+          width: 80,
+          height: 4,
+          relX: 0.5,
+          relY: 0.5,
+        },
+      ],
+    },
+    destroyedBricks: [] as string[],
+    homeBase: null,
+  };
+  const aroundBrick = resolveSafeRegion11HomeBase(brickWorld);
+  assert.notDeepEqual(aroundBrick, { x: 900, y: 900 });
+
+  // Destroying all bricks of wall 0 frees (900, 900) again
+  brickWorld.destroyedBricks = Array.from({ length: 12 }, (_, idx) => `1,1:0:${idx}`);
+  const afterBrickDestroyed = resolveSafeRegion11HomeBase(brickWorld);
+  assert.deepEqual(afterBrickDestroyed, { x: 900, y: 900 });
+
+  // Hydrating an unmigrated legacy profile yields schemaVersion 2 + homeBase in (1,1)
+  const hydrated = buildHydratedLoadState(legacyProfile);
+  assert.equal(hydrated.schemaVersion, CURRENT_SAVE_SCHEMA_VERSION);
+  assert.deepEqual(hydrated.homeBase, migratedBase);
+
+  // Client ensureSafeHomeBaseInRegion11 moves base off a newly loaded obstacle in (1,1)
+  const clientSafe = ensureSafeHomeBaseInRegion11(
+    { x: 900, y: 900 },
+    [{ isBlack: true, left: 870, right: 930, top: 870, bottom: 930 }],
+    600,
+    600,
+  );
+  assert.ok(clientSafe.x >= 624 && clientSafe.x <= 1176);
+  assert.ok(clientSafe.y >= 624 && clientSafe.y <= 1176);
+  assert.ok(Math.hypot(clientSafe.x - 900, clientSafe.y - 900) > 20);
 });
 
 

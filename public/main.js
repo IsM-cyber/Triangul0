@@ -163,6 +163,7 @@
 
         // Estado inicial completo - expose on window for touch controls
         window.gameState = gameState = {
+            schemaVersion: (hydratedSave && Number(hydratedSave.schemaVersion)) || 2,
             seed: (hydratedSave && hydratedSave.seed) || `T0-${Date.now().toString(36)}`,
             playerX: spawnTargetX,
             playerY: spawnTargetY,
@@ -440,13 +441,32 @@
         const baseRadius = (typeof HOME_BASE_LOGIC !== 'undefined' && HOME_BASE_LOGIC.HOME_BASE_SPEC)
             ? HOME_BASE_LOGIC.HOME_BASE_SPEC.triggerRadius
             : 9;
+        const isFreshWorldRun =
+            !hydratedSave ||
+            (hydratedSave.exploredRegions &&
+                hydratedSave.exploredRegions.length <= 1 &&
+                (!hydratedSave.centralRegionTemplate ||
+                    !Array.isArray(hydratedSave.centralRegionTemplate.obstacles) ||
+                    hydratedSave.centralRegionTemplate.obstacles.length === 0));
         let baseOrigin;
-        if (hydratedSave && hydratedSave.homeBase && Number.isFinite(hydratedSave.homeBase.x) && Number.isFinite(hydratedSave.homeBase.y)) {
-            baseOrigin = { x: Number(hydratedSave.homeBase.x), y: Number(hydratedSave.homeBase.y) };
-        } else if (!hydratedSave) {
+        if (isFreshWorldRun && spawnRegionX === 1 && spawnRegionY === 1) {
             baseOrigin = { x: safePosition.x, y: safePosition.y };
+        } else if (hydratedSave && hydratedSave.homeBase && Number.isFinite(hydratedSave.homeBase.x) && Number.isFinite(hydratedSave.homeBase.y)) {
+            baseOrigin = { x: Number(hydratedSave.homeBase.x), y: Number(hydratedSave.homeBase.y) };
         } else {
-            baseOrigin = findSafeStartPosition(900, 900);
+            baseOrigin = { x: 900, y: 900 };
+        }
+        if (
+            isRegionLoaded(1, 1) &&
+            typeof HOME_BASE_LOGIC !== 'undefined' &&
+            typeof HOME_BASE_LOGIC.ensureSafeHomeBaseInRegion11 === 'function'
+        ) {
+            baseOrigin = HOME_BASE_LOGIC.ensureSafeHomeBaseInRegion11(
+                baseOrigin,
+                gameState.obstacles,
+                REGION_WIDTH,
+                REGION_HEIGHT
+            );
         }
         gameState.homeBase = {
             x: baseOrigin.x,
@@ -1017,6 +1037,7 @@
                 ? Array.from(gameState.destroyedBricks).slice(0, 10000)
                 : [];
         return {
+            schemaVersion: gameState.schemaVersion || 2,
             seed: gameState.seed || 'T0-DEFAULT',
             exploredRegions: Array.from(exploredSet),
             regionScales: Object.fromEntries(regionState.regionScales || []),

@@ -4,6 +4,7 @@ import {
   buildSaveSnapshot,
   createEmptyRunState,
   createInitialWorldState,
+  migrateProfileToLatestSchema,
   validatePassword,
   validateUsername,
 } from '../shared/saveRules.ts';
@@ -146,6 +147,15 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
   }
 }
 
+async function ensureMigratedUser(user: StoredUserRecord): Promise<StoredUserRecord> {
+  const { profile, changed } = migrateProfileToLatestSchema(user);
+  if (!changed) {
+    return user;
+  }
+  const updated = await updateUserGameState(user.id, profile.world, profile.savedRun);
+  return updated ?? profile;
+}
+
 export function createApiApp(): express.Express {
   const app = express();
   app.set('trust proxy', 1);
@@ -218,12 +228,13 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      const token = signAuthToken({ sub: existing.id, username: existing.username });
+      const syncedUser = await ensureMigratedUser(existing);
+      const token = signAuthToken({ sub: syncedUser.id, username: syncedUser.username });
       setSessionCookie(req, res, token);
 
       res.json({
         token,
-        user: sanitizePublicProfile(existing),
+        user: sanitizePublicProfile(syncedUser),
       });
     } catch (err) {
       next(err);
@@ -263,19 +274,25 @@ export function createApiApp(): express.Express {
         res.json({ authenticated: false, user: null });
         return;
       }
+      const syncedUser = await ensureMigratedUser(user);
       res.json({
         authenticated: true,
-        user: sanitizePublicProfile(user),
+        user: sanitizePublicProfile(syncedUser),
       });
     } catch (err) {
       next(err);
     }
   });
 
-  app.get('/api/me', requireAuth, (req: AuthedRequest, res) => {
-    res.json({
-      user: sanitizePublicProfile(req.authUser!),
-    });
+  app.get('/api/me', requireAuth, async (req: AuthedRequest, res, next) => {
+    try {
+      const syncedUser = await ensureMigratedUser(req.authUser!);
+      res.json({
+        user: sanitizePublicProfile(syncedUser),
+      });
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.post('/api/save', requireAuth, async (req: AuthedRequest, res, next) => {

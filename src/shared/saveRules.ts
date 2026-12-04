@@ -50,7 +50,10 @@ export interface PersistedStain {
   grayValue?: number;
 }
 
+export const CURRENT_SAVE_SCHEMA_VERSION = 2;
+
 export interface PersistedWorldState {
+  schemaVersion?: number;
   seed: string;
   exploredRegions: string[];
   regionScales: Record<string, number>;
@@ -196,6 +199,7 @@ export function createEmptyRunState(): PersistedRunState {
 
 export function createInitialWorldState(seed?: string): PersistedWorldState {
   return {
+    schemaVersion: CURRENT_SAVE_SCHEMA_VERSION,
     seed: seed && typeof seed === 'string' && seed.trim() ? seed.trim().slice(0, 64) : generateWorldSeed(),
     exploredRegions: ['1,1'],
     regionScales: {},
@@ -204,6 +208,7 @@ export function createInitialWorldState(seed?: string): PersistedWorldState {
     centralRegionTemplate: { obstacles: [] },
     permanentStains: [],
     destroyedBricks: [],
+    homeBase: { x: START_SPAWN.x, y: START_SPAWN.y },
   };
 }
 
@@ -396,6 +401,157 @@ function sanitizeSpawnPoint(raw: Record<string, unknown>): SpawnPoint {
   };
 }
 
+interface RectBounds {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+const REGION_SIZE = 600;
+const REGION_11_MIN_X = REGION_SIZE;
+const REGION_11_MAX_X = REGION_SIZE * 2;
+const REGION_11_MIN_Y = REGION_SIZE;
+const REGION_11_MAX_Y = REGION_SIZE * 2;
+const HOME_BASE_CLEARANCE = 14;
+
+function isPointInsideRegion11(x: number, y: number, margin = 24): boolean {
+  return (
+    x >= REGION_11_MIN_X + margin &&
+    x <= REGION_11_MAX_X - margin &&
+    y >= REGION_11_MIN_Y + margin &&
+    y <= REGION_11_MAX_Y - margin
+  );
+}
+
+function collectRegion11SolidRects(
+  obstacles: CentralObstacleTemplate[],
+  scaleFactor: number,
+  destroyedBricks: string[],
+): RectBounds[] {
+  const rects: RectBounds[] = [];
+  const destroyedSet = new Set(destroyedBricks);
+
+  for (let wallIndex = 0; wallIndex < obstacles.length; wallIndex++) {
+    const obs = obstacles[wallIndex];
+    if (!obs) continue;
+
+    if (obs.isBlack) {
+      const cx = REGION_11_MIN_X + obs.relX * REGION_SIZE;
+      const cy = REGION_11_MIN_Y + obs.relY * REGION_SIZE;
+      const hw = (obs.width * scaleFactor) / 2;
+      const hh = (obs.height * scaleFactor) / 2;
+      rects.push({
+        left: cx - hw,
+        right: cx + hw,
+        top: cy - hh,
+        bottom: cy + hh,
+      });
+      continue;
+    }
+
+    if (obs.isBrickWall) {
+      const isPrincipal = obs.wallType === 'principal' || Boolean(obs.isPrincipal);
+      const isHorizontal = obs.orientation !== 'vertical';
+      const brickW = (isHorizontal ? 8 : isPrincipal ? 4 : 2) * scaleFactor;
+      const brickH = (isHorizontal ? (isPrincipal ? 4 : 2) : 8) * scaleFactor;
+      const wallCenterX = REGION_11_MIN_X + obs.relX * REGION_SIZE;
+      const wallCenterY = REGION_11_MIN_Y + obs.relY * REGION_SIZE;
+      const scaledLength = (typeof obs.length === 'number' && Number.isFinite(obs.length) ? obs.length : 60) * scaleFactor;
+      const stepSize = isHorizontal ? brickW : brickH;
+      const brickCount = Math.max(1, Math.ceil(scaledLength / Math.max(1, stepSize)));
+      const actualLength = brickCount * stepSize;
+
+      for (let brickIndex = 0; brickIndex < brickCount; brickIndex++) {
+        if (destroyedSet.has(`1,1:${wallIndex}:${brickIndex}`)) continue;
+        const bx = isHorizontal
+          ? wallCenterX - actualLength / 2 + brickIndex * brickW + brickW / 2
+          : wallCenterX;
+        const by = isHorizontal
+          ? wallCenterY
+          : wallCenterY - actualLength / 2 + brickIndex * brickH + brickH / 2;
+        rects.push({
+          left: bx - brickW / 2,
+          right: bx + brickW / 2,
+          top: by - brickH / 2,
+          bottom: by + brickH / 2,
+        });
+      }
+    }
+  }
+
+  return rects;
+}
+
+function isClearOfRects(x: number, y: number, rects: RectBounds[], clearance = HOME_BASE_CLEARANCE): boolean {
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i];
+    if (
+      x + clearance >= r.left &&
+      x - clearance <= r.right &&
+      y + clearance >= r.top &&
+      y - clearance <= r.bottom
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function resolveSafeRegion11HomeBase(world: {
+  regionScales?: Record<string, number>;
+  centralRegionTemplate?: { obstacles?: CentralObstacleTemplate[] };
+  destroyedBricks?: string[];
+  homeBase?: { x: number; y: number } | null;
+}): { x: number; y: number } {
+  const rawScale = world.regionScales?.['1,1'];
+  const scaleFactor =
+    typeof rawScale === 'number' && Number.isFinite(rawScale) && rawScale >= 0.4 && rawScale <= 20
+      ? rawScale
+      : 2.0;
+  const obstacles = Array.isArray(world.centralRegionTemplate?.obstacles)
+    ? world.centralRegionTemplate!.obstacles!
+    : [];
+  const destroyedBricks = Array.isArray(world.destroyedBricks) ? world.destroyedBricks : [];
+  const solidRects = collectRegion11SolidRects(obstacles, scaleFactor, destroyedBricks);
+
+  if (
+    world.homeBase &&
+    typeof world.homeBase.x === 'number' &&
+    Number.isFinite(world.homeBase.x) &&
+    typeof world.homeBase.y === 'number' &&
+    Number.isFinite(world.homeBase.y)
+  ) {
+    const px = Number(world.homeBase.x.toFixed(2));
+    const py = Number(world.homeBase.y.toFixed(2));
+    if (isPointInsideRegion11(px, py) && isClearOfRects(px, py, solidRects)) {
+      return { x: px, y: py };
+    }
+  }
+
+  if (isClearOfRects(START_SPAWN.x, START_SPAWN.y, solidRects)) {
+    return { x: START_SPAWN.x, y: START_SPAWN.y };
+  }
+
+  for (let radius = 16; radius <= 256; radius += 16) {
+    const steps = 16;
+    for (let s = 0; s < steps; s++) {
+      const ang = (s / steps) * Math.PI * 2;
+      const cx = Number(
+        Math.min(REGION_11_MAX_X - 40, Math.max(REGION_11_MIN_X + 40, START_SPAWN.x + Math.cos(ang) * radius)).toFixed(2),
+      );
+      const cy = Number(
+        Math.min(REGION_11_MAX_Y - 40, Math.max(REGION_11_MIN_Y + 40, START_SPAWN.y + Math.sin(ang) * radius)).toFixed(2),
+      );
+      if (isClearOfRects(cx, cy, solidRects)) {
+        return { x: cx, y: cy };
+      }
+    }
+  }
+
+  return { x: START_SPAWN.x, y: START_SPAWN.y };
+}
+
 function sanitizeWorldState(raw: Record<string, unknown>, existingWorld?: PersistedWorldState): PersistedWorldState {
   const rawOrigin = raw.decompressionOrigin as Record<string, unknown> | null | undefined;
   const decompressionOrigin =
@@ -444,6 +600,7 @@ function sanitizeWorldState(raw: Record<string, unknown>, existingWorld?: Persis
     destroyedBrickSet.add(k);
     if (destroyedBrickSet.size >= 10000) break;
   }
+  const destroyedBricks = Array.from(destroyedBrickSet);
 
   const seed =
     typeof raw.seed === 'string' && raw.seed.trim()
@@ -451,7 +608,7 @@ function sanitizeWorldState(raw: Record<string, unknown>, existingWorld?: Persis
       : existingWorld?.seed ?? generateWorldSeed();
 
   const rawHomeBase = raw.homeBase as Record<string, unknown> | null | undefined;
-  const homeBase =
+  const parsedIncomingHomeBase =
     rawHomeBase &&
     typeof rawHomeBase === 'object' &&
     typeof rawHomeBase.x === 'number' &&
@@ -464,7 +621,15 @@ function sanitizeWorldState(raw: Record<string, unknown>, existingWorld?: Persis
         }
       : existingWorld?.homeBase ?? null;
 
+  const homeBase = resolveSafeRegion11HomeBase({
+    regionScales: mergedScales,
+    centralRegionTemplate: finalTemplate,
+    destroyedBricks,
+    homeBase: parsedIncomingHomeBase,
+  });
+
   return {
+    schemaVersion: CURRENT_SAVE_SCHEMA_VERSION,
     seed,
     exploredRegions: explored,
     regionScales: mergedScales,
@@ -472,8 +637,90 @@ function sanitizeWorldState(raw: Record<string, unknown>, existingWorld?: Persis
     decompressionOrigin,
     centralRegionTemplate: finalTemplate,
     permanentStains,
-    destroyedBricks: Array.from(destroyedBrickSet),
-    ...(homeBase ? { homeBase } : {}),
+    destroyedBricks,
+    homeBase,
+  };
+}
+
+/**
+ * Automatically upgrades legacy persisted profiles to the latest save schema version
+ * without discarding exploration, stains, ammo, or player spawn coordinates.
+ */
+export function migrateProfileToLatestSchema<T extends PersistedUserProfile>(
+  profile: T,
+): { profile: T; changed: boolean } {
+  const existingWorld = (profile.world ?? {}) as PersistedWorldState;
+  const existingVersion =
+    typeof existingWorld.schemaVersion === 'number' && Number.isFinite(existingWorld.schemaVersion)
+      ? existingWorld.schemaVersion
+      : 1;
+
+  const hasValidExistingBase =
+    Boolean(existingWorld.homeBase) &&
+    typeof existingWorld.homeBase!.x === 'number' &&
+    Number.isFinite(existingWorld.homeBase!.x) &&
+    typeof existingWorld.homeBase!.y === 'number' &&
+    Number.isFinite(existingWorld.homeBase!.y) &&
+    isPointInsideRegion11(existingWorld.homeBase!.x, existingWorld.homeBase!.y);
+
+  const hasMissingArrays =
+    !Array.isArray(existingWorld.exploredRegions) ||
+    !existingWorld.exploredRegions.includes('1,1') ||
+    !Array.isArray(existingWorld.permanentStains) ||
+    !Array.isArray(existingWorld.destroyedBricks);
+
+  if (existingVersion >= CURRENT_SAVE_SCHEMA_VERSION && hasValidExistingBase && !hasMissingArrays) {
+    return { profile, changed: false };
+  }
+
+  const exploredRegions = sanitizeExploredRegions(existingWorld.exploredRegions);
+  const regionScales = sanitizeRegionScales(existingWorld.regionScales);
+  const centralRegionTemplate = sanitizeCentralTemplate(existingWorld.centralRegionTemplate);
+  const permanentStains = Array.isArray(existingWorld.permanentStains)
+    ? sanitizePermanentStains(existingWorld.permanentStains)
+    : [];
+  const destroyedBricks = sanitizeDestroyedBricks(existingWorld.destroyedBricks);
+
+  const homeBase = resolveSafeRegion11HomeBase({
+    regionScales,
+    centralRegionTemplate,
+    destroyedBricks,
+    homeBase: existingWorld.homeBase ?? null,
+  });
+
+  const nextWorld: PersistedWorldState = {
+    schemaVersion: CURRENT_SAVE_SCHEMA_VERSION,
+    seed:
+      typeof existingWorld.seed === 'string' && existingWorld.seed.trim()
+        ? existingWorld.seed.trim().slice(0, 64)
+        : generateWorldSeed(),
+    exploredRegions,
+    regionScales,
+    decompressionMode: Boolean(existingWorld.decompressionMode),
+    decompressionOrigin: existingWorld.decompressionOrigin ?? null,
+    centralRegionTemplate,
+    permanentStains,
+    destroyedBricks,
+    homeBase,
+  };
+
+  const existingRun = (profile.savedRun ?? createEmptyRunState()) as PersistedRunState;
+  const nextRun: PersistedRunState = {
+    ...createEmptyRunState(),
+    ...existingRun,
+    spawn: existingRun.spawn ? { ...existingRun.spawn } : { ...START_SPAWN },
+    ammoCount: sanitizeAmmoCount(existingRun.ammoCount),
+    blueHits: existingRun.blueHits ?? 0,
+    violetHits: existingRun.violetHits ?? 0,
+  };
+
+  return {
+    profile: {
+      ...profile,
+      world: nextWorld,
+      savedRun: nextRun,
+    },
+    changed: true,
   };
 }
 
@@ -570,55 +817,57 @@ export function buildGameOverWorldSave(
  * Preserves saved spawn & ammoCount on manual save; starts at (900, 900) with zeroed ammo after Game Over.
  */
 export function buildHydratedLoadState(profile: PersistedUserProfile) {
-  const spawn = profile.savedRun.spawn
-    ? { ...profile.savedRun.spawn }
+  const { profile: latest } = migrateProfileToLatestSchema(profile);
+  const spawn = latest.savedRun.spawn
+    ? { ...latest.savedRun.spawn }
     : { ...START_SPAWN };
-  const ammo = profile.savedRun.ammoCount
-    ? sanitizeAmmoCount(profile.savedRun.ammoCount)
+  const ammo = latest.savedRun.ammoCount
+    ? sanitizeAmmoCount(latest.savedRun.ammoCount)
     : { ...EMPTY_AMMO };
 
   return {
-    seed: profile.world.seed,
-    exploredRegions: [...profile.world.exploredRegions],
-    regionScales: { ...profile.world.regionScales },
-    decompressionMode: profile.world.decompressionMode,
-    decompressionOrigin: profile.world.decompressionOrigin
-      ? { ...profile.world.decompressionOrigin }
+    schemaVersion: latest.world.schemaVersion ?? CURRENT_SAVE_SCHEMA_VERSION,
+    seed: latest.world.seed,
+    exploredRegions: [...latest.world.exploredRegions],
+    regionScales: { ...latest.world.regionScales },
+    decompressionMode: latest.world.decompressionMode,
+    decompressionOrigin: latest.world.decompressionOrigin
+      ? { ...latest.world.decompressionOrigin }
       : null,
     centralRegionTemplate: {
-      obstacles: profile.world.centralRegionTemplate.obstacles.map((o) => ({ ...o })),
+      obstacles: latest.world.centralRegionTemplate.obstacles.map((o) => ({ ...o })),
     },
-    permanentStains: Array.isArray(profile.world.permanentStains)
-      ? profile.world.permanentStains.map((s) => ({ ...s }))
+    permanentStains: Array.isArray(latest.world.permanentStains)
+      ? latest.world.permanentStains.map((s) => ({ ...s }))
       : [],
-    destroyedBricks: Array.isArray(profile.world.destroyedBricks)
-      ? [...profile.world.destroyedBricks]
+    destroyedBricks: Array.isArray(latest.world.destroyedBricks)
+      ? [...latest.world.destroyedBricks]
       : [],
-    homeBase: profile.world.homeBase ? { ...profile.world.homeBase } : null,
+    homeBase: latest.world.homeBase ? { ...latest.world.homeBase } : { x: START_SPAWN.x, y: START_SPAWN.y },
     spawn,
     ammoCount: ammo,
-    score: profile.savedRun.score,
-    hits: profile.savedRun.hits,
-    wallsDestroyed: profile.savedRun.wallsDestroyed,
-    specialHits: profile.savedRun.specialHits,
-    greenHits: profile.savedRun.greenHits,
-    blueHits: profile.savedRun.blueHits ?? 0,
-    violetHits: profile.savedRun.violetHits ?? 0,
-    pestilenceDamageReceived: profile.savedRun.pestilenceDamageReceived,
-    splashDamageReceived: profile.savedRun.splashDamageReceived,
-    tentacleDamageReceived: profile.savedRun.tentacleDamageReceived,
-    tentaclesDestroyed: profile.savedRun.tentaclesDestroyed,
-    rifleShots: profile.savedRun.rifleShots,
-    shotgunShots: profile.savedRun.shotgunShots,
-    machinegunShots: profile.savedRun.machinegunShots,
-    minigunShots: profile.savedRun.minigunShots,
-    currentLevel: profile.savedRun.currentLevel,
-    previousLevel: profile.savedRun.previousLevel,
-    maxLevelReached: profile.savedRun.maxLevelReached,
-    playerLives: profile.savedRun.playerLives > 0 ? profile.savedRun.playerLives : 99,
-    turboCurrent: profile.savedRun.turboCurrent,
-    currentWeaponId: profile.savedRun.currentWeaponId,
-    blackTurboActive: profile.savedRun.blackTurboActive,
-    bluePlayerActive: Boolean(profile.savedRun.bluePlayerActive),
+    score: latest.savedRun.score,
+    hits: latest.savedRun.hits,
+    wallsDestroyed: latest.savedRun.wallsDestroyed,
+    specialHits: latest.savedRun.specialHits,
+    greenHits: latest.savedRun.greenHits,
+    blueHits: latest.savedRun.blueHits ?? 0,
+    violetHits: latest.savedRun.violetHits ?? 0,
+    pestilenceDamageReceived: latest.savedRun.pestilenceDamageReceived,
+    splashDamageReceived: latest.savedRun.splashDamageReceived,
+    tentacleDamageReceived: latest.savedRun.tentacleDamageReceived,
+    tentaclesDestroyed: latest.savedRun.tentaclesDestroyed,
+    rifleShots: latest.savedRun.rifleShots,
+    shotgunShots: latest.savedRun.shotgunShots,
+    machinegunShots: latest.savedRun.machinegunShots,
+    minigunShots: latest.savedRun.minigunShots,
+    currentLevel: latest.savedRun.currentLevel,
+    previousLevel: latest.savedRun.previousLevel,
+    maxLevelReached: latest.savedRun.maxLevelReached,
+    playerLives: latest.savedRun.playerLives > 0 ? latest.savedRun.playerLives : 99,
+    turboCurrent: latest.savedRun.turboCurrent,
+    currentWeaponId: latest.savedRun.currentWeaponId,
+    blackTurboActive: latest.savedRun.blackTurboActive,
+    bluePlayerActive: Boolean(latest.savedRun.bluePlayerActive),
   };
 }

@@ -671,12 +671,12 @@ export const CATALOG_ITEMS: CatalogItem[] = [
     subtitle: 'Gemelo blanco + 3 balizas rojas',
     accentHex: '#ffffff',
     metrics: {
-      density: '1 en spawn inicial (persistente)',
+      density: '1 en sector (1,1) (schema v2)',
       size: '16×16 + 1px · r precisión 9 px',
       health: '1.03 HP/s (pulso baliza)',
       solid: 'No (zona de recarga)',
     },
-    special: 'Triángulo blanco con periferia +1px y 3 balizas rojas de parpadeo lento constante (0.0065 rad/ms). Al centrarse dentro (r <= 9 px) recarga energía al ritmo lento de las balizas con partículas rojas y audio continuo recargaEnergetica.',
+    special: 'Triángulo blanco con periferia +1px, 3 balizas rojas lentas (0.0065 rad/ms) e indicador direccional en el minimapa cuando estás lejos. Al centrarse (r <= 9 px) recarga energía al ritmo lento de las balizas con partículas rojas y audio recargaEnergetica; partidas viejas migran automáticamente a (1,1) en schema v2.',
   },
 ];
 
@@ -925,7 +925,7 @@ export const MATRICES: MatrixDefinition[] = [
       { rowId: 'sub_isol', colId: 'sc_beast', label: 'Cadena a Azules', shortValue: 'Turbo Negro → Azul', tone: 'lethal', detail: 'Turbo Negro → Jugador Azul → Spawn de 10 bestiAzul + Descompresión.' },
       { rowId: 'sub_isol', colId: 'sc_player', label: 'Spawnea Salida', shortValue: 'exitTriangle 24px', tone: 'bypass', detail: 'Genera triángulo negro con radar sonoro para escapar.' },
 
-      { rowId: 'sub_home', colId: 'sc_brick', label: 'Zona despejada', shortValue: 'Spawn seguro', tone: 'neutral', detail: 'Se fija en el punto seguro inicial y persiste entre guardados.' },
+      { rowId: 'sub_home', colId: 'sc_brick', label: 'Migración (1,1)', shortValue: 'Schema v2 seguro', tone: 'neutral', detail: 'Se fija en punto libre de muros/bloques de (1,1); partidas antiguas sin base migran solas a (1,1) al iniciar sesión.' },
       { rowId: 'sub_home', colId: 'sc_slow', label: 'Independiente', shortValue: 'No afecta recarga', tone: 'neutral', detail: 'No altera el ritmo de parpadeo ni de recuperación.' },
       { rowId: 'sub_home', colId: 'sc_corpse', label: 'Sin conflicto', shortValue: '—', tone: 'neutral', detail: 'La recarga funciona salvo si el jugador ya murió (0 vida).' },
       { rowId: 'sub_home', colId: 'sc_beast', label: 'Sin inmunidad', shortValue: 'Peligro activo', tone: 'damage', detail: 'La base recarga energía pero no vuelve inmune frente a bestias cercanas.' },

@@ -427,11 +427,11 @@ let minimapPlayerEl = null;      // div del indicador del jugador (se mueve a ma
         ctx.lineWidth = 1;
         ctx.stroke();
 
-        // Home Base marker (white triangle with red tip accent)
+        // Home Base marker (white triangle with red tip accent; clamps directionally to edge when far away)
         if (gameState.homeBase) {
             const bx = MINIMAP_CENTER + (gameState.homeBase.x - px) * MINIMAP_SCALE;
             const by = MINIMAP_CENTER + (gameState.homeBase.y - py) * MINIMAP_SCALE;
-            if (bx >= -5 && bx <= MINIMAP_SIZE + 5 && by >= -5 && by <= MINIMAP_SIZE + 5) {
+            if (bx >= 4 && bx <= MINIMAP_SIZE - 4 && by >= 4 && by <= MINIMAP_SIZE - 4) {
                 ctx.fillStyle = '#ffffff';
                 ctx.beginPath();
                 ctx.moveTo(bx, by - 4);
@@ -441,6 +441,29 @@ let minimapPlayerEl = null;      // div del indicador del jugador (se mueve a ma
                 ctx.fill();
                 ctx.fillStyle = '#ff1e38';
                 ctx.fillRect(bx - 0.75, by - 4.5, 1.5, 1.5);
+            } else {
+                const dx = bx - MINIMAP_CENTER;
+                const dy = by - MINIMAP_CENTER;
+                const maxComp = Math.max(Math.abs(dx), Math.abs(dy), 1);
+                const halfSpan = MINIMAP_CENTER - 6;
+                const mx = MINIMAP_CENTER + (dx / maxComp) * halfSpan;
+                const my = MINIMAP_CENTER + (dy / maxComp) * halfSpan;
+                const ang = Math.atan2(dy, dx);
+                ctx.save();
+                ctx.translate(mx, my);
+                ctx.rotate(ang + Math.PI / 2);
+                ctx.fillStyle = '#ffffff';
+                ctx.beginPath();
+                ctx.moveTo(0, -4.5);
+                ctx.lineTo(3.5, 3);
+                ctx.lineTo(-3.5, 3);
+                ctx.closePath();
+                ctx.fill();
+                ctx.fillStyle = '#ff1e38';
+                ctx.beginPath();
+                ctx.arc(0, -4.5, 1.4, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
             }
         }
 

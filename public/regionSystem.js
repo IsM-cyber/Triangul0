@@ -50,6 +50,25 @@ function loadRegion(regionX, regionY) {
     }
     
     createRegionContent(regionX, regionY);
+
+    if (
+        regionX === 1 &&
+        regionY === 1 &&
+        typeof gameState !== 'undefined' &&
+        gameState &&
+        gameState.homeBase &&
+        typeof HOME_BASE_LOGIC !== 'undefined' &&
+        typeof HOME_BASE_LOGIC.ensureSafeHomeBaseInRegion11 === 'function'
+    ) {
+        const safeBase = HOME_BASE_LOGIC.ensureSafeHomeBaseInRegion11(
+            gameState.homeBase,
+            gameState.obstacles,
+            REGION_WIDTH,
+            REGION_HEIGHT
+        );
+        gameState.homeBase.x = safeBase.x;
+        gameState.homeBase.y = safeBase.y;
+    }
 }
 
 function getScaleFactorForRegion(regionX, regionY) {
