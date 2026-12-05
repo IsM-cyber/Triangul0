@@ -772,8 +772,10 @@
             }
             const rect = cachedGameContainerRect || gameContainer.getBoundingClientRect();
             const scale = cachedViewportScale || (Math.max(window.innerWidth, window.innerHeight) / 600 * 1.15);
-            gameState.mouseX = (e.clientX - rect.left) / scale;
-            gameState.mouseY = (e.clientY - rect.top) / scale;
+            const innerLeft = rect.left + (gameContainer.clientLeft || 0) * scale;
+            const innerTop = rect.top + (gameContainer.clientTop || 0) * scale;
+            gameState.mouseX = (e.clientX - innerLeft) / scale;
+            gameState.mouseY = (e.clientY - innerTop) / scale;
             if (cursor) cursor.style.cssText = `left:${gameState.mouseX}px;top:${gameState.mouseY}px;display:block`;
         });
     
@@ -788,8 +790,10 @@
                     const touch = e.touches[0];
                     const rect = cachedGameContainerRect || gameContainer.getBoundingClientRect();
                     const scale = cachedViewportScale || (Math.max(window.innerWidth, window.innerHeight) / 600 * 1.15);
-                    gameState.mouseX = (touch.clientX - rect.left) / scale;
-                    gameState.mouseY = (touch.clientY - rect.top) / scale;
+                    const innerLeft = rect.left + (gameContainer.clientLeft || 0) * scale;
+                    const innerTop = rect.top + (gameContainer.clientTop || 0) * scale;
+                    gameState.mouseX = (touch.clientX - innerLeft) / scale;
+                    gameState.mouseY = (touch.clientY - innerTop) / scale;
                     if (cursor) cursor.style.cssText = `left:${gameState.mouseX}px;top:${gameState.mouseY}px;display:block`;
                 }
             }, { passive: true });

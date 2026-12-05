@@ -13,6 +13,16 @@ async function startServer(): Promise<void> {
   const app = createApiApp();
   const isProd = process.env.NODE_ENV === 'production';
 
+  const sendZipIfPresent = (_req: express.Request, res: express.Response) => {
+    const zipPath = path.resolve(__dirname, 'Triangul0.zip');
+    if (fs.existsSync(zipPath)) {
+      res.download(zipPath, 'Triangul0.zip');
+    } else {
+      res.status(404).send('Archivo Triangul0.zip no encontrado');
+    }
+  };
+  app.get(['/Triangul0.zip', '/triangul0.zip'], sendZipIfPresent);
+
   if (!isProd) {
     app.get(['/tabla-maestra', '/tabla-maestra/'], (_req, res) => {
       res.sendFile(path.resolve(__dirname, 'tabla-maestra', 'index.html'));

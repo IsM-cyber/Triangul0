@@ -356,9 +356,6 @@
                 
                 const weapon = this.currentWeapon;
                 if (window.COOLDOWN_SYSTEM) COOLDOWN_SYSTEM.incrementShots(weapon.type);
-                const angle = Math.atan2(gameState.mouseY + gameState.cameraY - gameState.playerY,
-                                        gameState.mouseX + gameState.cameraX - gameState.playerX);
-                this.createMachinegunMuzzleFlash(gameState.playerX, gameState.playerY, angle);
             },
     
         startMinigun() {
@@ -500,7 +497,7 @@
                 
                 if (window.COOLDOWN_SYSTEM) COOLDOWN_SYSTEM.incrementShots('minigun');
                 this.updateAmmoDisplay();
-                this.createMachinegunMuzzleFlash(gameState.playerX, gameState.playerY, finalAngle);
+                this.createMinigunMuzzleEffect(gameState.playerX, gameState.playerY, baseAngle, spread);
             },
     
         shoot(fromX, fromY, targetX, targetY) {
@@ -537,6 +534,17 @@
                 }
                 const projectile = this.createProjectile(fromX, fromY, finalAngle, weapon, 0);
                 projectiles.push(projectile);
+                if (weapon.type === "rifle") {
+                    this.createRifleMuzzleEffect(fromX, fromY, angle);
+                } else if (weapon.type === "machinegun") {
+                    this.createMachinegunMuzzleFlash(fromX, fromY, angle);
+                } else if (weapon.type === "sniper") {
+                    this.createSniperMuzzleEffect(fromX, fromY, angle);
+                } else if (weapon.type === "bazooka") {
+                    this.createBazookaMuzzleEffect(fromX, fromY, angle);
+                } else if (weapon.type === "minigun") {
+                    this.createMinigunMuzzleEffect(fromX, fromY, angle, (this.minigunHeat || 0) / (this.MINIGUN.maxHeat || 1000));
+                }
             } else if (weapon.type === "shotgun") {
                 const baseAngle = Math.atan2(targetY - fromY, targetX - fromX);
                 const angleStep = weapon.spreadAngle / (weapon.projectileCount - 1);
@@ -675,19 +683,127 @@
             };
         },
     
+        getMuzzleOrigin(x, y, angle, forwardOffset = 8) {
+            return {
+                x: x + Math.cos(angle) * forwardOffset,
+                y: y + Math.sin(angle) * forwardOffset,
+            };
+        },
+
+        getMuzzleRotation(angle) {
+            if (typeof gameState !== 'undefined' && gameState) {
+                if (!gameState.turboActive) {
+                    const aimRot = angle * (180 / Math.PI) + 90;
+                    gameState.playerRotation = aimRot;
+                    return aimRot;
+                }
+                if (Number.isFinite(gameState.playerRotation)) {
+                    return gameState.playerRotation;
+                }
+            }
+            return angle * (180 / Math.PI) + 90;
+        },
+
+        createRifleMuzzleEffect(x, y, angle) {
+            const muzzleOffset = 8;
+            const muzzle = this.getMuzzleOrigin(x, y, angle, muzzleOffset);
+            if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+                const rot = this.getMuzzleRotation(angle);
+                CANVAS_RENDER.spawnParticle({
+                    x: muzzle.x,
+                    y: muzzle.y,
+                    life: 0.065,
+                    shape: 'muzzle-flash',
+                    angle,
+                    length: 14,
+                    width: 6,
+                    spikes: 3,
+                    spread: 0.42,
+                    color: '#ffdd66',
+                    coreColor: '#ffffff',
+                    alphaDecay: 0.95,
+                    followPlayer: true,
+                    muzzleOffset,
+                    spawnPlayerX: x,
+                    spawnPlayerY: y,
+                    spawnPlayerRot: rot
+                });
+                for (let i = 0; i < 2; i++) {
+                    const sparkAng = angle + (Math.random() - 0.5) * 0.5;
+                    const sparkSpd = 90 + Math.random() * 45;
+                    CANVAS_RENDER.spawnParticle({
+                        x: muzzle.x,
+                        y: muzzle.y,
+                        vx: Math.cos(sparkAng) * sparkSpd,
+                        vy: Math.sin(sparkAng) * sparkSpd,
+                        life: 0.09,
+                        size: 1.8,
+                        color: '#fff2aa',
+                        shape: 'shard',
+                        angle: sparkAng,
+                        alphaDecay: 0.9
+                    });
+                }
+                return;
+            }
+            const flash = document.createElement('div');
+            flash.style.cssText = `
+                position: absolute;
+                left: ${muzzle.x}px;
+                top: ${muzzle.y}px;
+                width: 10px;
+                height: 4px;
+                background: #ffdd66;
+                border-radius: 50%;
+                opacity: 0.9;
+                z-index: 5;
+                transform: translate(-50%, -50%) rotate(${angle}rad);
+            `;
+            const worldEl = document.getElementById('world-container');
+            if (worldEl) worldEl.appendChild(flash);
+            setTimeout(() => { if (flash.parentNode) flash.remove(); }, 70);
+        },
+
         createMachinegunMuzzleFlash(x, y, angle) {
+                const muzzleOffset = 8;
+                const muzzle = this.getMuzzleOrigin(x, y, angle, muzzleOffset);
                 if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
-                    for (let i = 0; i < 3; i++) {
-                        const flashAngle = angle + (Math.random() - 0.5) * 0.3;
-                        const flashSpeed = (Math.random() * 1 + 0.5) * 5 * 3;
+                    const rot = this.getMuzzleRotation(angle);
+                    const jitterLen = 13.5 + Math.random() * 3.5;
+                    const jitterW = 7.5 + Math.random() * 2;
+                    CANVAS_RENDER.spawnParticle({
+                        x: muzzle.x,
+                        y: muzzle.y,
+                        life: 0.06,
+                        shape: 'muzzle-flash',
+                        angle,
+                        length: jitterLen,
+                        width: jitterW,
+                        spikes: 3,
+                        spread: 0.48,
+                        color: '#ff4422',
+                        coreColor: '#ffe680',
+                        alphaDecay: 0.95,
+                        followPlayer: true,
+                        muzzleOffset,
+                        spawnPlayerX: x,
+                        spawnPlayerY: y,
+                        spawnPlayerRot: rot
+                    });
+                    for (let i = 0; i < 2; i++) {
+                        const flashAngle = angle + (Math.random() - 0.5) * 0.55;
+                        const flashSpeed = 95 + Math.random() * 55;
                         CANVAS_RENDER.spawnParticle({
-                            x, y,
+                            x: muzzle.x,
+                            y: muzzle.y,
                             vx: Math.cos(flashAngle) * flashSpeed,
                             vy: Math.sin(flashAngle) * flashSpeed,
-                            life: 0.3,
-                            size: Math.random() * 3 + 2,
-                            color: '#ff9900',
-                            alphaDecay: 0.7
+                            life: 0.08,
+                            size: 1.9,
+                            color: '#ff7733',
+                            shape: 'shard',
+                            angle: flashAngle,
+                            alphaDecay: 0.9
                         });
                     }
                     return;
@@ -696,11 +812,11 @@
                     const flash = document.createElement('div');
                 flash.className = 'explosion-particle';
                 flash.style.cssText = `
-                    left:${x}px;
-                    top:${y}px;
+                    left:${muzzle.x}px;
+                    top:${muzzle.y}px;
                     width:${Math.random() * 3 + 2}px;
                     height:${Math.random() * 3 + 2}px;
-                    background-color: #ff9900;
+                    background-color: #ff4422;
                     border-radius: 50%;
                     opacity: 0.7;
                     position: absolute;
@@ -721,26 +837,104 @@
                 setTimeout(() => { playerElement.style.transform = `translate(-50%, -50%) rotate(${gameState.playerRotation}deg)`; }, 50);
             }
         },
+
+        createMinigunMuzzleEffect(x, y, angle, heatRatio = 0) {
+            const muzzleOffset = 8;
+            const muzzle = this.getMuzzleOrigin(x, y, angle, muzzleOffset);
+            const clampedHeat = Math.max(0, Math.min(1, heatRatio || 0));
+            const useAlt = (this.minigunShots % 2) === 1;
+            const flashColor = useAlt ? '#33ffff' : '#ff33ff';
+            if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+                const rot = this.getMuzzleRotation(angle);
+                CANVAS_RENDER.spawnParticle({
+                    x: muzzle.x,
+                    y: muzzle.y,
+                    life: 0.055,
+                    shape: 'muzzle-flash',
+                    angle,
+                    length: 16 + Math.random() * 4 + clampedHeat * 5,
+                    width: 9 + clampedHeat * 5.5,
+                    spikes: 3,
+                    spread: 0.48 + clampedHeat * 0.18,
+                    color: flashColor,
+                    coreColor: '#ffffff',
+                    alphaDecay: 0.94,
+                    followPlayer: true,
+                    muzzleOffset,
+                    spawnPlayerX: x,
+                    spawnPlayerY: y,
+                    spawnPlayerRot: rot
+                });
+                const sparkCount = clampedHeat > 0.5 ? 2 : 1;
+                for (let i = 0; i < sparkCount; i++) {
+                    const sparkAng = angle + (Math.random() - 0.5) * (0.45 + clampedHeat * 0.35);
+                    const sparkSpd = 120 + Math.random() * 60;
+                    CANVAS_RENDER.spawnParticle({
+                        x: muzzle.x,
+                        y: muzzle.y,
+                        vx: Math.cos(sparkAng) * sparkSpd,
+                        vy: Math.sin(sparkAng) * sparkSpd,
+                        life: 0.07,
+                        size: 1.85,
+                        color: flashColor,
+                        shape: 'shard',
+                        angle: sparkAng,
+                        alphaDecay: 0.92
+                    });
+                }
+                return;
+            }
+            this.createMachinegunMuzzleFlash(x, y, angle);
+        },
     
         createSniperMuzzleEffect(x, y, angle) {
+            const muzzleOffset = 8;
+            const muzzle = this.getMuzzleOrigin(x, y, angle, muzzleOffset);
             if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+                const rot = this.getMuzzleRotation(angle);
                 CANVAS_RENDER.spawnParticle({
-                    x,
-                    y,
-                    life: 0.12,
-                    size: 9,
-                    color: '#00ff00',
-                    shape: 'shard',
+                    x: muzzle.x,
+                    y: muzzle.y,
+                    life: 0.1,
+                    shape: 'muzzle-flash',
                     angle,
-                    alphaDecay: 0.9
+                    length: 26,
+                    width: 8,
+                    spikes: 1,
+                    spread: 0.25,
+                    color: '#00ff55',
+                    coreColor: '#eafff0',
+                    ringRadius: 11,
+                    alphaDecay: 0.98,
+                    followPlayer: true,
+                    muzzleOffset,
+                    spawnPlayerX: x,
+                    spawnPlayerY: y,
+                    spawnPlayerRot: rot
                 });
+                for (let i = 0; i < 3; i++) {
+                    const sparkAng = angle + (i - 1) * 0.18;
+                    const sparkSpd = 160 + Math.random() * 60;
+                    CANVAS_RENDER.spawnParticle({
+                        x: muzzle.x,
+                        y: muzzle.y,
+                        vx: Math.cos(sparkAng) * sparkSpd,
+                        vy: Math.sin(sparkAng) * sparkSpd,
+                        life: 0.11,
+                        size: 2.3,
+                        color: '#00ff66',
+                        shape: 'shard',
+                        angle: sparkAng,
+                        alphaDecay: 0.95
+                    });
+                }
                 return;
             }
             const flash = document.createElement('div');
             flash.style.cssText = `
                 position: absolute;
-                left: ${x}px;
-                top: ${y}px;
+                left: ${muzzle.x}px;
+                top: ${muzzle.y}px;
                 width: 4px;
                 height: 30px;
                 background: linear-gradient(to bottom, #00ff00, transparent);
@@ -754,19 +948,61 @@
         },
     
         createBazookaMuzzleEffect(x, y, angle) {
+            const muzzleOffset = 8;
+            const muzzle = this.getMuzzleOrigin(x, y, angle, muzzleOffset);
+            const back = this.getMuzzleOrigin(x, y, angle, -10);
             if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
-                for (let i = 0; i < 5; i++) {
-                    const flashAngle = angle + (Math.random() - 0.5) * 0.4;
-                    const flashSpeed = (Math.random() * 2 + 1) * 24;
+                const rot = this.getMuzzleRotation(angle);
+                // Fogonazo frontal pesado magenta-naranja + anillo de presión
+                CANVAS_RENDER.spawnParticle({
+                    x: muzzle.x,
+                    y: muzzle.y,
+                    life: 0.11,
+                    shape: 'muzzle-flash',
+                    angle,
+                    length: 22,
+                    width: 14,
+                    spikes: 4,
+                    spread: 0.55,
+                    color: '#ff33cc',
+                    coreColor: '#ffbb55',
+                    ringRadius: 14,
+                    alphaDecay: 0.95,
+                    followPlayer: true,
+                    muzzleOffset,
+                    spawnPlayerX: x,
+                    spawnPlayerY: y,
+                    spawnPlayerRot: rot
+                });
+                for (let i = 0; i < 4; i++) {
+                    const flashAngle = angle + (Math.random() - 0.5) * 0.5;
+                    const flashSpeed = 95 + Math.random() * 65;
                     CANVAS_RENDER.spawnParticle({
-                        x,
-                        y,
+                        x: muzzle.x,
+                        y: muzzle.y,
                         vx: Math.cos(flashAngle) * flashSpeed,
                         vy: Math.sin(flashAngle) * flashSpeed,
-                        life: 0.35,
-                        size: (Math.random() * 6 + 4) * 0.5,
-                        color: '#ff8800',
-                        alphaDecay: 0.8
+                        life: 0.13,
+                        size: 2.2,
+                        color: i % 2 === 0 ? '#ff55ff' : '#ff9900',
+                        shape: 'shard',
+                        angle: flashAngle,
+                        alphaDecay: 0.9
+                    });
+                }
+                // Retroceso de gases/chispas por la parte trasera del lanzacohetes
+                for (let i = 0; i < 5; i++) {
+                    const backAngle = angle + Math.PI + (Math.random() - 0.5) * 0.85;
+                    const backSpeed = 65 + Math.random() * 60;
+                    CANVAS_RENDER.spawnParticle({
+                        x: back.x,
+                        y: back.y,
+                        vx: Math.cos(backAngle) * backSpeed,
+                        vy: Math.sin(backAngle) * backSpeed,
+                        life: 0.18 + Math.random() * 0.08,
+                        size: 2.4 + Math.random() * 1.4,
+                        color: i < 2 ? '#ff8833' : '#aaaaaa',
+                        alphaDecay: 0.72
                     });
                 }
                 return;
@@ -775,8 +1011,8 @@
                 const flash = document.createElement('div');
                 flash.className = 'explosion-particle';
                 flash.style.cssText = `
-                    left:${x}px;
-                    top:${y}px;
+                    left:${muzzle.x}px;
+                    top:${muzzle.y}px;
                     width:${Math.random() * 6 + 4}px;
                     height:${Math.random() * 6 + 4}px;
                     background-color: #ff8800;
@@ -797,18 +1033,43 @@
         },
     
         createShotgunRecoilEffect(x, y, angle) {
+                const muzzleOffset = 8;
+                const muzzle = this.getMuzzleOrigin(x, y, angle, muzzleOffset);
                 if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+                    const rot = this.getMuzzleRotation(angle);
+                    CANVAS_RENDER.spawnParticle({
+                        x: muzzle.x,
+                        y: muzzle.y,
+                        life: 0.09,
+                        shape: 'muzzle-flash',
+                        angle,
+                        length: 19,
+                        width: 15,
+                        spikes: 5,
+                        spread: 0.62,
+                        color: '#ff8800',
+                        coreColor: '#fff5cc',
+                        alphaDecay: 0.95,
+                        followPlayer: true,
+                        muzzleOffset,
+                        spawnPlayerX: x,
+                        spawnPlayerY: y,
+                        spawnPlayerRot: rot
+                    });
                     for (let i = 0; i < 5; i++) {
-                        const smokeAngle = angle + Math.PI + (Math.random() - 0.5) * 0.5;
-                        const smokeSpeed = (Math.random() * 1 + 0.5) * 3;
+                        const sparkAngle = angle + (Math.random() - 0.5) * 0.84;
+                        const sparkSpeed = 110 + Math.random() * 60;
                         CANVAS_RENDER.spawnParticle({
-                            x, y,
-                            vx: Math.cos(smokeAngle) * smokeSpeed,
-                            vy: Math.sin(smokeAngle) * smokeSpeed,
-                            life: 0.3,
-                            size: Math.random() * 3 + 2,
-                            color: '#ff9900',
-                            alphaDecay: 0.7
+                            x: muzzle.x,
+                            y: muzzle.y,
+                            vx: Math.cos(sparkAngle) * sparkSpeed,
+                            vy: Math.sin(sparkAngle) * sparkSpeed,
+                            life: 0.12,
+                            size: 2.1,
+                            color: i % 2 === 0 ? '#ffcc00' : '#ff6600',
+                            shape: 'shard',
+                            angle: sparkAngle,
+                            alphaDecay: 0.9
                         });
                     }
                     return;
@@ -817,8 +1078,8 @@
                 const smoke = document.createElement('div');
                 smoke.className = 'explosion-particle';
                 smoke.style.cssText = `
-                    left:${x}px;
-                    top:${y}px;
+                    left:${muzzle.x}px;
+                    top:${muzzle.y}px;
                     width:${Math.random() * 3 + 2}px;
                     height:${Math.random() * 3 + 2}px;
                     background-color: #ff9900;
@@ -827,7 +1088,7 @@
                     position: absolute;
                     z-index: 4;
                 `;
-                const smokeAngle = angle + Math.PI + (Math.random() - 0.5) * 0.5;
+                const smokeAngle = angle + (Math.random() - 0.5) * 0.6;
                 const smokeSpeed = Math.random() * 1 + 0.5;
                 const tx = Math.cos(smokeAngle) * smokeSpeed * 5;
                 const ty = Math.sin(smokeAngle) * smokeSpeed * 5;
@@ -990,7 +1251,31 @@
                 }
             }
 
-            // 2) Crear el bolt visual (arco voltaico)
+            // 2) Crear destello eléctrico en punta + bolt visual (arco voltaico)
+            if (window.CANVAS_RENDER) {
+                const muzzleOffset = 8;
+                const muzzle = this.getMuzzleOrigin(gameState.playerX, gameState.playerY, angle, muzzleOffset);
+                const rot = this.getMuzzleRotation(angle);
+                CANVAS_RENDER.spawnParticle({
+                    x: muzzle.x,
+                    y: muzzle.y,
+                    life: 0.06,
+                    shape: 'muzzle-flash',
+                    angle,
+                    length: 8,
+                    width: 4,
+                    spikes: 3,
+                    spread: 0.45,
+                    color: '#00ffcc',
+                    coreColor: '#ffffff',
+                    alphaDecay: 0.9,
+                    followPlayer: true,
+                    muzzleOffset,
+                    spawnPlayerX: gameState.playerX,
+                    spawnPlayerY: gameState.playerY,
+                    spawnPlayerRot: rot
+                });
+            }
             if (typeof RAYO !== 'undefined' && window.CANVAS_RENDER) {
                 const bolt = RAYO.crearBolt(originX, originY, visualEndX, visualEndY, { VIDA: 0.18 });
                 CANVAS_RENDER.spawnParticle(bolt);
@@ -1156,42 +1441,78 @@
     
         createBazookaExplosion(x, y, radius) {
             if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+                // Esfera radial magenta/púrpura idéntica a .bazooka-explosion + halo suave exterior
                 CANVAS_RENDER.spawnParticle({
                     x, y,
-                    life: 0.45,
-                    size: radius * 0.4,
+                    life: 0.8,
+                    size: radius,
                     color: '#ff00ff',
-                    shape: 'shockwave',
-                    alphaDecay: 0.9
+                    shape: 'glow',
+                    alphaDecay: 1,
+                    expandFrom: radius * 0.1,
+                    expandTo: radius * 2.5,
+                    holdUntil: 0.7,
+                    gradientStops: [
+                        [0, 'rgba(255, 0, 255, 1)'],
+                        [0.24, 'rgba(204, 0, 204, 0.9)'],
+                        [0.48, 'rgba(153, 0, 153, 0.6)'],
+                        [0.72, 'rgba(255, 0, 255, 0.22)'],
+                        [1, 'rgba(255, 0, 255, 0)']
+                    ]
                 });
+                // Onda de choque magenta (.bazooka-shockwave)
+                CANVAS_RENDER.spawnParticle({
+                    x, y,
+                    life: 1.0,
+                    size: radius * 0.5,
+                    color: 'rgba(255, 0, 255, 0.8)',
+                    shape: 'shockwave',
+                    alphaDecay: 1,
+                    expandFrom: radius * 0.05,
+                    expandTo: radius * 1.5,
+                    startLineWidth: 5,
+                    endLineWidth: 1
+                });
+                // Anillo naranja (explode-ring)
                 CANVAS_RENDER.spawnParticle({
                     x, y,
                     life: 0.5,
-                    size: radius * 0.35,
+                    size: radius * 0.4,
                     color: '#ff8800',
                     shape: 'shockwave',
-                    alphaDecay: 0.85
+                    alphaDecay: 0.95,
+                    expandFrom: 4,
+                    expandTo: radius * 1.25,
+                    startLineWidth: 4,
+                    endLineWidth: 1
                 });
-                CANVAS_RENDER.spawnParticle({
-                    x, y,
-                    life: 0.35,
-                    size: radius * 0.5,
-                    color: '#ff44ff',
-                    shape: 'glow',
-                    alphaDecay: 0.55
-                });
-                const fireColors = ['#ff8800', '#ffaa00', '#ff4400', '#ff6600', '#ff00ff', '#cc00cc'];
-                for (let i = 0; i < 32; i++) {
+                // 20 partículas magenta/púrpura
+                for (let i = 0; i < 20; i++) {
                     const ang = Math.random() * Math.PI * 2;
-                    const spd = (Math.random() * 4 + 1.5) * 32;
+                    const spd = (Math.random() * 4 + 2) * 14;
                     CANVAS_RENDER.spawnParticle({
                         x, y,
                         vx: Math.cos(ang) * spd,
                         vy: Math.sin(ang) * spd,
-                        life: 0.55 + Math.random() * 0.45,
-                        size: 2.2 + Math.random() * 3,
-                        color: fireColors[i % fireColors.length],
+                        life: 0.85 + Math.random() * 0.35,
+                        size: 1.5 + Math.random() * 1.8,
+                        color: Math.random() > 0.5 ? '#ff00ff' : '#cc00cc',
                         alphaDecay: 0.9
+                    });
+                }
+                // 30 partículas de fuego naranja grandes
+                const orangeColors = ['#ff8800', '#ffaa00', '#ff4400', '#ff6600'];
+                for (let i = 0; i < 30; i++) {
+                    const ang = Math.random() * Math.PI * 2;
+                    const spd = (Math.random() * 3 + 1) * 18;
+                    CANVAS_RENDER.spawnParticle({
+                        x, y,
+                        vx: Math.cos(ang) * spd,
+                        vy: Math.sin(ang) * spd,
+                        life: 0.6 + Math.random() * 0.25,
+                        size: 3.2 + Math.random() * 1.2,
+                        color: orangeColors[i % orangeColors.length],
+                        alphaDecay: 0.95
                     });
                 }
                 return null;
@@ -1282,6 +1603,14 @@
     
         createAreaDamageEffect(x, y) {
                 if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+                    CANVAS_RENDER.spawnParticle({
+                        x, y,
+                        life: 0.4,
+                        size: 13,
+                        color: '#00ff00',
+                        shape: 'shockwave',
+                        alphaDecay: 0.9
+                    });
                     for (let i = 0; i < 5; i++) {
                         const flashAngle = Math.random() * Math.PI * 2;
                         const flashSpeed = (Math.random() * 2 + 1) * 8 * 3;

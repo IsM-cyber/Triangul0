@@ -1658,9 +1658,485 @@ test('migrateProfileToLatestSchema upgrades legacy v1 saves into schemaVersion 2
   assert.ok(Math.hypot(clientSafe.x - 900, clientSafe.y - 900) > 20);
 });
 
+test('orange (-3) and fuchsia (-7) player collisions deal exact damage and activate projectile-death corpse effects', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const path = await import('node:path');
+  const configCode = fs.readFileSync(path.resolve(process.cwd(), 'public/config.js'), 'utf8');
+  const corpseCode = fs.readFileSync(path.resolve(process.cwd(), 'public/directedCorpseSystem.js'), 'utf8');
+  const gameFunctionsCode = fs.readFileSync(path.resolve(process.cwd(), 'public/gameFunctions.js'), 'utf8');
 
+  const worldChildren: Array<{ className: string; removed?: boolean }> = [];
+  const makeMockEl = () => {
+    const classes = new Set<string>();
+    const el = {
+      className: '',
+      style: { cssText: '', setProperty: () => {}, opacity: '1' },
+      classList: {
+        add: (c: string) => classes.add(c),
+        remove: (c: string) => classes.delete(c),
+        contains: (c: string) => el.className.split(/\s+/).includes(c) || classes.has(c),
+      },
+      parentNode: null as unknown,
+      removed: false,
+      remove() {
+        el.removed = true;
+        el.parentNode = null;
+      },
+    };
+    return el;
+  };
 
+  const worldContainer = {
+    appendChild: (node: { className: string; parentNode: unknown }) => {
+      node.parentNode = worldContainer;
+      worldChildren.push(node);
+    },
+  };
+  const gameContainer = { classList: { add: () => {}, remove: () => {} } };
+  const healthBar = { style: { width: '100%', transform: '' } };
+  const player = { style: { opacity: '1' } };
+  const playedSounds: string[] = [];
+  const createdEnemies: string[] = [];
 
+  const orange = {
+    id: 'o1',
+    type: 'orange',
+    active: true,
+    deadClass: '',
+    x: 900,
+    y: 900,
+    speedX: 0,
+    speedY: 0,
+    radius: 10,
+    element: null,
+  };
+  const fuchsia = {
+    id: 'f1',
+    type: 'fuchsia',
+    active: true,
+    deadClass: '',
+    x: 1200,
+    y: 900,
+    speedX: 0,
+    speedY: 0,
+    radius: 20,
+    element: null,
+  };
 
+  const gameState = {
+    gameActive: true,
+    mergingEnemies: false,
+    blackTurboActive: false,
+    spawnInvulnerableUntil: 0,
+    playerX: 905,
+    playerY: 900,
+    playerLives: 99,
+    playerSpeed: 3.75,
+    currentEnemyCount: 2,
+    orangeEnemiesToCreate: 1,
+    enemies: [orange, fuchsia],
+    obstacles: [],
+    acidSpits: [],
+    acidPools: [],
+    stains: [] as Array<{ type: string }>,
+    projectiles: [],
+    useSpatialHash: false,
+    lowHealthSoundActive: false,
+  };
 
+  const spawnedParticles: Array<{ color: string }> = [];
+  const sandbox: Record<string, unknown> = {
+    gameState,
+    healthBar,
+    player,
+    worldContainer,
+    gameContainer,
+    USE_CANVAS_RENDER: true,
+    CANVAS_RENDER: {
+      spawnParticle: (p: { color: string }) => spawnedParticles.push(p),
+    },
+    WEAPON_SYSTEM: { BAZOOKA: { areaDamage: 11 } },
+    SOUND_SYSTEM: {
+      play: (name: string) => {
+        playedSounds.push(name);
+        return {};
+      },
+    },
+    BLUE_BEAST_LOGIC: undefined,
+    TENTACLE_SYSTEM: { updateTentacles: () => {}, removeAllTentaclesForEnemy: () => {} },
+    CollisionSystem: { sweepCircleAgainstObstacles: (_px: number, _py: number, x: number, y: number) => ({ x, y, collision: false, obstacle: null }) },
+    obstacleGrid: { getNearbyObstacles: () => [] },
+    getActiveEnemies: () => gameState.enemies,
+    getEnemySpeedFactor: () => 0,
+    separateBlueEnemyCores: () => {},
+    detectBorderCollisions: () => {},
+    createEnemy: (type: string) => createdEnemies.push(type),
+    shouldCreateGreenEnemy: () => false,
+    endGame: () => {
+      gameState.gameActive = false;
+    },
+    document: {
+      createElement: () => makeMockEl(),
+      getElementById: (id: string) => (id === 'world-container' ? worldContainer : null),
+    },
+    Math,
+    Date,
+    Set,
+    Map,
+    Array,
+    Number,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+  };
+  sandbox.window = sandbox;
+
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${configCode}; ${corpseCode}; ${gameFunctionsCode}; this.createEnemy = this.__onCreateEnemy; this.__updateEnemies = updateEnemies; this.__CORPSE = DIRECTED_CORPSE_SYSTEM;`,
+    Object.assign(sandbox, {
+      __onCreateEnemy: (type: string) => createdEnemies.push(type),
+    }),
+  );
+  const updateEnemies = sandbox.__updateEnemies as (dt: number) => void;
+  const DIRECTED_CORPSE_SYSTEM = sandbox.__CORPSE as {
+    activeCorpses: Array<{ variant: string; impactAngle: number; transformedEnemy: { className: string; removed?: boolean } }>;
+  };
+
+  // 1) Collide with orange beast: -3 HP + organic explosion/stains + sound + removal
+  updateEnemies(0.016);
+  assert.equal(gameState.playerLives, 96);
+  assert.equal(gameState.enemies.includes(orange), false);
+  assert.equal(playedSounds.includes('organic_explosion'), true);
+  assert.equal(worldChildren.some((n) => n.className === 'organic-shockwave'), true);
+  assert.ok(gameState.stains.some((s) => s.type === 'orange'));
+
+  // 2) Move player to collide with fuchsia beast: -7 HP (96 -> 89) + directed corpse activated (NOT removed!)
+  playedSounds.length = 0;
+  gameState.playerX = 1190;
+  gameState.playerY = 900;
+  updateEnemies(0.016);
+  assert.equal(gameState.playerLives, 89);
+  assert.equal(gameState.enemies.includes(fuchsia), false);
+  assert.equal(fuchsia.deadClass, 'fuxia');
+  assert.equal(DIRECTED_CORPSE_SYSTEM.activeCorpses.length, 1);
+  assert.equal(DIRECTED_CORPSE_SYSTEM.activeCorpses[0].variant, 'fuchsia');
+  assert.equal(DIRECTED_CORPSE_SYSTEM.activeCorpses[0].transformedEnemy.className, 'enemy dead-fuxia');
+  assert.equal(Boolean(DIRECTED_CORPSE_SYSTEM.activeCorpses[0].transformedEnemy.removed), false);
+  assert.ok(gameState.stains.some((s) => s.type === 'corpse-fuchsia'));
+  assert.ok(spawnedParticles.length > 0);
+  assert.equal(playedSounds.includes('organic_explosion'), true);
+  assert.equal(createdEnemies.includes('fuchsia'), true);
+});
+
+test('all 7 weapons emit directional canvas muzzle flashes from triangle tip and render cleanly with zero DOM nodes', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const path = await import('node:path');
+  const canvasCode = fs.readFileSync(path.resolve(process.cwd(), 'public/canvasRender.js'), 'utf8');
+  const weaponCode = fs.readFileSync(path.resolve(process.cwd(), 'public/weaponSystem.js'), 'utf8');
+
+  let domCreated = 0;
+  const ctxCalls: string[] = [];
+  const fakeCtx = {
+    clearRect: () => {},
+    save: () => ctxCalls.push('save'),
+    restore: () => ctxCalls.push('restore'),
+    translate: () => {},
+    rotate: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    ellipse: () => ctxCalls.push('ellipse'),
+    arc: () => ctxCalls.push('arc'),
+    fill: () => ctxCalls.push('fill'),
+    stroke: () => ctxCalls.push('stroke'),
+    fillRect: () => {},
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+  };
+
+  const gameState = {
+    gameStarted: true,
+    gameActive: true,
+    isPaused: false,
+    mergingEnemies: false,
+    canShoot: true,
+    playerX: 900,
+    playerY: 900,
+    playerRotation: 0,
+    cameraX: 600,
+    cameraY: 600,
+    mouseX: 400, // world X = 1000 (0 rad right)
+    mouseY: 300, // world Y = 900
+    enemies: [],
+    obstacles: [],
+    projectiles: [] as unknown[],
+    ammoCount: {
+      rifle: 15,
+      shotgun: 4,
+      machinegun: 30,
+      sniper: 2,
+      bazooka: 2,
+      minigun: 100,
+    },
+  };
+
+  const sandbox: Record<string, unknown> = {
+    gameState,
+    USE_CANVAS_RENDER: true,
+    SOUND_SYSTEM: { play: () => ({}), stop: () => {} },
+    COOLDOWN_SYSTEM: { incrementShots: () => false },
+    RAYO: {
+      crearBolt: () => ({ shape: 'bolt', x: 915, y: 900, life: 0.18, maxLife: 0.18 }),
+      crearChispas: () => [],
+      dibujarBolt: () => {},
+    },
+    document: {
+      createElement: () => {
+        domCreated++;
+        return { className: '', style: { cssText: '' }, remove: () => {} };
+      },
+      getElementById: () => null,
+    },
+    Math,
+    Date,
+    Set,
+    Map,
+    Array,
+    Number,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+  };
+  sandbox.window = sandbox;
+
+  vm.createContext(sandbox);
+  vm.runInContext(`${canvasCode}; ${weaponCode}; this.__CANVAS_RENDER = CANVAS_RENDER; this.__WEAPON_SYSTEM = WEAPON_SYSTEM;`, sandbox);
+
+  const CANVAS_RENDER = sandbox.__CANVAS_RENDER as {
+    ctx: unknown;
+    logicalW: number;
+    logicalH: number;
+    particles: Array<{ shape: string; x: number; y: number; color: string; length?: number; width?: number; angle?: number; ringRadius?: number; vx: number }>;
+    drawParticles: (dt: number) => void;
+  };
+  CANVAS_RENDER.ctx = fakeCtx;
+  CANVAS_RENDER.logicalW = 600;
+  CANVAS_RENDER.logicalH = 600;
+
+  const WEAPON_SYSTEM = sandbox.__WEAPON_SYSTEM as {
+    init: () => void;
+    switchWeapon: (id: number) => void;
+    shoot: (fx: number, fy: number, tx: number, ty: number) => unknown[];
+    createMinigunMuzzleEffect: (x: number, y: number, angle: number, heat?: number) => void;
+    lastContactShot: number;
+  };
+  WEAPON_SYSTEM.init();
+
+  // Check each of the 7 weapons shooting right (angle = 0)
+  for (let id = 0; id <= 6; id++) {
+    CANVAS_RENDER.particles.length = 0;
+    WEAPON_SYSTEM.switchWeapon(id);
+    if (id === 0) WEAPON_SYSTEM.lastContactShot = 0;
+    WEAPON_SYSTEM.shoot(900, 900, 1000, 900);
+
+    const flashes = CANVAS_RENDER.particles.filter((p) => p.shape === 'muzzle-flash');
+    assert.equal(flashes.length, 1, `weapon ${id} must emit 1 directional muzzle-flash`);
+    assert.ok(flashes[0].x >= 907 && flashes[0].x <= 916, `weapon ${id} muzzle origin must start snugly at triangle tip`);
+
+    if (id === 2 || id === 3 || id === 6) {
+      // Shotgun, Machinegun, Minigun sit right on the 8px triangle tip and stay centered (y = 900, angle = 0)
+      assert.equal(flashes[0].x, 908, `weapon ${id} flash must sit cleanly on the 8px tip`);
+      assert.equal(flashes[0].y, 900, `weapon ${id} flash must stay vertically centered on aim vector`);
+      assert.equal(flashes[0].angle, 0, `weapon ${id} flash must stay aligned to aim angle`);
+    }
+    if (id === 6) {
+      assert.ok((flashes[0].length || 0) >= 16, 'minigun flash must be enlarged (>= 16px)');
+      assert.ok((flashes[0].width || 0) >= 9, 'minigun flash width must be >= 9px');
+    }
+
+    if (id === 4) assert.ok((flashes[0].ringRadius || 0) > 0, 'sniper flash must include pressure ring');
+    if (id === 5) {
+      assert.ok((flashes[0].ringRadius || 0) > 0, 'bazooka flash must include pressure ring');
+      const backblast = CANVAS_RENDER.particles.filter((p) => p.x < 900 && p.vx < 0);
+      assert.equal(backblast.length, 5, 'bazooka must emit rear backblast exhaust particles');
+    }
+
+    // Draw frame cleanly with no errors and expire short-lived flashes after 250ms
+    ctxCalls.length = 0;
+    CANVAS_RENDER.drawParticles(0.016);
+    assert.ok(ctxCalls.includes('ellipse') && ctxCalls.includes('fill'));
+  }
+
+  // Minigun alternates magenta and cyan tints across consecutive shots
+  CANVAS_RENDER.particles.length = 0;
+  WEAPON_SYSTEM.switchWeapon(6);
+  WEAPON_SYSTEM.shoot(900, 900, 1000, 900);
+  const c1 = CANVAS_RENDER.particles.find((p) => p.shape === 'muzzle-flash')?.color;
+  CANVAS_RENDER.particles.length = 0;
+  WEAPON_SYSTEM.shoot(900, 900, 1000, 900);
+  const c2 = CANVAS_RENDER.particles.find((p) => p.shape === 'muzzle-flash')?.color;
+  assert.notEqual(c1, c2);
+
+  // Flashes expire completely within 0.15s
+  CANVAS_RENDER.drawParticles(0.15);
+  assert.equal(CANVAS_RENDER.particles.filter((p) => p.shape === 'muzzle-flash').length, 0);
+  assert.equal(domCreated, 0);
+});
+
+test('muzzle-flash stays locked to triangle tip during movement/rotation and createBazookaExplosion uses radial gradient fireball', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const path = await import('node:path');
+  const weaponCode = fs.readFileSync(path.resolve(process.cwd(), 'public/weaponSystem.js'), 'utf8');
+  const canvasCode = fs.readFileSync(path.resolve(process.cwd(), 'public/canvasRender.js'), 'utf8');
+
+  const translates: Array<{ x: number; y: number }> = [];
+  const rotations: number[] = [];
+  const gradientCalls: Array<{ r1: number; stops: number }> = [];
+
+  const fakeCtx = {
+    clearRect: () => {},
+    setTransform: () => {},
+    save: () => {},
+    restore: () => {},
+    translate: (x: number, y: number) => { translates.push({ x, y }); },
+    scale: () => {},
+    rotate: (a: number) => { rotations.push(a); },
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    arcTo: () => {},
+    arc: () => {},
+    ellipse: () => {},
+    rect: () => {},
+    roundRect: () => {},
+    fill: () => {},
+    stroke: () => {},
+    fillRect: () => {},
+    strokeRect: () => {},
+    drawImage: () => {},
+    createRadialGradient: (_x0: number, _y0: number, _r0: number, _x1: number, _y1: number, r1: number) => {
+      const entry = { r1, stops: 0 };
+      gradientCalls.push(entry);
+      return { addColorStop: () => { entry.stops++; } };
+    },
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+  };
+
+  const gameState = {
+    gameStarted: true,
+    gameActive: true,
+    isPaused: false,
+    mergingEnemies: false,
+    canShoot: true,
+    playerX: 900,
+    playerY: 900,
+    playerRotation: 90, // facing right (angle = 0)
+    cameraX: 600,
+    cameraY: 600,
+    mouseX: 400,
+    mouseY: 300,
+    enemies: [],
+    obstacles: [],
+    projectiles: [] as unknown[],
+    ammoCount: { rifle: 15, shotgun: 4, machinegun: 30, sniper: 2, bazooka: 2, minigun: 100 },
+  };
+
+  const sandbox: Record<string, unknown> = {
+    gameState,
+    USE_CANVAS_RENDER: true,
+    SOUND_SYSTEM: { play: () => ({}), stop: () => {} },
+    COOLDOWN_SYSTEM: { incrementShots: () => false },
+    document: { createElement: () => ({ className: '', style: { cssText: '' }, remove: () => {} }), getElementById: () => null },
+    Math,
+    Date,
+    Set,
+    Map,
+    Array,
+    Number,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+  };
+  sandbox.window = sandbox;
+
+  vm.createContext(sandbox);
+  vm.runInContext(`${canvasCode}; ${weaponCode}; this.__CANVAS_RENDER = CANVAS_RENDER; this.__WEAPON_SYSTEM = WEAPON_SYSTEM;`, sandbox);
+
+  const CANVAS_RENDER = sandbox.__CANVAS_RENDER as {
+    ctx: unknown;
+    logicalW: number;
+    logicalH: number;
+    particles: Array<{ shape: string }>;
+    drawParticles: (dt: number) => void;
+  };
+  CANVAS_RENDER.ctx = fakeCtx;
+  CANVAS_RENDER.logicalW = 600;
+  CANVAS_RENDER.logicalH = 600;
+
+  const WEAPON_SYSTEM = sandbox.__WEAPON_SYSTEM as {
+    init: () => void;
+    switchWeapon: (id: number) => void;
+    shoot: (fx: number, fy: number, tx: number, ty: number) => unknown[];
+    createBazookaExplosion: (x: number, y: number, r: number) => unknown;
+  };
+  WEAPON_SYSTEM.init();
+  WEAPON_SYSTEM.switchWeapon(6); // Minigun
+  WEAPON_SYSTEM.shoot(900, 900, 1000, 900);
+
+  // Move player 45px sideways and rotate 90deg downwards (180deg) before drawing
+  gameState.playerX = 945;
+  gameState.playerY = 920;
+  gameState.cameraX = 645;
+  gameState.cameraY = 620;
+  gameState.playerRotation = 180; // turned +90deg -> angle = +PI/2 (down)
+
+  CANVAS_RENDER.drawParticles(0.016);
+  // Screen center is (300,300); tip pointing down (+PI/2) at offset 8 -> (300, 308)
+  assert.ok(translates.some((t) => Math.abs(t.x - 300) < 0.01 && Math.abs(t.y - 308) < 0.01));
+  assert.ok(rotations.some((r) => Math.abs(r - Math.PI / 2) < 0.01));
+
+  // Bazooka explosion uses smooth radial gradient plasma sphere + shockwaves + 50 particles
+  CANVAS_RENDER.particles.length = 0;
+  gradientCalls.length = 0;
+  WEAPON_SYSTEM.createBazookaExplosion(950, 900, 60);
+  assert.equal(CANVAS_RENDER.particles.length, 53);
+  CANVAS_RENDER.drawParticles(0.1);
+  assert.equal(gradientCalls.length, 1);
+  assert.equal(gradientCalls[0].stops, 5);
+
+  // Rapid mouse sweep before updatePlayerPosition must not double-count rotation delta
+  CANVAS_RENDER.particles.length = 0;
+  rotations.length = 0;
+  translates.length = 0;
+  gameState.playerX = 900;
+  gameState.playerY = 900;
+  gameState.cameraX = 600;
+  gameState.cameraY = 600;
+  gameState.playerRotation = 90; // stale previous frame (0 rad)
+  WEAPON_SYSTEM.switchWeapon(2); // Shotgun
+  // Sweep mouse UP (-PI/2 rad -> 0 deg) and shoot before rAF updates playerRotation
+  WEAPON_SYSTEM.shoot(900, 900, 900, 800);
+  CANVAS_RENDER.drawParticles(0.016);
+  assert.equal(gameState.playerRotation, 0);
+  assert.ok(translates.some((t) => Math.abs(t.x - 300) < 0.01 && Math.abs(t.y - 292) < 0.01));
+  assert.ok(rotations.some((r) => Math.abs(r - (-Math.PI / 2)) < 0.01));
+
+  const stylesCss = fs.readFileSync(path.resolve(process.cwd(), 'public/styles.css'), 'utf8');
+  const containerBlock = stylesCss.match(/#game-container\s*\{[^}]*\}/)?.[0] || '';
+  assert.match(containerBlock, /box-sizing:\s*content-box/);
+});
 

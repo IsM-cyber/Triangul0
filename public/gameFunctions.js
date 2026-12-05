@@ -4041,6 +4041,8 @@ function updateEnemies(deltaTime) {
             continue;
         }
 
+        if (enemy.deadClass) continue;
+
         const dx = gameState.playerX - enemy.x;
         const dy = gameState.playerY - enemy.y;
         const collisionDistance = 12 + getEnemyCollisionRadius(enemy);
@@ -4100,10 +4102,12 @@ function updateEnemies(deltaTime) {
                         SOUND_SYSTEM.play('player_damage', 0.65, 0.85 + Math.random() * 0.2);
                     }
                     updateHealthBar();
-                    player.style.opacity = '0.5';
-                    setTimeout(() => {
-                        if (gameState.gameActive) player.style.opacity = '1';
-                    }, 220);
+                    if (typeof player !== 'undefined' && player) {
+                        player.style.opacity = '0.5';
+                        setTimeout(() => {
+                            if (gameState.gameActive) player.style.opacity = '1';
+                        }, 220);
+                    }
 
                     const dist = Math.hypot(dx, dy) || 1;
                     const kbX = gameState.playerX + (dx / dist) * 26;
@@ -4123,22 +4127,47 @@ function updateEnemies(deltaTime) {
             if (enemy.type === 'green') {
                 TENTACLE_SYSTEM.removeAllTentaclesForEnemy(enemy.id);
                 gameState.playerLives = 0;
+            } else if (enemy.type === 'orange') {
+                gameState.playerLives = Math.max(0, gameState.playerLives - 3);
+                if (window.SOUND_SYSTEM) {
+                    SOUND_SYSTEM.play('player_damage', 0.55, 0.9 + Math.random() * 0.2);
+                }
+            } else if (enemy.type === 'fuchsia') {
+                gameState.playerLives = Math.max(0, gameState.playerLives - 7);
+                if (window.SOUND_SYSTEM) {
+                    SOUND_SYSTEM.play('player_damage', 0.6, 0.9 + Math.random() * 0.2);
+                }
             } else {
-                gameState.playerLives--;
+                gameState.playerLives = Math.max(0, gameState.playerLives - 1);
             }
             updateHealthBar();
             
-            player.style.opacity = '0.5';
-            setTimeout(() => {
-                if (gameState.gameActive) player.style.opacity = '1';
-            }, 200);
+            if (typeof player !== 'undefined' && player) {
+                player.style.opacity = '0.5';
+                setTimeout(() => {
+                    if (gameState.gameActive) player.style.opacity = '1';
+                }, 200);
+            }
             
             if (!enemy.deadClass) {
                 if (enemy.type === 'green') {
                     TENTACLE_SYSTEM.removeAllTentaclesForEnemy(enemy.id);
                 }
+
+                let convertedToCorpse = false;
+                if (enemy.type === 'orange') {
+                    if (typeof createOrganicOrangeExplosion === 'function') {
+                        createOrganicOrangeExplosion(enemy.x, enemy.y, enemy.radius);
+                    }
+                } else if (enemy.type === 'fuchsia') {
+                    if (typeof DIRECTED_CORPSE_SYSTEM !== 'undefined' && DIRECTED_CORPSE_SYSTEM && typeof DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse === 'function') {
+                        const impactAngle = Math.atan2(enemy.y - gameState.playerY, enemy.x - gameState.playerX);
+                        DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, impactAngle);
+                        convertedToCorpse = true;
+                    }
+                }
                 
-                if (enemy.element) enemy.element.remove();
+                if (!convertedToCorpse && enemy.element) enemy.element.remove();
                 const globalIndex = gameState.enemies.indexOf(enemy);
                 if (globalIndex !== -1) {
                     gameState.enemies.splice(globalIndex, 1);
@@ -4150,15 +4179,15 @@ function updateEnemies(deltaTime) {
                 }
                 
                 if (enemy.type === 'fuchsia') {
-                    createEnemy('fuchsia');
+                    if (typeof createEnemy === 'function') createEnemy('fuchsia');
                 } else if (enemy.type === 'orange') {
                     let currentOrangeCount = gameState.enemies.filter(e => e.type === 'orange').length;
                     if (currentOrangeCount < gameState.orangeEnemiesToCreate * 3) {
-                        createEnemy('orange');
+                        if (typeof createEnemy === 'function') createEnemy('orange');
                     }
                 } else if (enemy.type === 'green') {
-                    if (gameState.playerLives > 0 && shouldCreateGreenEnemy()) {
-                        createGreenEnemy();
+                    if (gameState.playerLives > 0 && typeof shouldCreateGreenEnemy === 'function' && shouldCreateGreenEnemy()) {
+                        if (typeof createGreenEnemy === 'function') createGreenEnemy();
                     }
                 }
             }

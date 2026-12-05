@@ -76,6 +76,9 @@ test('buildStandaloneHtmlExport generates offline-ready dark mode HTML without m
   assert.equal(html.includes('PersistenceShell'), false);
   assert.ok(html.includes('Bestia Violeta'));
   assert.ok(html.includes('Base Inicial de Recarga'));
+  assert.ok(html.includes('followPlayer'));
+  assert.ok(html.includes('esfera radial magenta-púrpura'));
+  assert.ok(html.includes('Alineación Punta / Fogonazos'));
   assert.ok(CATALOG_ITEMS.some((item) => item.id === 'enemy_violet'));
   assert.ok(CATALOG_ITEMS.some((item) => item.id === 'world_home_base'));
 });

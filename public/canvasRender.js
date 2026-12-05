@@ -941,6 +941,34 @@
             if (opts.shape === 'shard') {
                 p.angle = opts.angle;
             }
+            // Preservar geometría del fogonazo direccional (muzzle-flash) y seguimiento al jugador
+            if (opts.shape === 'muzzle-flash') {
+                p.angle = opts.angle || 0;
+                p.baseAngle = opts.angle || 0;
+                p.length = opts.length || 16;
+                p.width = opts.width || 8;
+                p.spikes = opts.spikes || 3;
+                p.spread = opts.spread || 0.45;
+                p.coreColor = opts.coreColor || '#ffffff';
+                p.ringRadius = opts.ringRadius || 0;
+                p.followPlayer = Boolean(opts.followPlayer);
+                p.muzzleOffset = opts.muzzleOffset !== undefined ? opts.muzzleOffset : 8;
+                p.spawnPlayerX = opts.spawnPlayerX;
+                p.spawnPlayerY = opts.spawnPlayerY;
+                p.spawnPlayerRot = opts.spawnPlayerRot;
+            }
+            if (opts.shape === 'glow' && opts.gradientStops) {
+                p.gradientStops = opts.gradientStops;
+                p.expandFrom = opts.expandFrom !== undefined ? opts.expandFrom : p.size;
+                p.expandTo = opts.expandTo !== undefined ? opts.expandTo : p.size * 1.4;
+                p.holdUntil = opts.holdUntil !== undefined ? opts.holdUntil : 0;
+            }
+            if (opts.shape === 'shockwave' && (opts.expandFrom !== undefined || opts.expandTo !== undefined || opts.endLineWidth !== undefined)) {
+                p.expandFrom = opts.expandFrom !== undefined ? opts.expandFrom : p.size * 0.3;
+                p.expandTo = opts.expandTo !== undefined ? opts.expandTo : p.size * 3.3;
+                p.startLineWidth = opts.startLineWidth !== undefined ? opts.startLineWidth : 2;
+                p.endLineWidth = opts.endLineWidth !== undefined ? opts.endLineWidth : 2;
+            }
             this.particles.push(p);
         },
     
@@ -1047,15 +1075,103 @@
                     continue;
                 }
     
-                const pos = this.worldToScreen(p.x, p.y);
+                let drawWx = p.x;
+                let drawWy = p.y;
+                let flashAngle = p.angle || 0;
+                if (
+                    p.shape === 'muzzle-flash' &&
+                    p.followPlayer &&
+                    typeof gameState !== 'undefined' &&
+                    gameState &&
+                    Number.isFinite(gameState.playerX) &&
+                    Number.isFinite(gameState.playerY)
+                ) {
+                    const baseRot = Number.isFinite(p.spawnPlayerRot) ? p.spawnPlayerRot : (gameState.playerRotation || 0);
+                    const curRot = Number.isFinite(gameState.playerRotation) ? gameState.playerRotation : baseRot;
+                    const deltaRotRad = (curRot - baseRot) * (Math.PI / 180);
+                    flashAngle = (p.baseAngle !== undefined ? p.baseAngle : flashAngle) + deltaRotRad;
+                    drawWx = gameState.playerX + Math.cos(flashAngle) * (p.muzzleOffset || 8);
+                    drawWy = gameState.playerY + Math.sin(flashAngle) * (p.muzzleOffset || 8);
+                }
+
+                const pos = this.worldToScreen(drawWx, drawWy);
                 const cullMargin = p.shape === 'shockwave'
-                    ? (p.size * 3.2 + 24)
-                    : (p.shape === 'collision-flash' ? (p.size * 1.6 + 24) : 24);
+                    ? ((p.expandTo || p.size * 3.2) + 24)
+                    : (p.shape === 'glow'
+                        ? ((p.expandTo || p.size * 1.6) + 28)
+                        : (p.shape === 'muzzle-flash'
+                            ? (Math.max(p.length || 24, p.ringRadius || 16) + 28)
+                            : (p.shape === 'collision-flash' ? (p.size * 1.6 + 24) : 24)));
                 if (pos.sx < -cullMargin || pos.sx > this.logicalW + cullMargin || pos.sy < -cullMargin || pos.sy > this.logicalH + cullMargin) continue;
-                const alpha = Math.max(0, p.life / p.maxLife) * p.alphaDecay;
+                const lifeRatio = Math.max(0, p.life / p.maxLife);
+                const alpha = lifeRatio * p.alphaDecay;
                 ctx.globalAlpha = alpha;
-                if (p.shape === 'collision-flash') {
-                    const progress = 1 - Math.max(0, p.life / p.maxLife);
+                if (p.shape === 'muzzle-flash') {
+                    const progress = 1 - lifeRatio;
+                    const scale = 1 - progress * 0.25;
+                    const len = (p.length || 16) * scale;
+                    const halfW = ((p.width || 8) * 0.5) * (1 - progress * 0.35);
+                    const spikes = p.spikes || 3;
+                    const spread = p.spread || 0.45;
+                    const ang = flashAngle;
+
+                    ctx.save();
+                    ctx.translate(pos.sx, pos.sy);
+                    ctx.rotate(ang);
+
+                    // Halo cálido/luminoso en la boquilla (sin blur costoso)
+                    ctx.globalAlpha = alpha * 0.26;
+                    ctx.fillStyle = p.color;
+                    ctx.beginPath();
+                    ctx.ellipse(len * 0.35, 0, len * 0.55, Math.max(halfW * 1.15, 4), 0, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    // Anillo de presión opcional (Sniper / Bazooka)
+                    if (p.ringRadius > 0) {
+                        const ringR = p.ringRadius * (0.35 + progress * 0.95);
+                        ctx.globalAlpha = alpha * 0.55;
+                        ctx.strokeStyle = p.color;
+                        ctx.lineWidth = 1.6;
+                        ctx.beginPath();
+                        ctx.ellipse(3, 0, ringR * 0.42, ringR, 0, 0, Math.PI * 2);
+                        ctx.stroke();
+                    }
+
+                    // Púas/lenguas direccionales del fogonazo
+                    ctx.globalAlpha = alpha * 0.92;
+                    ctx.fillStyle = p.color;
+                    for (let s = 0; s < spikes; s++) {
+                        const t = spikes === 1 ? 0 : (s / (spikes - 1) - 0.5) * 2;
+                        const spikeAng = t * spread;
+                        const spikeLen = len * (1 - Math.abs(t) * 0.32);
+                        const spikeW = Math.max(1.4, halfW * (0.48 - Math.abs(t) * 0.14));
+
+                        ctx.save();
+                        ctx.rotate(spikeAng);
+                        ctx.beginPath();
+                        ctx.moveTo(-2, 0);
+                        ctx.lineTo(spikeLen * 0.28, -spikeW);
+                        ctx.lineTo(spikeLen, 0);
+                        ctx.lineTo(spikeLen * 0.28, spikeW);
+                        ctx.closePath();
+                        ctx.fill();
+                        ctx.restore();
+                    }
+
+                    // Núcleo blanco incandescente central
+                    ctx.globalAlpha = Math.min(1, alpha * 1.15);
+                    ctx.fillStyle = p.coreColor || '#ffffff';
+                    ctx.beginPath();
+                    ctx.moveTo(-1.5, 0);
+                    ctx.lineTo(len * 0.22, -Math.max(1.1, halfW * 0.38));
+                    ctx.lineTo(len * 0.62, 0);
+                    ctx.lineTo(len * 0.22, Math.max(1.1, halfW * 0.38));
+                    ctx.closePath();
+                    ctx.fill();
+
+                    ctx.restore();
+                } else if (p.shape === 'collision-flash') {
+                    const progress = 1 - lifeRatio;
                     const radius = p.size * (0.5 + progress * 1.0);
                     ctx.fillStyle = p.color || '#ffffff';
                     ctx.beginPath();
@@ -1063,17 +1179,40 @@
                     ctx.fill();
                 } else if (p.shape === 'shockwave') {
                     const progress = 1 - (p.life / p.maxLife);
-                    const radius = p.size * (0.3 + progress * 3);
+                    const radius = (p.expandFrom !== undefined && p.expandTo !== undefined)
+                        ? (p.expandFrom + (p.expandTo - p.expandFrom) * progress)
+                        : (p.size * (0.3 + progress * 3));
+                    const lw = (p.startLineWidth !== undefined && p.endLineWidth !== undefined)
+                        ? (p.startLineWidth + (p.endLineWidth - p.startLineWidth) * progress)
+                        : 2;
                     ctx.strokeStyle = p.color;
-                    ctx.lineWidth = 2;
+                    ctx.lineWidth = lw;
                     ctx.beginPath();
-                    ctx.arc(pos.sx, pos.sy, radius, 0, Math.PI * 2);
+                    ctx.arc(pos.sx, pos.sy, Math.max(0.5, radius), 0, Math.PI * 2);
                     ctx.stroke();
                 } else if (p.shape === 'glow') {
-                    ctx.fillStyle = p.color;
-                    ctx.beginPath();
-                    ctx.arc(pos.sx, pos.sy, p.size * 1.4, 0, Math.PI * 2);
-                    ctx.fill();
+                    if (Array.isArray(p.gradientStops) && p.gradientStops.length > 0 && typeof ctx.createRadialGradient === 'function') {
+                        const progress = 1 - lifeRatio;
+                        const radius = Math.max(1, (p.expandFrom || p.size) + ((p.expandTo || p.size) - (p.expandFrom || p.size)) * progress);
+                        const hold = p.holdUntil || 0;
+                        const fadeRatio = progress <= hold
+                            ? (1 - (progress / Math.max(0.01, hold)) * 0.1)
+                            : Math.max(0, 0.9 * (1 - (progress - hold) / Math.max(0.01, 1 - hold)));
+                        ctx.globalAlpha = fadeRatio * p.alphaDecay;
+                        const grad = ctx.createRadialGradient(pos.sx, pos.sy, 0, pos.sx, pos.sy, radius);
+                        for (let g = 0; g < p.gradientStops.length; g++) {
+                            grad.addColorStop(p.gradientStops[g][0], p.gradientStops[g][1]);
+                        }
+                        ctx.fillStyle = grad;
+                        ctx.beginPath();
+                        ctx.arc(pos.sx, pos.sy, radius, 0, Math.PI * 2);
+                        ctx.fill();
+                    } else {
+                        ctx.fillStyle = p.color;
+                        ctx.beginPath();
+                        ctx.arc(pos.sx, pos.sy, p.size * 1.4, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
                 } else if (p.shape === 'shard') {
                     const ang = p.angle || 0;
                     ctx.strokeStyle = p.color;

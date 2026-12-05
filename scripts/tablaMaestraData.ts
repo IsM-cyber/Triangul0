@@ -256,7 +256,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       spread: 'Cono 45°',
       cooldown: '200 ms · ∞ munición',
     },
-    special: 'Daña enemigos y ladrillos dentro del cono. Si solo roza el aura celeste de bestiAzul, la ralentiza 550 ms. Los bloques negros acortan el rayo.',
+    special: 'Daña enemigos y ladrillos dentro del cono y emite destello eléctrico cian en la punta exacta (+8 px). Si solo roza el aura celeste de bestiAzul, la ralentiza 550 ms. Los bloques negros acortan el rayo.',
   },
   {
     id: 'weapon_rifle',
@@ -272,7 +272,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       spread: '0°',
       cooldown: '15 tiros / 2000 ms',
     },
-    special: 'Sin dispersión ni penetración. Bloqueado por bloques negros y muros de ladrillo.',
+    special: 'Sin dispersión ni penetración, con fogonazo dorado de 3 puntas y chispas anclado a la punta del triángulo. Bloqueado por bloques negros y muros de ladrillo.',
   },
   {
     id: 'weapon_shotgun',
@@ -288,7 +288,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       spread: '35°',
       cooldown: '4 tiros / 6000 ms',
     },
-    special: 'Alta densidad a corto alcance. Cada perdigón que roza el aura celeste ralentiza a la bestiAzul 550 ms.',
+    special: 'Alta densidad a corto alcance con fogonazo naranja de 5 puntas y chispas en la punta. Cada perdigón que roza el aura celeste ralentiza a la bestiAzul 550 ms.',
   },
   {
     id: 'weapon_machinegun',
@@ -304,7 +304,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       spread: '2°',
       cooldown: '30 tiros / 3000 ms (200 ms)',
     },
-    special: 'Disparo continuo con fogonazo y sonido en bucle.',
+    special: 'Disparo continuo con fogonazo rojo-naranja anclado a la punta exacta (followPlayer, sin desfase al girar ni moverse) y sonido en bucle.',
   },
   {
     id: 'weapon_sniper',
@@ -320,7 +320,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       spread: '0°',
       cooldown: '1 tiro / 12000 ms',
     },
-    special: 'Detección continua por segmento (evita tunneling). Atraviesa ladrillos y enemigos restando 7 de daño por objetivo. Solo lo detiene el bloque negro.',
+    special: 'Detección continua por segmento (evita tunneling) y fogonazo láser verde con anillo de presión en la punta. Atraviesa ladrillos y enemigos restando 7 de daño por objetivo; solo lo detiene el bloque negro.',
   },
   {
     id: 'weapon_bazooka',
@@ -336,7 +336,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       spread: '0°',
       cooldown: '1 tiro / 6000 ms',
     },
-    special: 'Detona al impactar o al agotar los 260 px. Aplica 11 de daño en radio 60 px a ladrillos y bestias, y frena aura celeste si la alcanza.',
+    special: 'Fogonazo frontal magenta-naranja con retroceso trasero de humo/chispas en la punta. Detona al impactar o a los 260 px con esfera radial magenta-púrpura, doble onda expansiva y 50 partículas; aplica 11 de área en 60 px y frena aura celeste.',
   },
   {
     id: 'weapon_minigun',
@@ -352,7 +352,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       spread: '5° → 23°',
       cooldown: '500 tiros / 33 s (22 ms)',
     },
-    special: 'Spin-up 300 ms, +2 calor/bala (máx 1000), enfriamiento -5/100ms. A mayor calor, mayor dispersión.',
+    special: 'Spin-up 300 ms, +2 calor/bala (máx 1000), enfriamiento -5/100ms. Fogonazo alternante magenta/cian en la punta que crece con el calor; a mayor calor, mayor dispersión.',
   },
 
   // Bestias
@@ -366,11 +366,11 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       radius: '10 px',
       hp: '1',
       speed: 'Huye 6.0 / vaga 2.0',
-      damage: '1 vida (suicida)',
+      damage: '3 vidas (explosión suicida)',
       score: '100',
       loot: 'Rifle (15) + Shotgun (4)',
     },
-    special: 'Huye si el jugador está a menos de 250 px. Cada 25 impactos del jugador se fusionan en el Evento Especial. Deja mancha permanente.',
+    special: 'Huye si el jugador está a menos de 250 px. Al chocar o morir por proyectil estalla en fragmentos y mancha permanente. Cada 25 impactos se fusionan en el Evento Especial.',
   },
   {
     id: 'enemy_fuchsia',
@@ -382,11 +382,11 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       radius: '20 px',
       hp: '25',
       speed: '0.5 – 3.5',
-      damage: '1 vida (respawnea)',
+      damage: '7 vidas + cadáver tóxico (respawnea)',
       score: '500',
       loot: 'Machinegun (30) + Sniper (1)',
     },
-    special: 'Al morir se divide creando 2 nuevas fucsias y deja un cadáver tóxico (20 s). Se genera en los Eventos Especiales.',
+    special: 'Al morir por proyectil se divide en 2 nuevas fucsias y deja cadáver tóxico (20 s); al chocar con el jugador resta 7 vidas, activa el cadáver tóxico y respawnea.',
   },
   {
     id: 'enemy_green',
@@ -474,8 +474,8 @@ export const CATALOG_ITEMS: CatalogItem[] = [
     accentHex: '#65a30d',
     metrics: {
       origin: 'bestiAzul (2–2.8 s)',
-      size: '7 px / 5.5 px',
-      life: 'Rango 560 px',
+      size: '6 px / 4.5 px',
+      life: 'Rango 560 px (alc. 480)',
       damage: '4 centro / 3 lateral',
     },
     special: 'Dispara a [-0.15, 0, +0.15] rad (vel. 11.2 / 10.4). Destruye ladrillos al impactar y genera siempre un Charco Ácido.',
@@ -530,7 +530,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
     accentHex: '#15803d',
     metrics: {
       origin: 'Muerte green',
-      size: '120 px / salp. 320 px',
+      size: '80 px / salp. 320 px',
       life: '30 s',
       damage: '3 base + KB 12 px',
     },
@@ -780,7 +780,7 @@ export const MATRICES: MatrixDefinition[] = [
       { rowId: 's_norm', colId: 'h_brick', label: 'Bloqueado', shortValue: 'Colisión sólida', tone: 'blocked', detail: 'Actúa como pared sólida hasta ser destruido.' },
       { rowId: 's_norm', colId: 'h_slow', label: 'Ralentiza', shortValue: '0.5^n (cap 3)', tone: 'control', detail: '1 zona: 50%, 2 zonas: 25%, 3+: 12.5%.' },
       { rowId: 's_norm', colId: 'h_rubble', label: 'Desvía', shortValue: '0.3 / 300ms', tone: 'control', detail: 'Desestabiliza trayectoria y cambia borde a #888888.' },
-      { rowId: 's_norm', colId: 'h_beast', label: 'Daño recibido', shortValue: '1 / 1 / ∞ / 15 / 9.9', tone: 'lethal', detail: 'Verde mata al instante; bestiAzul hace 15 + KB 26 px; Bestia Violeta rechaza núcleo quitando 1/10 barra (9.9) y su aura frena + veneno 1/500ms.' },
+      { rowId: 's_norm', colId: 'h_beast', label: 'Daño recibido', shortValue: '3 / 7 / ∞ / 15 / 9.9', tone: 'lethal', detail: 'Naranja quita 3 + explosión orgánica; Fucsia quita 7 + activa cadáver tóxico; Verde mata al instante; bestiAzul hace 15 + KB 26 px; Bestia Violeta rechaza núcleo quitando 1/10 barra (9.9).' },
       { rowId: 's_norm', colId: 'h_acid', label: 'Daño ácido', shortValue: '4/3 o 2/550ms', tone: 'damage', detail: 'Escupida resta 4 ó 3 al impacto; charco resta 2 cada 550 ms.' },
       { rowId: 's_norm', colId: 'h_tent', label: 'Agarre', shortValue: '×0.5 + 2/1s', tone: 'damage', detail: 'Reduce velocidad a la mitad y drena 2 de vida cada segundo.' },
 
@@ -843,14 +843,14 @@ export const MATRICES: MatrixDefinition[] = [
       { rowId: 'e_orange', colId: 'ew_slow', label: 'Frenada', shortValue: '0.5^n', tone: 'control', detail: 'Misma ralentización por acumulación de zonas azules.' },
       { rowId: 'e_orange', colId: 'ew_rubble', label: 'Ignora', shortValue: 'Hueco actual', tone: 'gap', detail: 'Los enemigos aún no reaccionan a escombros ni cadáveres.', proceduralHook: 'Oportunidad: que escombros o cadáveres alteren a las naranjas.' },
       { rowId: 'e_orange', colId: 'ew_other', label: 'Se separa', shortValue: 'Empuje suave', tone: 'neutral', detail: 'Resolución estándar de colisión entre enemigos.' },
-      { rowId: 'e_orange', colId: 'ew_player', label: 'Huye / -1 vida', shortValue: 'Huye <250px', tone: 'damage', detail: 'Evasiva salvo que se cruce al jugador o en fusión cada 25 hits.' },
+      { rowId: 'e_orange', colId: 'ew_player', label: 'Huye / -3 + cadáver', shortValue: '-3 y explosión', tone: 'damage', detail: 'Evasiva (<250px); al chocar resta 3 de vida y detona explosión orgánica con manchas permanentes igual que por proyectil.' },
 
       { rowId: 'e_fuchsia', colId: 'ew_black', label: 'Rebota', shortValue: 'Patrulla rebote', tone: 'blocked', detail: 'Cambia ángulo al chocar con bloque negro.' },
       { rowId: 'e_fuchsia', colId: 'ew_brick', label: 'Rebota', shortValue: 'Sin daño a muro', tone: 'blocked', detail: 'Contorneada por ladrillos.' },
       { rowId: 'e_fuchsia', colId: 'ew_slow', label: 'Frenada', shortValue: '0.5^n', tone: 'control', detail: 'Ralentizada al pasar por zonas azules.' },
       { rowId: 'e_fuchsia', colId: 'ew_rubble', label: 'Ignora', shortValue: 'Hueco actual', tone: 'gap', detail: 'Pasa por encima sin efectos.', proceduralHook: 'Oportunidad: regeneración o mutación al absorber cadáveres.' },
       { rowId: 'e_fuchsia', colId: 'ew_other', label: 'Se separa', shortValue: 'Separación normal', tone: 'neutral', detail: 'Colisión mutua en grillas 3×3.' },
-      { rowId: 'e_fuchsia', colId: 'ew_player', label: 'Choque -1 vida', shortValue: '-1 y respawnea', tone: 'damage', detail: 'Al matar al jugador o chocar, reaparece otra; al morir por disparo genera 2.' },
+      { rowId: 'e_fuchsia', colId: 'ew_player', label: 'Choque -7 + cadáver', shortValue: '-7 y cadáver', tone: 'damage', detail: 'Al chocar resta 7 vidas, activa su cadáver dirigido tóxico (20 s) igual que al morir por proyectil y respawnea.' },
 
       { rowId: 'e_green', colId: 'ew_black', label: 'Rebota', shortValue: 'Desliza (80px)', tone: 'blocked', detail: 'Su gran radio facilita atascarla en pasillos estrechos.' },
       { rowId: 'e_green', colId: 'ew_brick', label: 'Rebota', shortValue: 'No rompe ladrillo', tone: 'blocked', detail: 'Los ladrillos protegen temporalmente contra su persecución.' },
@@ -1026,5 +1026,6 @@ export const WORLD_RULES_SUMMARY = [
   { label: 'Spawn de bestiAzul', value: '10 máx · 520 px sep.', note: 'Distribuidas en 25 regiones cuando Jugador Azul está activo.' },
   { label: 'Spawn Bestia Violeta', value: '4 máx · dist. 4–5', note: 'Núcleo 40 px / Aura deformable 160 px; empuje 1/10 barra.' },
   { label: 'Base Inicial Recarga', value: 'r ≤ 9 px · 1.03 HP/s', note: 'Gemelo blanco +1px, 3 balizas lentas y partículas rojas.' },
+  { label: 'Alineación Punta / Fogonazos', value: '600 × 600 · +8 px', note: 'content-box exacto, rotación sin transición y followPlayer en 7 armas.' },
   { label: 'Progresión Cromática', value: 'Nivel 0 → 32', note: 'Interpolación #16213e → #e94560 por regiones exploradas.' },
 ];

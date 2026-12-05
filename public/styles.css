@@ -458,6 +458,7 @@ body {
 
 #game-container {
     position: relative;
+    box-sizing: content-box;
     width: 600px;
     height: 600px;
     background-color: #16213e;
@@ -508,7 +509,6 @@ body {
     top: 300px;
     left: 300px;
     transform: translate(-50%, -50%) rotate(0deg);
-    transition: transform 0.05s linear;
     z-index: 10
 }
 
