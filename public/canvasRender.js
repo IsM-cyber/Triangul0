@@ -86,9 +86,62 @@
         _stainCacheFirst: null,
         _stainCacheLast: null,
         _stainCacheKey: '',
+        _patterns: null,
+        _patternsCtx: null,
+        _waterCanvas: null,
+        _waterCtx: null,
+
+        _ensurePatterns() {
+            const ctx = this.ctx;
+            if (!ctx) return null;
+            if (this._patterns && this._patternsCtx === ctx) {
+                return this._patterns;
+            }
+            if (typeof TERRAIN_TEXTURES !== 'undefined' && TERRAIN_TEXTURES && typeof TERRAIN_TEXTURES.createPatternSet === 'function') {
+                this._patterns = TERRAIN_TEXTURES.createPatternSet(ctx);
+                this._patternsCtx = ctx;
+                return this._patterns;
+            }
+            return null;
+        },
+
+        _ensureWaterLayer() {
+            const mainCanvas = this.canvas;
+            const mainCtx = this.ctx;
+            if (!mainCtx || typeof mainCtx.drawImage !== 'function') return null;
+            if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+
+            if (!this._waterCanvas) {
+                const wc = document.createElement('canvas');
+                if (!wc || typeof wc.getContext !== 'function') return null;
+                const wctx = wc.getContext('2d');
+                if (!wctx || typeof wctx.save !== 'function' || typeof wctx.clip !== 'function') return null;
+                this._waterCanvas = wc;
+                this._waterCtx = wctx;
+            }
+
+            const wc = this._waterCanvas;
+            const wctx = this._waterCtx;
+            const logicalW = this.logicalW || 600;
+            const logicalH = this.logicalH || 600;
+            const targetW = (mainCanvas && mainCanvas.width) ? mainCanvas.width : logicalW;
+            const targetH = (mainCanvas && mainCanvas.height) ? mainCanvas.height : logicalH;
+            if (wc.width !== targetW || wc.height !== targetH) {
+                wc.width = targetW;
+                wc.height = targetH;
+            }
+            const dpr = logicalW > 0 ? (targetW / logicalW) : 1;
+            if (typeof wctx.setTransform === 'function') {
+                wctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            }
+            return wctx;
+        },
 
         resetStainCache() {
             if (this._stainTiles) this._stainTiles.clear();
+            if (this._waterCtx && typeof this._waterCtx.clearRect === 'function') {
+                this._waterCtx.clearRect(0, 0, this.logicalW || 600, this.logicalH || 600);
+            }
             this._stainCacheRef = null;
             this._stainCacheLen = -1;
             this._stainCacheFirst = null;
@@ -584,55 +637,7 @@
             ctx.restore();
         },
     
-        drawObstacle(o) {
-            if (!o) return;
-            const ctx = this.ctx;
-            const pos = this.worldToScreen(o.x, o.y);
-            const w = o.width, h = o.height;
-            const left = pos.sx - w / 2;
-            const top = pos.sy - h / 2;
-    
-            if (left + w < 0 || left > this.logicalW || top + h < 0 || top > this.logicalH) return;
-    
-            let fill, border, halo = null, borderW = 2, radius = 6;
-            const element = o.element;
-    
-            if (o.isBrick || (element && element.classList && element.classList.contains('brick'))) {
-                const dmg = o.damageLevel != null
-                    ? o.damageLevel
-                    : BRICK_SYSTEM.BRICK_HEALTH - (o.health != null ? o.health : BRICK_SYSTEM.BRICK_HEALTH);
-                const brickColors = ['#888888','#888888','#999999','#aaaaaa','#cccccc','#eeeeee','#ffffff'];
-                fill = brickColors[Math.min(dmg, 6)] || '#888888';
-                ctx.fillStyle = fill;
-                if (o.isCritical || dmg >= 5 || (element && element.classList && element.classList.contains('critical'))) {
-                    const pulse = 0.5 + 0.5 * Math.sin(this._frameNow * 0.005);
-                    ctx.strokeStyle = `rgba(255,153,0,${(0.45 + 0.45 * pulse).toFixed(2)})`;
-                    ctx.lineWidth = 2;
-                    ctx.fillRect(left, top, w, h);
-                    ctx.strokeRect(left - 1, top - 1, w + 2, h + 2);
-                } else {
-                    ctx.fillRect(left, top, w, h);
-                }
-                return;
-            } else if (o.isBlack || (element && element.classList && element.classList.contains('black'))) {
-                fill = '#000000';
-                border = '#333333';
-                halo = 'rgba(0,0,0,0.45)';
-                borderW = 2;
-                radius = 6;
-            } else if (o.isSlow || (element && element.classList && element.classList.contains('slow'))) {
-                fill = '#0f3460';
-                border = '#0cc0df';
-                halo = 'rgba(12,192,223,0.22)';
-                borderW = 2;
-                radius = 6;
-            } else {
-                fill = '#0f3460';
-                border = '#0cc0df';
-                borderW = 2;
-                radius = 6;
-            }
-    
+        _pathRoundRect(ctx, left, top, w, h, radius) {
             ctx.beginPath();
             if (radius > 0) {
                 if (typeof ctx.roundRect === 'function') {
@@ -649,20 +654,299 @@
             } else {
                 ctx.rect(left, top, w, h);
             }
-            if (halo) {
-                ctx.strokeStyle = halo;
+        },
+
+        drawObstacle(o) {
+            if (!o) return;
+            const ctx = this.ctx;
+            const pos = this.worldToScreen(o.x, o.y);
+            const w = o.width, h = o.height;
+            const left = pos.sx - w / 2;
+            const top = pos.sy - h / 2;
+
+            if (left + w < 0 || left > this.logicalW || top + h < 0 || top > this.logicalH) return;
+
+            const element = o.element;
+            const patterns = this._ensurePatterns();
+            const camX = gameState.cameraX || 0;
+            const camY = gameState.cameraY || 0;
+            const texMod = typeof TERRAIN_TEXTURES !== 'undefined' ? TERRAIN_TEXTURES : null;
+
+            if (o.isBrick || (element && element.classList && element.classList.contains('brick'))) {
+                const brickHealth = (typeof BRICK_SYSTEM !== 'undefined' && BRICK_SYSTEM) ? BRICK_SYSTEM.BRICK_HEALTH : 5;
+                const dmg = o.damageLevel != null
+                    ? o.damageLevel
+                    : brickHealth - (o.health != null ? o.health : brickHealth);
+                const clampedDmg = Math.max(0, Math.min(6, dmg));
+                const brickTones = [132, 144, 158, 174, 196, 222, 240];
+                const baseTone = brickTones[clampedDmg] || 132;
+                const variation = texMod ? Math.round((texMod.hash2D(o.x, o.y, 13) - 0.5) * 18) : 0;
+                const rTone = Math.max(40, Math.min(248, baseTone + variation + (clampedDmg >= 4 ? 8 : 0)));
+                const gTone = Math.max(40, Math.min(245, baseTone + variation));
+                const bTone = Math.max(40, Math.min(242, baseTone + variation - 6));
+
+                ctx.save();
+                ctx.fillStyle = `rgb(${rTone},${gTone},${bTone})`;
+                ctx.fillRect(left, top, w, h);
+
+                if (patterns && patterns.stoneGrain && texMod) {
+                    if (texMod.setPatternWorldOffset(patterns.stoneGrain, -camX, -camY)) {
+                        ctx.globalAlpha = 0.38;
+                        ctx.fillStyle = patterns.stoneGrain;
+                        ctx.fillRect(left, top, w, h);
+                        ctx.globalAlpha = 1;
+                    }
+                }
+
+                // Bisel y juntas de mortero de ladrillo
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(left + 0.5, top + h - 0.5);
+                ctx.lineTo(left + 0.5, top + 0.5);
+                ctx.lineTo(left + w - 0.5, top + 0.5);
+                ctx.stroke();
+
+                ctx.strokeStyle = 'rgba(24, 28, 34, 0.72)';
+                ctx.lineWidth = 1;
+                ctx.strokeRect(left + 0.5, top + 0.5, Math.max(1, w - 1), Math.max(1, h - 1));
+
+                // Sub-juntas trabadas si el ladrillo escalado tiene tamaño suficiente
+                if (w >= 14 && h >= 7) {
+                    ctx.beginPath();
+                    ctx.moveTo(left + 1, top + h * 0.5);
+                    ctx.lineTo(left + w - 1, top + h * 0.5);
+                    ctx.moveTo(left + w * 0.5, top + 1);
+                    ctx.lineTo(left + w * 0.5, top + h * 0.5);
+                    ctx.stroke();
+                } else if (h >= 14 && w >= 7) {
+                    ctx.beginPath();
+                    ctx.moveTo(left + w * 0.5, top + 1);
+                    ctx.lineTo(left + w * 0.5, top + h - 1);
+                    ctx.moveTo(left + 1, top + h * 0.5);
+                    ctx.lineTo(left + w * 0.5, top + h * 0.5);
+                    ctx.stroke();
+                }
+
+                // Grietas progresivas según nivel de daño
+                if (clampedDmg >= 1 && texMod) {
+                    const seed = texMod.hash2D(o.x, o.y, 97);
+                    const cracks = texMod.computeBrickCracks(seed, clampedDmg, w, h);
+                    if (cracks.length > 0) {
+                        ctx.strokeStyle = 'rgba(14, 17, 22, 0.88)';
+                        ctx.lineWidth = Math.max(1, Math.min(1.8, Math.min(w, h) * 0.14));
+                        ctx.beginPath();
+                        for (let c = 0; c < cracks.length; c++) {
+                            const seg = cracks[c];
+                            ctx.moveTo(left + seg.x0, top + seg.y0);
+                            ctx.lineTo(left + seg.midX, top + seg.midY);
+                            ctx.lineTo(left + seg.endX, top + seg.endY);
+                        }
+                        ctx.stroke();
+                    }
+                }
+
+                if (o.isCritical || clampedDmg >= 5 || (element && element.classList && element.classList.contains('critical'))) {
+                    const pulse = 0.5 + 0.5 * Math.sin(this._frameNow * 0.005);
+                    ctx.strokeStyle = `rgba(255,153,0,${(0.5 + 0.45 * pulse).toFixed(2)})`;
+                    ctx.lineWidth = 2;
+                    ctx.strokeRect(left - 1, top - 1, w + 2, h + 2);
+                }
+                ctx.restore();
+                return;
+            }
+
+            if (o.isBlack || (element && element.classList && element.classList.contains('black'))) {
+                const radius = 6;
+                this._pathRoundRect(ctx, left, top, w, h, radius);
+                ctx.strokeStyle = 'rgba(0,0,0,0.48)';
                 ctx.lineWidth = 6;
                 ctx.stroke();
+
+                ctx.save();
+                this._pathRoundRect(ctx, left, top, w, h, radius);
+                if (typeof ctx.clip === 'function') {
+                    ctx.clip();
+                }
+
+                if (patterns && patterns.granite && texMod && texMod.setPatternWorldOffset(patterns.granite, -camX, -camY)) {
+                    ctx.fillStyle = patterns.granite;
+                    ctx.fillRect(left, top, w, h);
+                } else {
+                    ctx.fillStyle = '#12151b';
+                    ctx.fill();
+                }
+
+                // Biselado de piedra tallada sobre el granito
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(left + 1.5, top + h - 2);
+                ctx.lineTo(left + 1.5, top + 1.5);
+                ctx.lineTo(left + w - 2, top + 1.5);
+                ctx.stroke();
+
+                ctx.strokeStyle = 'rgba(0, 0, 0, 0.65)';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(left + w - 1.5, top + 2);
+                ctx.lineTo(left + w - 1.5, top + h - 1.5);
+                ctx.lineTo(left + 2, top + h - 1.5);
+                ctx.stroke();
+
+                ctx.restore();
+
+                this._pathRoundRect(ctx, left, top, w, h, radius);
+                ctx.strokeStyle = '#3c4452';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+                return;
             }
-            ctx.fillStyle = fill;
-            ctx.fill();
-            if (border) {
-                ctx.strokeStyle = border;
-                ctx.lineWidth = borderW;
+
+            // Zonas azules -> Agua con ondulaciones suaves por variación de tonos
+            const radius = 6;
+            const isBlueEvolved = Boolean(gameState && gameState.bluePlayerActive);
+            this._pathRoundRect(ctx, left, top, w, h, radius);
+            ctx.strokeStyle = isBlueEvolved ? 'rgba(80, 225, 255, 0.28)' : 'rgba(12,192,223,0.22)';
+            ctx.lineWidth = 6;
+            ctx.stroke();
+
+            ctx.save();
+            this._pathRoundRect(ctx, left, top, w, h, radius);
+            if (typeof ctx.clip === 'function') {
+                ctx.clip();
+            }
+
+            if (patterns && patterns.waterBase && texMod && texMod.setPatternWorldOffset(patterns.waterBase, -camX, -camY)) {
+                ctx.fillStyle = patterns.waterBase;
+                ctx.fillRect(left, top, w, h);
+            } else {
+                ctx.fillStyle = '#0f3460';
+                ctx.fill();
+            }
+
+            if (patterns && patterns.waterCaustics && texMod) {
+                const wave = texMod.computeWaterWaveOffset(this._frameNow);
+                if (texMod.setPatternWorldOffset(patterns.waterCaustics, -camX + wave.x, -camY + wave.y)) {
+                    ctx.globalAlpha = isBlueEvolved ? 0.92 : 0.85;
+                    ctx.fillStyle = patterns.waterCaustics;
+                    ctx.fillRect(left, top, w, h);
+                    ctx.globalAlpha = 1;
+                }
+            }
+            ctx.restore();
+
+            this._pathRoundRect(ctx, left, top, w, h, radius);
+            ctx.strokeStyle = isBlueEvolved ? '#5be8ff' : '#0cc0df';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+        },
+    
+        drawSlowZones(slowBucket) {
+            if (!slowBucket || slowBucket.length === 0) return;
+            const wCtx = this._ensureWaterLayer();
+            if (!wCtx) {
+                for (let i = 0; i < slowBucket.length; i++) this.drawObstacle(slowBucket[i]);
+                return;
+            }
+
+            const ctx = this.ctx;
+            const patterns = this._ensurePatterns();
+            const camX = gameState.cameraX || 0;
+            const camY = gameState.cameraY || 0;
+            const texMod = typeof TERRAIN_TEXTURES !== 'undefined' ? TERRAIN_TEXTURES : null;
+            const isBlueEvolved = Boolean(gameState && gameState.bluePlayerActive);
+            const radius = 6;
+            const logicalW = this.logicalW || 600;
+            const logicalH = this.logicalH || 600;
+
+            // 1) Halo exterior suave por zona sobre el fondo
+            ctx.strokeStyle = isBlueEvolved ? 'rgba(80, 225, 255, 0.28)' : 'rgba(12,192,223,0.22)';
+            ctx.lineWidth = 6;
+            for (let i = 0; i < slowBucket.length; i++) {
+                const o = slowBucket[i];
+                const pos = this.worldToScreen(o.x, o.y);
+                const w = o.width, h = o.height;
+                const left = pos.sx - w / 2;
+                const top = pos.sy - h / 2;
+                if (left + w < 0 || left > logicalW || top + h < 0 || top > logicalH) continue;
+                this._pathRoundRect(ctx, left, top, w, h, radius);
+                ctx.stroke();
+            }
+
+            // 2) Composición en capa de agua para oscurecer intersecciones superpuestas
+            wCtx.globalCompositeOperation = 'source-over';
+            wCtx.globalAlpha = 1;
+            wCtx.clearRect(0, 0, logicalW, logicalH);
+
+            for (let i = 0; i < slowBucket.length; i++) {
+                const o = slowBucket[i];
+                const pos = this.worldToScreen(o.x, o.y);
+                const w = o.width, h = o.height;
+                const left = pos.sx - w / 2;
+                const top = pos.sy - h / 2;
+                if (left + w < 0 || left > logicalW || top + h < 0 || top > logicalH) continue;
+
+                wCtx.save();
+                this._pathRoundRect(wCtx, left, top, w, h, radius);
+                wCtx.clip();
+
+                // Oscurecer solo donde ya había agua debajo (efecto profundidad por superposición)
+                wCtx.globalCompositeOperation = 'source-atop';
+                wCtx.fillStyle = 'rgba(2, 8, 24, 0.48)';
+                wCtx.fillRect(left, top, w, h);
+
+                // Rellenar por detrás donde aún no había agua
+                wCtx.globalCompositeOperation = 'destination-over';
+                if (patterns && patterns.waterBase && texMod && texMod.setPatternWorldOffset(patterns.waterBase, -camX, -camY)) {
+                    wCtx.fillStyle = patterns.waterBase;
+                    wCtx.fillRect(left, top, w, h);
+                } else {
+                    wCtx.fillStyle = '#0f3460';
+                    wCtx.fillRect(left, top, w, h);
+                }
+                wCtx.restore();
+            }
+
+            // 3) Ondulaciones tonales tenues y caóticas en doble fase continua sobre toda el agua
+            if (patterns && patterns.waterCaustics && texMod) {
+                const wave = texMod.computeWaterWaveOffset(this._frameNow);
+                wCtx.save();
+                wCtx.globalCompositeOperation = 'source-atop';
+
+                if (texMod.setPatternWorldOffset(patterns.waterCaustics, -camX + wave.x, -camY + wave.y)) {
+                    wCtx.globalAlpha = isBlueEvolved ? 0.85 : 0.75;
+                    wCtx.fillStyle = patterns.waterCaustics;
+                    wCtx.fillRect(0, 0, logicalW, logicalH);
+                }
+                if (texMod.setPatternWorldOffset(patterns.waterCaustics, -camX - wave.x * 0.65 + 47, -camY + wave.y * 0.8 + 83)) {
+                    wCtx.globalAlpha = isBlueEvolved ? 0.45 : 0.38;
+                    wCtx.fillStyle = patterns.waterCaustics;
+                    wCtx.fillRect(0, 0, logicalW, logicalH);
+                }
+
+                wCtx.restore();
+            }
+
+            wCtx.globalCompositeOperation = 'source-over';
+            wCtx.globalAlpha = 1;
+            ctx.drawImage(this._waterCanvas, 0, 0, logicalW, logicalH);
+
+            // 4) Borde celeste nítido por cada zona para distinguir sus límites incluso al superponerse
+            ctx.strokeStyle = isBlueEvolved ? '#5be8ff' : '#0cc0df';
+            ctx.lineWidth = 2;
+            for (let i = 0; i < slowBucket.length; i++) {
+                const o = slowBucket[i];
+                const pos = this.worldToScreen(o.x, o.y);
+                const w = o.width, h = o.height;
+                const left = pos.sx - w / 2;
+                const top = pos.sy - h / 2;
+                if (left + w < 0 || left > logicalW || top + h < 0 || top > logicalH) continue;
+                this._pathRoundRect(ctx, left, top, w, h, radius);
                 ctx.stroke();
             }
         },
-    
+
         drawObstacles() {
             const camX = gameState.cameraX || 0;
             const camY = gameState.cameraY || 0;
@@ -700,7 +984,7 @@
             }
 
             // Orden estricto sobre terreno: 1) zonas azules, 2) paredes, 3) bloques negros
-            for (let i = 0; i < slowBucket.length; i++) this.drawObstacle(slowBucket[i]);
+            this.drawSlowZones(slowBucket);
             for (let i = 0; i < brickBucket.length; i++) this.drawObstacle(brickBucket[i]);
             for (let i = 0; i < blackBucket.length; i++) this.drawObstacle(blackBucket[i]);
         },
@@ -1362,7 +1646,7 @@
             this._frameNow = Date.now();
     
             ctx.clearRect(0, 0, this.logicalW, this.logicalH);
-    
+
             this.drawStains();
             this.drawAcidPools();
             this.drawObstacles();

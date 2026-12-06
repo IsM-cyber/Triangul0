@@ -30,6 +30,11 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcTabla)) {
             fs.cpSync(srcTabla, distTabla, {recursive: true, force: true});
           }
+          const srcMapa = path.resolve(__dirname, 'mapa-codigo');
+          const distMapa = path.resolve(distDir, 'mapa-codigo');
+          if (fs.existsSync(distDir) && fs.existsSync(srcMapa)) {
+            fs.cpSync(srcMapa, distMapa, {recursive: true, force: true});
+          }
         },
       },
     ],

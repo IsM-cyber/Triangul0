@@ -23,9 +23,35 @@ async function startServer(): Promise<void> {
   };
   app.get(['/Triangul0.zip', '/triangul0.zip'], sendZipIfPresent);
 
+  const resolveDistOrRootFile = (...segments: string[]) => {
+    const distCandidate = path.resolve(__dirname, 'dist', ...segments);
+    if (fs.existsSync(distCandidate)) {
+      return distCandidate;
+    }
+    return path.resolve(__dirname, ...segments);
+  };
+
+  const sendMapaDownload = (_req: express.Request, res: express.Response) => {
+    const mapaPath = isProd
+      ? resolveDistOrRootFile('mapa-codigo', 'index.html')
+      : path.resolve(__dirname, 'mapa-codigo', 'index.html');
+    if (fs.existsSync(mapaPath)) {
+      res.download(mapaPath, 'Triangul0_Mapa_Codigo.html');
+    } else {
+      res.status(404).send('Archivo Triangul0_Mapa_Codigo.html no encontrado');
+    }
+  };
+  app.get(
+    ['/Triangul0_Mapa_Codigo.html', '/mapa-codigo/download', '/mapa-codigo.html'],
+    sendMapaDownload
+  );
+
   if (!isProd) {
     app.get(['/tabla-maestra', '/tabla-maestra/'], (_req, res) => {
       res.sendFile(path.resolve(__dirname, 'tabla-maestra', 'index.html'));
+    });
+    app.get(['/mapa-codigo', '/mapa-codigo/'], (_req, res) => {
+      res.sendFile(path.resolve(__dirname, 'mapa-codigo', 'index.html'));
     });
     app.use((req, _res, next) => {
       if (req.path === '/juego') {
@@ -50,6 +76,14 @@ async function startServer(): Promise<void> {
         res.sendFile(tablaPath);
       } else {
         res.status(404).send('Tabla Maestra build not found');
+      }
+    });
+    app.get(['/mapa-codigo', '/mapa-codigo/'], (_req, res) => {
+      const mapaPath = path.join(distDir, 'mapa-codigo', 'index.html');
+      if (fs.existsSync(mapaPath)) {
+        res.sendFile(mapaPath);
+      } else {
+        res.status(404).send('Mapa del Código build not found');
       }
     });
     app.use(express.static(distDir));
