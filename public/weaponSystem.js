@@ -684,9 +684,15 @@
         },
     
         getMuzzleOrigin(x, y, angle, forwardOffset = 8) {
+            const ox = typeof gameState !== 'undefined' && gameState && Number.isFinite(gameState.playerVisualOffsetX)
+                ? gameState.playerVisualOffsetX
+                : 0;
+            const oy = typeof gameState !== 'undefined' && gameState && Number.isFinite(gameState.playerVisualOffsetY)
+                ? gameState.playerVisualOffsetY
+                : 0;
             return {
-                x: x + Math.cos(angle) * forwardOffset,
-                y: y + Math.sin(angle) * forwardOffset,
+                x: x + ox + Math.cos(angle) * forwardOffset,
+                y: y + oy + Math.sin(angle) * forwardOffset,
             };
         },
 

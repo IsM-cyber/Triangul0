@@ -79,6 +79,8 @@ test('buildStandaloneHtmlExport generates offline-ready dark mode HTML without m
   assert.ok(html.includes('followPlayer'));
   assert.ok(html.includes('esfera radial magenta-púrpura'));
   assert.ok(html.includes('Alineación Punta / Fogonazos'));
+  assert.ok(html.includes('Nave Reposo y Propulsión'));
+  assert.ok(html.includes('IDLE_40739431'));
   assert.ok(CATALOG_ITEMS.some((item) => item.id === 'enemy_violet'));
   assert.ok(CATALOG_ITEMS.some((item) => item.id === 'world_home_base'));
 });

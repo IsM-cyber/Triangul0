@@ -12,6 +12,7 @@ declare global {
       togglePause: () => void;
       getSavePayload: () => Record<string, unknown>;
       requestFullscreen?: () => void;
+      unlockAudio?: () => void;
       isPlaying: () => boolean;
       isPaused: () => boolean;
     };
@@ -170,12 +171,14 @@ export const PersistenceShell: React.FC = () => {
 
   const handleContinue = useCallback(() => {
     if (!userRef.current) return;
+    window.TRIANGUL0_GAME?.unlockAudio?.();
     window.TRIANGUL0_GAME?.requestFullscreen?.();
     launchSavedGame(userRef.current);
   }, [launchSavedGame]);
 
   const handleNewGame = useCallback(async () => {
     if (!userRef.current) return;
+    window.TRIANGUL0_GAME?.unlockAudio?.();
     window.TRIANGUL0_GAME?.requestFullscreen?.();
     setSubmitting(true);
     setAuthError(null);

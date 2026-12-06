@@ -263,7 +263,21 @@
             cooldownWeaponType: null,
             ammoCount: restoredAmmo,
             ammoPickups: [],
-            homeBase: null
+            homeBase: null,
+            playerVisualOffsetX: 0,
+            playerVisualOffsetY: 0,
+            shipVisualState: {
+                isIdle: true,
+                isMoving: false,
+                idleBlend: 1,
+                rearTrail: 0,
+                leftTrail: 0,
+                rightTrail: 0,
+                leftReverseBlend: 0,
+                rightReverseBlend: 0,
+                isReversing: false,
+                lastTrailSpawnAt: 0
+            }
         };
 
         WEAPON_SYSTEM.init();
@@ -530,7 +544,7 @@
                 if (gameState.gameStarted && gameState.gameActive && !gameState.isPaused) {
                     _pausedFrameRendered = false;
                     updateTurbo();
-                    updatePlayerPosition();
+                    updatePlayerPosition(deltaTime);
                     if (typeof updateHomeBase === 'function') {
                         updateHomeBase(deltaTime);
                     }
@@ -876,7 +890,9 @@
         'beast_pain': 'sounds/rugidoDolor.mp3',
         'spawn_start': 'sounds/spawn.mp3',
         'low_health_warn': 'sounds/vidaBaja.mp3',
-        'energy_recharge': 'assets/aistudio/recargaEnergetica_a00758fe.mp3'
+        'energy_recharge': 'assets/aistudio/recargaEnergetica_a00758fe.mp3',
+        'ship_idle': 'assets/aistudio/IDLE_40739431.mp3',
+        'ship_move': 'assets/aistudio/IDLE_40739431.mp3'
     };
 
     function loadGameSounds() {
@@ -894,11 +910,18 @@
     }
 
     const unlockAudioContext = () => {
-        if (window.SOUND_SYSTEM && window.SOUND_SYSTEM.context && typeof SOUND_SYSTEM.ensureContextRunning === 'function') {
-            SOUND_SYSTEM.ensureContextRunning();
+        if (window.SOUND_SYSTEM) {
+            if (!window.SOUND_SYSTEM.context && typeof SOUND_SYSTEM.init === 'function') {
+                SOUND_SYSTEM.init();
+            }
+            if (typeof SOUND_SYSTEM.ensureContextRunning === 'function') {
+                SOUND_SYSTEM.ensureContextRunning();
+            }
         }
     };
     document.addEventListener('pointerdown', unlockAudioContext, { passive: true });
+    document.addEventListener('click', unlockAudioContext, { passive: true });
+    document.addEventListener('touchstart', unlockAudioContext, { passive: true });
     document.addEventListener('keydown', unlockAudioContext, { passive: true });
 
     function startWithProfile(hydratedSave = null) {
@@ -952,6 +975,8 @@
                 SOUND_SYSTEM.stop('turbo_on');
                 SOUND_SYSTEM.stop('spawn_start');
                 SOUND_SYSTEM.stop('energy_recharge');
+                SOUND_SYSTEM.stop('ship_idle');
+                SOUND_SYSTEM.stop('ship_move');
             }
         }
         if (gameState.homeBase) {
@@ -988,6 +1013,8 @@
             if (window.SOUND_SYSTEM) {
                 SOUND_SYSTEM.stop('turbo_on');
                 SOUND_SYSTEM.stop('energy_recharge');
+                SOUND_SYSTEM.stop('ship_idle');
+                SOUND_SYSTEM.stop('ship_move');
             }
             if (gameState.homeBase) {
                 gameState.homeBase.soundActive = false;
@@ -1101,6 +1128,7 @@
         togglePause,
         getSavePayload,
         requestFullscreen: requestGameplayFullscreen,
+        unlockAudio: unlockAudioContext,
         isPlaying: () => Boolean(gameState.gameStarted && gameState.gameActive),
         isPaused: () => Boolean(gameState.isPaused)
     };

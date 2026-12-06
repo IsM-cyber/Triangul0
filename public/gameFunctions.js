@@ -2687,9 +2687,127 @@ function detectProjectileObstacleCollision(projectile, prevX, prevY) {
     return hitDestructible ? 0 : -1;
 }
 
-function updatePlayerPosition() {
-    if (!gameState.gameActive || gameState.mergingEnemies) return;
+function spawnShipExhaustMotes(nowMs, effectiveLookAngle, shipState) {
+    if (typeof USE_CANVAS_RENDER === 'undefined' || !USE_CANVAS_RENDER || !window.CANVAS_RENDER) return;
+    if (nowMs - (shipState.lastTrailSpawnAt || 0) < 28) return;
 
+    const rear = shipState.rearTrail || 0;
+    const left = shipState.leftTrail || 0;
+    const right = shipState.rightTrail || 0;
+    if (rear <= 0.26 && left <= 0.2 && right <= 0.2) return;
+    shipState.lastTrailSpawnAt = nowMs;
+
+    const palette = typeof CANVAS_RENDER._getShipThrusterPalette === 'function'
+        ? CANVAS_RENDER._getShipThrusterPalette()
+        : { outer: '#e94560', mid: '#ff6b81', core: '#ffd6dc' };
+    const px = gameState.playerX + (gameState.playerVisualOffsetX || 0);
+    const py = gameState.playerY + (gameState.playerVisualOffsetY || 0);
+    const rotRad = (Number.isFinite(gameState.playerRotation) ? gameState.playerRotation : 0) * (Math.PI / 180);
+    const cosR = Math.cos(rotRad);
+    const sinR = Math.sin(rotRad);
+
+    const emitJetMote = (localX, localY, localDirAng, strength) => {
+        const wx = px + localX * cosR - localY * sinR;
+        const wy = py + localX * sinR + localY * cosR;
+        const worldAng = rotRad + localDirAng + (Math.random() - 0.5) * 0.28;
+        const speed = 26 + strength * 42 + Math.random() * 14;
+        CANVAS_RENDER.spawnParticle({
+            x: wx,
+            y: wy,
+            vx: Math.cos(worldAng) * speed,
+            vy: Math.sin(worldAng) * speed,
+            life: 0.16 + strength * 0.12,
+            size: 1.0 + strength * 1.15,
+            color: Math.random() < 0.45 ? palette.mid : palette.outer,
+            shape: 'circle',
+            alphaDecay: 0.65,
+        });
+    };
+
+    if (rear > 0.26) {
+        emitJetMote(0, 8.5, Math.PI / 2, rear);
+    }
+    if (left > 0.2) {
+        const leftRev = shipState.leftReverseBlend || 0;
+        emitJetMote(-4.6 + leftRev * 1.4, 1.4 - leftRev * 2.6, Math.PI - 0.28 + leftRev * 1.0, left);
+    }
+    if (right > 0.2) {
+        const rightRev = shipState.rightReverseBlend || 0;
+        emitJetMote(4.6 - rightRev * 1.4, 1.4 - rightRev * 2.6, 0.28 - rightRev * 1.0, right);
+    }
+}
+
+function updateShipAudioState(isMoving) {
+    if (!window.SOUND_SYSTEM) return;
+    const mode = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && typeof SHIP_EFFECTS_LOGIC.resolveShipAudioMode === 'function')
+        ? SHIP_EFFECTS_LOGIC.resolveShipAudioMode({
+            gameStarted: gameState.gameStarted,
+            gameActive: gameState.gameActive,
+            isPaused: gameState.isPaused,
+            mergingEnemies: gameState.mergingEnemies,
+            isMoving,
+            turboActive: gameState.turboActive,
+            blackTurboActive: gameState.blackTurboActive,
+        })
+        : (gameState.gameStarted && gameState.gameActive && !gameState.isPaused ? (isMoving ? 'move' : 'idle') : 'none');
+
+    if (mode === 'idle') {
+        if (SOUND_SYSTEM.activeSounds && SOUND_SYSTEM.activeSounds['ship_move']) {
+            SOUND_SYSTEM.stop('ship_move');
+        }
+        if (SOUND_SYSTEM.context && SOUND_SYSTEM.context.state === 'suspended') {
+            if (typeof SOUND_SYSTEM.ensureContextRunning === 'function') {
+                SOUND_SYSTEM.ensureContextRunning();
+            }
+            return;
+        }
+        if (
+            SOUND_SYSTEM.buffers &&
+            SOUND_SYSTEM.buffers['ship_idle'] &&
+            (!SOUND_SYSTEM.activeSounds || !SOUND_SYSTEM.activeSounds['ship_idle'])
+        ) {
+            const vol = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC.SHIP_EFFECTS_SPEC)
+                ? SHIP_EFFECTS_LOGIC.SHIP_EFFECTS_SPEC.idleAudioVolume
+                : 1.45;
+            SOUND_SYSTEM.play('ship_idle', vol, 1.0, true, false);
+        }
+    } else if (mode === 'move') {
+        if (SOUND_SYSTEM.activeSounds && SOUND_SYSTEM.activeSounds['ship_idle']) {
+            SOUND_SYSTEM.stop('ship_idle');
+        }
+        if (SOUND_SYSTEM.context && SOUND_SYSTEM.context.state === 'suspended') {
+            if (typeof SOUND_SYSTEM.ensureContextRunning === 'function') {
+                SOUND_SYSTEM.ensureContextRunning();
+            }
+            return;
+        }
+        if (
+            SOUND_SYSTEM.buffers &&
+            SOUND_SYSTEM.buffers['ship_move'] &&
+            (!SOUND_SYSTEM.activeSounds || !SOUND_SYSTEM.activeSounds['ship_move'])
+        ) {
+            const vol = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC.SHIP_EFFECTS_SPEC)
+                ? SHIP_EFFECTS_LOGIC.SHIP_EFFECTS_SPEC.moveAudioVolume
+                : 2.18;
+            SOUND_SYSTEM.play('ship_move', vol, 1.0, true, false);
+        }
+    } else {
+        if (SOUND_SYSTEM.activeSounds && SOUND_SYSTEM.activeSounds['ship_idle']) {
+            SOUND_SYSTEM.stop('ship_idle');
+        }
+        if (SOUND_SYSTEM.activeSounds && SOUND_SYSTEM.activeSounds['ship_move']) {
+            SOUND_SYSTEM.stop('ship_move');
+        }
+    }
+}
+
+function updatePlayerPosition(deltaTime = 0.016) {
+    if (!gameState.gameActive || gameState.mergingEnemies) {
+        updateShipAudioState(false);
+        return;
+    }
+
+    const dt = Number.isFinite(deltaTime) ? Math.min(0.05, Math.max(0.001, deltaTime)) : 0.016;
     const movementStartX = gameState.playerX;
     const movementStartY = gameState.playerY;
     
@@ -2709,6 +2827,10 @@ function updatePlayerPosition() {
     if (gameState.blackTurboActive) {
         currentSpeed *= 3.0;
     }
+
+    let inputMoveX = 0;
+    let inputMoveY = 0;
+    let slipActive = false;
 
     if (gameState.turboActive) {
         currentSpeed *= 6;
@@ -2800,6 +2922,8 @@ function updatePlayerPosition() {
         if (gameState.keys['d'] || gameState.keys['D']) {
             moveX += 1;
         }
+        inputMoveX = moveX;
+        inputMoveY = moveY;
 
         const hasVioletLogic = typeof VIOLET_BEAST_LOGIC !== 'undefined';
         const onVioletStain = Boolean(gameState.hasVioletStains) && hasVioletLogic && VIOLET_BEAST_LOGIC.isPlayerOnVioletStain
@@ -2842,6 +2966,7 @@ function updatePlayerPosition() {
             )
             : { vx: 0, vy: 0, phase: 0, active: false };
         gameState.violetSlipState = slipInput;
+        slipActive = Boolean(slipInput && slipInput.active);
 
         if (slipInput.active) {
             gameState.playerX += slipInput.vx;
@@ -2913,10 +3038,60 @@ function updatePlayerPosition() {
     }
 
     updateCamera();
-    
+
+    const nowMs = Date.now();
+    const isMovingShip = Boolean(gameState.turboActive || inputMoveX !== 0 || inputMoveY !== 0 || slipActive);
+    const effectiveLookAngle = gameState.turboActive ? gameState.turboAngle : lookAngle;
+
+    if (!gameState.shipVisualState) {
+        gameState.shipVisualState = {
+            isIdle: true,
+            isMoving: false,
+            idleBlend: 1,
+            rearTrail: 0,
+            leftTrail: 0,
+            rightTrail: 0,
+            leftReverseBlend: 0,
+            rightReverseBlend: 0,
+            isReversing: false,
+            lastTrailSpawnAt: 0
+        };
+    }
+    const shipState = gameState.shipVisualState;
+    shipState.isMoving = isMovingShip;
+    shipState.isIdle = !isMovingShip;
+
+    const targetIdleBlend = (!isMovingShip && !gameState.blackTurboActive && !gameState.isOnRubble) ? 1 : 0;
+    const blendSpeed = targetIdleBlend > shipState.idleBlend ? 4.2 : 8.5;
+    shipState.idleBlend += (targetIdleBlend - shipState.idleBlend) * Math.min(1, dt * blendSpeed);
+
+    const targetTrails = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && typeof SHIP_EFFECTS_LOGIC.computeDirectionalTrails === 'function')
+        ? SHIP_EFFECTS_LOGIC.computeDirectionalTrails(inputMoveX, inputMoveY, effectiveLookAngle, {
+            turboActive: gameState.turboActive,
+            blackTurboActive: gameState.blackTurboActive
+        })
+        : { rear: isMovingShip ? 0.8 : 0, left: 0, right: 0, leftReverseBlend: 0, rightReverseBlend: 0, isReversing: false };
+
+    const trailLerp = 1 - Math.exp(-16 * dt);
+    shipState.rearTrail += (targetTrails.rear - shipState.rearTrail) * trailLerp;
+    shipState.leftTrail += (targetTrails.left - shipState.leftTrail) * trailLerp;
+    shipState.rightTrail += (targetTrails.right - shipState.rightTrail) * trailLerp;
+    shipState.leftReverseBlend = targetTrails.leftReverseBlend;
+    shipState.rightReverseBlend = targetTrails.rightReverseBlend;
+    shipState.isReversing = targetTrails.isReversing;
+
+    const hover = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && typeof SHIP_EFFECTS_LOGIC.computeIdleHoverOffset === 'function')
+        ? SHIP_EFFECTS_LOGIC.computeIdleHoverOffset(nowMs, shipState.idleBlend, !gameState.isOnRubble && !gameState.blackTurboActive && !gameState.turboActive)
+        : { x: 0, y: 0 };
+    gameState.playerVisualOffsetX = hover.x;
+    gameState.playerVisualOffsetY = hover.y;
+
+    spawnShipExhaustMotes(nowMs, effectiveLookAngle, shipState);
+    updateShipAudioState(isMovingShip);
+
     const playerScreenX = gameState.playerX - gameState.cameraX;
     const playerScreenY = gameState.playerY - gameState.cameraY;
-    
+
     let borderColor = '#e94560';
     let filterStyle = 'drop-shadow(0 0 6px rgba(233,69,96,0.8))';
 
@@ -2938,9 +3113,16 @@ function updatePlayerPosition() {
     } else if (gameState.isInCorpse) {
         borderColor = '#ff6b9d';
         filterStyle = 'drop-shadow(0 0 10px rgba(255,107,157,0.9))';
+    } else if (shipState.idleBlend > 0.01 && typeof SHIP_EFFECTS_LOGIC !== 'undefined' && typeof SHIP_EFFECTS_LOGIC.computeIdleRedGlow === 'function') {
+        const glow = SHIP_EFFECTS_LOGIC.computeIdleRedGlow(nowMs, shipState.idleBlend);
+        filterStyle = glow.outerShadowAlpha > 0.01
+            ? `drop-shadow(0 0 ${glow.shadowBlurPx.toFixed(2)}px rgba(233,69,96,${glow.shadowAlpha.toFixed(3)})) drop-shadow(0 0 ${glow.outerShadowBlurPx.toFixed(2)}px rgba(233,69,96,${glow.outerShadowAlpha.toFixed(3)}))`
+            : `drop-shadow(0 0 ${glow.shadowBlurPx.toFixed(2)}px rgba(233,69,96,${glow.shadowAlpha.toFixed(3)}))`;
     }
 
-    const transformStyle = `translate(-50%, -50%) rotate(${gameState.playerRotation}deg)`;
+    const hoverTx = hover.x.toFixed(2);
+    const hoverTy = hover.y.toFixed(2);
+    const transformStyle = `translate(calc(-50% + ${hoverTx}px), calc(-50% + ${hoverTy}px)) rotate(${gameState.playerRotation}deg)`;
     const finalStyle = `left:${playerScreenX}px;top:${playerScreenY}px;--player-rotation:${gameState.playerRotation}deg;border-bottom-color:${borderColor};filter:${filterStyle};transform:${transformStyle}`;
 
     if (window._lastPlayerCss !== finalStyle) {
@@ -4268,6 +4450,8 @@ function endGame() {
             SOUND_SYSTEM.stop('shot_minigun');
             SOUND_SYSTEM.stop('spawn_start');
             SOUND_SYSTEM.stop('energy_recharge');
+            SOUND_SYSTEM.stop('ship_idle');
+            SOUND_SYSTEM.stop('ship_move');
         }
         SOUND_SYSTEM.play('game_over', 0.6, 1.0);
     }

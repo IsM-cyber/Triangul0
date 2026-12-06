@@ -118,7 +118,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       duration: 'Permanente',
       trigger: 'Inicio / sin buff',
     },
-    special: 'Velocidad direccional: frente +50%, lateral -50%, retroceso -25%. Afectado por zonas azules, escombros y pestilencia.',
+    special: 'Velocidad direccional: frente +50%, lateral -50%, retroceso -25%. En reposo flota sutilmente (±0.68×0.76 px) con resplandor rojo pulsante concéntrico (2200 ms) y estela circular tenue; al moverse activa propulsión trasera (frente), opuesta al desvío lateral (izquierda/derecha) o ambas al retroceder. Usa IDLE_40739431 en bucle de baja prioridad (1.45 reposo, +50% a 2.18 movimiento). Afectado por zonas azules, escombros y pestilencia.',
   },
   {
     id: 'state_spawn_invuln',
@@ -1027,5 +1027,6 @@ export const WORLD_RULES_SUMMARY = [
   { label: 'Spawn Bestia Violeta', value: '4 máx · dist. 4–5', note: 'Núcleo 40 px / Aura deformable 160 px; empuje 1/10 barra.' },
   { label: 'Base Inicial Recarga', value: 'r ≤ 9 px · 1.03 HP/s', note: 'Gemelo blanco +1px, 3 balizas lentas y partículas rojas.' },
   { label: 'Alineación Punta / Fogonazos', value: '600 × 600 · +8 px', note: 'content-box exacto, rotación sin transición y followPlayer en 7 armas.' },
+  { label: 'Nave Reposo y Propulsión', value: '±0.68×0.76 px · +50% audio', note: 'Flotación armónica y halo rojo (2200 ms) en reposo; estela trasera/lateral/retroceso y audio IDLE_40739431 prio 0 (1.45 → 2.18).' },
   { label: 'Progresión Cromática', value: 'Nivel 0 → 32', note: 'Interpolación #16213e → #e94560 por regiones exploradas.' },
 ];

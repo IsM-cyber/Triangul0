@@ -122,6 +122,7 @@ const SOUND_SYSTEM = {
         'beast_pain': 1, 'tentacle_hit': 1, 'tentacle_explosion': 1,
         'brick_hit': 1, 'brick_destroy': 1, 'ammo_pickup': 1,
         'level_up': 1, 'cooldown': 1, 'empty_click': 1,
+        'ship_idle': 0, 'ship_move': 0,
         'debris_step': 0, 'click_menu': 0
     },
     
@@ -152,6 +153,8 @@ const SOUND_SYSTEM = {
         'shot_bazooka': 2,
         'low_health_warn': 1,
         'energy_recharge': 1,
+        'ship_idle': 1,
+        'ship_move': 1,
         'game_over': 1
     },
     defaultMaxVoices: 5,

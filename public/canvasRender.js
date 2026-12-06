@@ -1061,6 +1061,122 @@
             ctx.restore();
         },
 
+        _getShipThrusterPalette() {
+            if (typeof gameState === 'undefined' || !gameState) {
+                return { outer: '#e94560', mid: '#ff6b81', core: '#ffd6dc', glowRgb: '233,69,96' };
+            }
+            if (gameState.blackTurboActive) {
+                return { outer: '#22223b', mid: '#666699', core: '#e0e0ff', glowRgb: '90,90,140' };
+            }
+            if (gameState.turboActive) {
+                return { outer: '#ff9900', mid: '#ffcc00', core: '#ffffff', glowRgb: '255,204,0' };
+            }
+            if (gameState.bluePlayerActive) {
+                return { outer: '#1e90ff', mid: '#66d9ff', core: '#e0f7ff', glowRgb: '30,144,255' };
+            }
+            if (gameState.isOnRubble) {
+                return { outer: '#777777', mid: '#aaaaaa', core: '#eeeeee', glowRgb: '136,136,136' };
+            }
+            if (gameState.isInVioletAura || gameState.isOnVioletStain) {
+                return { outer: '#9d4edd', mid: '#c77dff', core: '#f3d9ff', glowRgb: '157,78,221' };
+            }
+            if (gameState.isInCorpse) {
+                return { outer: '#ff4d88', mid: '#ff85ad', core: '#ffe0eb', glowRgb: '255,107,157' };
+            }
+            return { outer: '#e94560', mid: '#ff6b81', core: '#ffe0e6', glowRgb: '233,69,96' };
+        },
+
+        _drawThrusterPlume(ctx, originX, originY, angle, strength, palette, lengthScale = 1, widthScale = 1) {
+            if (!Number.isFinite(strength) || strength <= 0.02) return;
+            const s = Math.min(1.3, Math.max(0, strength));
+            const flicker = 0.92 + 0.11 * Math.sin((this._frameNow || 0) * 0.042 + angle * 3.1);
+            const len = (3.2 + s * 14.5) * lengthScale * flicker;
+            const halfW = (1.1 + s * 2.1) * widthScale;
+
+            ctx.save();
+            ctx.translate(originX, originY);
+            ctx.rotate(angle);
+
+            // Outer soft thruster glow halo
+            ctx.globalAlpha = Math.min(0.45, 0.14 + s * 0.28);
+            ctx.fillStyle = palette.outer;
+            ctx.beginPath();
+            ctx.ellipse(len * 0.36, 0, len * 0.56, halfW * 1.45, 0, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Mid tapered plasma plume
+            ctx.globalAlpha = Math.min(0.88, 0.26 + s * 0.58);
+            ctx.fillStyle = palette.mid;
+            ctx.beginPath();
+            ctx.moveTo(0, -halfW);
+            ctx.quadraticCurveTo(len * 0.45, -halfW * 0.72, len, 0);
+            ctx.quadraticCurveTo(len * 0.45, halfW * 0.72, 0, halfW);
+            ctx.closePath();
+            ctx.fill();
+
+            // Bright hot core near exhaust nozzle
+            ctx.globalAlpha = Math.min(0.95, 0.32 + s * 0.6);
+            ctx.fillStyle = palette.core;
+            ctx.beginPath();
+            ctx.moveTo(0, -halfW * 0.46);
+            ctx.quadraticCurveTo(len * 0.28, -halfW * 0.3, len * 0.58, 0);
+            ctx.quadraticCurveTo(len * 0.28, halfW * 0.3, 0, halfW * 0.46);
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.restore();
+        },
+
+        drawPlayerEffects() {
+            if (typeof gameState === 'undefined' || !gameState || !gameState.gameStarted || !gameState.gameActive) return;
+            const ctx = this.ctx;
+            if (!ctx || !Number.isFinite(gameState.playerX) || !Number.isFinite(gameState.playerY)) return;
+
+            const camX = gameState.cameraX || 0;
+            const camY = gameState.cameraY || 0;
+            const ox = Number.isFinite(gameState.playerVisualOffsetX) ? gameState.playerVisualOffsetX : 0;
+            const oy = Number.isFinite(gameState.playerVisualOffsetY) ? gameState.playerVisualOffsetY : 0;
+            const sx = gameState.playerX - camX + ox;
+            const sy = gameState.playerY - camY + oy;
+            if (sx < -40 || sx > this.logicalW + 40 || sy < -40 || sy > this.logicalH + 40) return;
+
+            const shipState = gameState.shipVisualState || {};
+
+            // Estelas direccionales (trasera al avanzar / izquierda al ir derecha / derecha al ir izquierda / ambas al retroceder)
+            const palette = this._getShipThrusterPalette();
+            const rotRad = (Number.isFinite(gameState.playerRotation) ? gameState.playerRotation : 0) * (Math.PI / 180);
+            const rearTrail = Number.isFinite(shipState.rearTrail) ? shipState.rearTrail : 0;
+            const leftTrail = Number.isFinite(shipState.leftTrail) ? shipState.leftTrail : 0;
+            const rightTrail = Number.isFinite(shipState.rightTrail) ? shipState.rightTrail : 0;
+            const leftRev = Number.isFinite(shipState.leftReverseBlend) ? shipState.leftReverseBlend : 0;
+            const rightRev = Number.isFinite(shipState.rightReverseBlend) ? shipState.rightReverseBlend : 0;
+
+            if (rearTrail > 0.02 || leftTrail > 0.02 || rightTrail > 0.02) {
+                ctx.save();
+                ctx.translate(sx, sy);
+                ctx.rotate(rotRad);
+
+                if (rearTrail > 0.02) {
+                    this._drawThrusterPlume(ctx, 0, 8, Math.PI / 2, rearTrail, palette, 1.0, 1.0);
+                }
+                if (leftTrail > 0.02) {
+                    const leftAnchorX = -4.6 + leftRev * 1.4;
+                    const leftAnchorY = 1.4 - leftRev * 2.6;
+                    const leftAng = Math.PI - 0.28 + leftRev * 1.0;
+                    this._drawThrusterPlume(ctx, leftAnchorX, leftAnchorY, leftAng, leftTrail, palette, 0.78, 0.8);
+                }
+                if (rightTrail > 0.02) {
+                    const rightAnchorX = 4.6 - rightRev * 1.4;
+                    const rightAnchorY = 1.4 - rightRev * 2.6;
+                    const rightAng = 0.28 - rightRev * 1.0;
+                    this._drawThrusterPlume(ctx, rightAnchorX, rightAnchorY, rightAng, rightTrail, palette, 0.78, 0.8);
+                }
+
+                ctx.restore();
+                ctx.globalAlpha = 1;
+            }
+        },
+
         drawParticles(deltaTime) {
             this.updateParticles(deltaTime);
             const arr = this.particles;
@@ -1089,9 +1205,11 @@
                     const baseRot = Number.isFinite(p.spawnPlayerRot) ? p.spawnPlayerRot : (gameState.playerRotation || 0);
                     const curRot = Number.isFinite(gameState.playerRotation) ? gameState.playerRotation : baseRot;
                     const deltaRotRad = (curRot - baseRot) * (Math.PI / 180);
+                    const ox = Number.isFinite(gameState.playerVisualOffsetX) ? gameState.playerVisualOffsetX : 0;
+                    const oy = Number.isFinite(gameState.playerVisualOffsetY) ? gameState.playerVisualOffsetY : 0;
                     flashAngle = (p.baseAngle !== undefined ? p.baseAngle : flashAngle) + deltaRotRad;
-                    drawWx = gameState.playerX + Math.cos(flashAngle) * (p.muzzleOffset || 8);
-                    drawWy = gameState.playerY + Math.sin(flashAngle) * (p.muzzleOffset || 8);
+                    drawWx = gameState.playerX + ox + Math.cos(flashAngle) * (p.muzzleOffset || 8);
+                    drawWy = gameState.playerY + oy + Math.sin(flashAngle) * (p.muzzleOffset || 8);
                 }
 
                 const pos = this.worldToScreen(drawWx, drawWy);
@@ -1278,7 +1396,8 @@
             }
 
             this.drawAcidSpits();
-    
+
+            this.drawPlayerEffects();
             this.drawParticles(deltaTime);
         },
     

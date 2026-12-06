@@ -88,5 +88,19 @@ let gameState = {
     lastVioletPoisonAt: 0,
     isOnVioletStain: false,
     violetSlipState: { vx: 0, vy: 0, phase: 0, active: false },
-    cooldownWeaponType: null
+    cooldownWeaponType: null,
+    playerVisualOffsetX: 0,
+    playerVisualOffsetY: 0,
+    shipVisualState: {
+        isIdle: true,
+        isMoving: false,
+        idleBlend: 1,
+        rearTrail: 0,
+        leftTrail: 0,
+        rightTrail: 0,
+        leftReverseBlend: 0,
+        rightReverseBlend: 0,
+        isReversing: false,
+        lastTrailSpawnAt: 0
+    }
 };
