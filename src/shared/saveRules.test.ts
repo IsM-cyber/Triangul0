@@ -632,6 +632,43 @@ test('SOUND_SYSTEM does not leak voices on looped/stopped sounds and recovers cl
   assert.equal(SOUND_SYSTEM.voiceCounts.spawn_start || 0, 0);
   assert.ok(SOUND_SYSTEM.play('low_health_warn', 0.4, 1, true, false));
   assert.ok(SOUND_SYSTEM.play('brick_hit', 0.4, 1));
+  SOUND_SYSTEM.stopAll();
+
+  await Promise.all(
+    SOUND_SYSTEM.ensureLoaded({
+      ship_idle: 'assets/aistudio/IDLE_40739431.mp3',
+      ship_move: 'assets/aistudio/IDLE_40739431.mp3',
+      energy_recharge: 'assets/aistudio/recargaEnergetica_a00758fe.mp3',
+    }),
+  );
+
+  // Verify idle/move background ducking and energy_recharge priority 2
+  const idleHandle = SOUND_SYSTEM.play('ship_idle', 0.725, 1, true, false) as unknown as {
+    gainNode: { gain: { value: number } };
+  };
+  assert.ok(idleHandle, 'ship_idle plays at full reduced base volume when nothing else is happening');
+  assert.equal(idleHandle.gainNode.gain.value, 0.725);
+
+  const rechargeHandle = SOUND_SYSTEM.play('energy_recharge', 1.15, 1, true, true) as unknown as {
+    gainNode: { gain: { value: number } };
+  };
+  assert.ok(rechargeHandle, 'energy_recharge plays cleanly');
+  assert.equal(rechargeHandle.gainNode.gain.value, 1.15);
+  assert.ok(
+    idleHandle.gainNode.gain.value < 0.25,
+    'ship_idle ducks into background while energy_recharge is active'
+  );
+
+  SOUND_SYSTEM.stop('energy_recharge');
+  // Simular que pasó la ventana de hold para recuperar protagonismo cuando no pasa nada
+  (SOUND_SYSTEM as unknown as { lastForegroundEventTime: number; updateAmbientDucking: (t?: number) => number }).lastForegroundEventTime = 0;
+  (SOUND_SYSTEM as unknown as { updateAmbientDucking: (t?: number) => number }).updateAmbientDucking(Date.now());
+  assert.equal(
+    idleHandle.gainNode.gain.value,
+    0.725,
+    'ship_idle regains prominence once foreground sounds finish'
+  );
+  SOUND_SYSTEM.stopAll();
 });
 
 test('violet permanent stains and violetHits persist cleanly across save and load', () => {
@@ -1487,14 +1524,14 @@ test('home base plays recargaEnergetica MP3 continuously while recharging and st
     /'energy_recharge'\s*:\s*'assets\/aistudio\/recargaEnergetica_a00758fe\.mp3'/
   );
 
-  const plays: Array<{ name: string; loop: boolean }> = [];
+  const plays: Array<{ name: string; vol: number; loop: boolean }> = [];
   const stops: string[] = [];
   const activeSounds: Record<string, unknown> = {};
 
   const SOUND_SYSTEM = {
     activeSounds,
-    play(name: string, _vol: number, _pitch: number, loop: boolean) {
-      plays.push({ name, loop: Boolean(loop) });
+    play(name: string, vol: number, _pitch: number, loop: boolean) {
+      plays.push({ name, vol, loop: Boolean(loop) });
       const handle = { source: { stop: () => {} }, gainNode: {} };
       activeSounds[name] = handle;
       return handle;
@@ -1548,7 +1585,7 @@ test('home base plays recargaEnergetica MP3 continuously while recharging and st
   assert.ok(spawnedParticles.every((p) => p.color.startsWith('#ff')));
   updateHomeBase(0.1);
   assert.equal(plays.length, 1);
-  assert.deepEqual(plays[0], { name: 'energy_recharge', loop: true });
+  assert.deepEqual(plays[0], { name: 'energy_recharge', vol: 1.15, loop: true });
   assert.equal(stops.length, 0);
 
   // Stepping off the base immediately stops the recharge sound

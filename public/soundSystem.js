@@ -45,6 +45,9 @@ const SOUND_SYSTEM = {
     releaseGainNode(gainNode) {
         if (!gainNode) return;
         try {
+            if (gainNode.gain && typeof gainNode.gain.cancelScheduledValues === 'function' && this.context && Number.isFinite(this.context.currentTime)) {
+                gainNode.gain.cancelScheduledValues(this.context.currentTime);
+            }
             gainNode.disconnect();
             if (this.gainNodePool.length < 48 && !this.gainNodePool.includes(gainNode)) {
                 this.gainNodePool.push(gainNode);
@@ -112,21 +115,59 @@ const SOUND_SYSTEM = {
     voiceCounts: {},
     gainNodePool: [],
     playEpoch: 0,
-    
+    lastForegroundEventTime: 0,
+    duckHoldMs: 550,
+    ambientDuckScale: 0.22,
+    ambientSounds: {
+        'ship_idle': true,
+        'ship_move': true
+    },
+
     // Prioridad: 2=High, 1=Medium, 0=Low
     priorities: {
         'shot_rifle': 2, 'shot_shotgun': 2, 'shot_machinegun': 2, 'shot_minigun': 2,
         'shot_sniper': 2, 'shot_bazooka': 2, 'shot_contact': 1,
-        'player_damage': 2, 'spawn_start': 2, 'game_over': 2,
-        'low_health_warn': 1, 'energy_recharge': 1, 'organic_explosion': 1,
+        'player_damage': 2, 'spawn_start': 2, 'game_over': 2, 'energy_recharge': 2,
+        'low_health_warn': 1, 'turbo_on': 1, 'organic_explosion': 1,
         'beast_pain': 1, 'tentacle_hit': 1, 'tentacle_explosion': 1,
         'brick_hit': 1, 'brick_destroy': 1, 'ammo_pickup': 1,
         'level_up': 1, 'cooldown': 1, 'empty_click': 1,
         'ship_idle': 0, 'ship_move': 0,
         'debris_step': 0, 'click_menu': 0
     },
-    
+
     maxGlobalVoices: 14,
+
+    hasForegroundActivity(now = Date.now()) {
+        for (const instance of this.activeInstances) {
+            if (!instance.isAmbient && (this.priorities[instance.name] || 0) >= 1) {
+                return true;
+            }
+        }
+        return (now - (this.lastForegroundEventTime || 0)) < this.duckHoldMs;
+    },
+
+    getAmbientDuckMultiplier(now = Date.now()) {
+        return this.hasForegroundActivity(now) ? this.ambientDuckScale : 1.0;
+    },
+
+    updateAmbientDucking(now = Date.now()) {
+        const ducked = this.hasForegroundActivity(now);
+        const scale = ducked ? this.ambientDuckScale : 1.0;
+        const timeConst = ducked ? 0.05 : 0.28;
+        const ctxTime = this.context && Number.isFinite(this.context.currentTime) ? this.context.currentTime : null;
+
+        for (const instance of this.activeInstances) {
+            if (!instance.isAmbient || !instance.gainNode || !instance.gainNode.gain) continue;
+            const target = instance.baseVolume * scale;
+            if (ctxTime !== null && typeof instance.gainNode.gain.setTargetAtTime === 'function') {
+                instance.gainNode.gain.setTargetAtTime(target, ctxTime, timeConst);
+            } else {
+                instance.gainNode.gain.value = target;
+            }
+        }
+        return scale;
+    },
     
     // Configuración de cooldowns (ms) para evitar saturación
     cooldowns: {
@@ -219,6 +260,11 @@ const SOUND_SYSTEM = {
             if (incomingPriority < 2) return null;
         }
 
+        const isAmbient = Boolean(this.ambientSounds && this.ambientSounds[name]);
+        if (!isAmbient && incomingPriority >= 1) {
+            this.lastForegroundEventTime = now;
+        }
+
         this.lastPlayedTimes[name] = now;
         this.voiceCounts[name] = currentVoices + 1;
 
@@ -228,7 +274,8 @@ const SOUND_SYSTEM = {
         source.loop = loop;
 
         const gainNode = this.getGainNode();
-        gainNode.gain.value = volume;
+        const initialScale = isAmbient ? this.getAmbientDuckMultiplier(now) : 1.0;
+        gainNode.gain.value = volume * initialScale;
 
         source.connect(gainNode);
         gainNode.connect(this.masterGain);
@@ -238,6 +285,8 @@ const SOUND_SYSTEM = {
             name,
             source,
             gainNode,
+            baseVolume: volume,
+            isAmbient,
             cleanup: () => {
                 if (cleanedUp) return;
                 cleanedUp = true;
@@ -247,6 +296,7 @@ const SOUND_SYSTEM = {
                 }
                 this.activeInstances.delete(instance);
                 this.releaseGainNode(gainNode);
+                this.updateAmbientDucking();
             }
         };
 
@@ -261,7 +311,11 @@ const SOUND_SYSTEM = {
             console.error(`Error iniciando sonido ${name}:`, e);
             return null;
         }
-        
+
+        if (!isAmbient && incomingPriority >= 1) {
+            this.updateAmbientDucking(now);
+        }
+
         return { source, gainNode };
     },
 
@@ -340,7 +394,9 @@ const SOUND_SYSTEM = {
         });
         if (except.size === 0) {
             this.lastPlayedTimes = {};
+            this.lastForegroundEventTime = 0;
         }
+        this.updateAmbientDucking();
     }
 };
 

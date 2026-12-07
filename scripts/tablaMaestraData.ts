@@ -118,7 +118,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       duration: 'Permanente',
       trigger: 'Inicio / sin buff',
     },
-    special: 'Velocidad direccional: frente +50%, lateral -50%, retroceso -25%. En reposo flota sutilmente (±0.68×0.76 px) con resplandor rojo pulsante concéntrico (2200 ms) y estela circular tenue; al moverse activa propulsión trasera (frente), opuesta al desvío lateral (izquierda/derecha) o ambas al retroceder. Usa IDLE_40739431 en bucle de baja prioridad (1.45 reposo, +50% a 2.18 movimiento). Afectado por zonas azules, escombros y pestilencia.',
+    special: 'Velocidad direccional: frente +50%, lateral -50%, retroceso -25%. Dibujada en Canvas como nave triangular: fuselaje central con degradé desde la línea media hacia afuera, alas planas en los triángulos rectos de los extremos de la base y cabina elíptica celeste desplazada hacia la base. En reposo flota sutilmente (±0.68×0.76 px) con resplandor rojo pulsante (2200 ms); al moverse activa propulsión trasera/lateral opuesta/retroceso. Audio IDLE_40739431 reducido 50% (0.725 ↔ 1.09) con atenuación (×0.22) cuando hay eventos activos.',
   },
   {
     id: 'state_spawn_invuln',
@@ -370,7 +370,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       score: '100',
       loot: 'Rifle (15) + Shotgun (4)',
     },
-    special: 'Huye si el jugador está a menos de 250 px. Al chocar o morir por proyectil estalla en fragmentos y mancha permanente. Cada 25 impactos se fusionan en el Evento Especial.',
+    special: 'Textura procedural en Canvas con piel rugosa ámbar/carmín y 3–4 úlceras oscuras marcadas. Huye si el jugador está a menos de 250 px. Al chocar o morir por proyectil estalla en fragmentos y mancha permanente. Cada 25 impactos se fusionan en el Evento Especial.',
   },
   {
     id: 'enemy_fuchsia',
@@ -386,7 +386,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       score: '500',
       loot: 'Machinegun (30) + Sniper (1)',
     },
-    special: 'Al morir por proyectil se divide en 2 nuevas fucsias y deja cadáver tóxico (20 s); al chocar con el jugador resta 7 vidas, activa el cadáver tóxico y respawnea.',
+    special: 'Textura procedural en Canvas con tejido nodular magenta, 5–7 úlceras purulentas y pústulas satélite. Al morir por proyectil se divide en 2 nuevas fucsias y deja cadáver tóxico (20 s); al chocar con el jugador resta 7 vidas, activa el cadáver tóxico y respawnea.',
   },
   {
     id: 'enemy_green',
@@ -402,7 +402,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       score: '2000',
       loot: 'Bazooka (1) + Minigun (500)',
     },
-    special: 'Spawnea si hay >= 3 fucsias, 0 verdes, dist. Manhattan >= 2 (10% prob.). Posee 5 tentáculos de 6 segmentos (60 px). Genera 2 fucsias + cadáver (30 s).',
+    special: 'Textura procedural de cuero verrugoso verde tóxico con 10–12 cráteres ulcerosos multi-escala y pus chartreuse. Spawnea si hay >= 3 fucsias, 0 verdes, dist. Manhattan >= 2 (10% prob.). Posee 5 tentáculos de 6 segmentos (60 px). Genera 2 fucsias + cadáver (30 s).',
   },
   {
     id: 'enemy_blue',
@@ -434,7 +434,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       score: '1200',
       loot: 'Sniper (1) + Bazooka (1) + Minigun (500)',
     },
-    special: 'Máx. 4 en regiones Manhattan 4–5. Su aura viscosa de 72 rayos rodea obstáculos, frena al jugador (×0.58) con veneno (1/500ms), absorbe hasta 8 naranjas/fucsias y al morir deja 420 manchas resbaladizas permanentes.',
+    special: 'Máx. 4 en regiones Manhattan 4–5. Núcleo texturizado rugoso violeta-morado con 7–9 úlceras purulentas y aureola transparente de 72 rayos que rodea obstáculos emulando viscosidad con patrón mucoso toroidal en deriva, filamentos radiales, vacuolas y doble menisco; frena (×0.58), intoxica (1/500ms), absorbe hasta 8 naranjas/fucsias y deja 420 manchas al morir.',
   },
 
   // Sub-entidades
@@ -450,7 +450,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       life: '10 HP / seg.',
       damage: '2 / 1000ms + ×0.5 vel.',
     },
-    special: 'Reaccionan a 300 px. Destruir un segmento (+150 score) corta toda la subcadena hacia la punta.',
+    special: 'Renderizado en sintonía con la Bestia Verde mediante tallo muscular cónico continuo con vena dorsal y nódulos rugosos con pequeñas úlceras/pústulas (y tono inflamado al agarrar). Reaccionan a 300 px; destruir un segmento (+150 score) corta la subcadena hacia la punta.',
   },
   {
     id: 'sub_tentacle_blue',
@@ -592,13 +592,13 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       health: 'Solo Turbo Negro',
       solid: 'Sí (total)',
     },
-    special: 'Capa superior de obstáculos (terreno → zonas azules → paredes → bloques negros). Detiene jugador, bestias, balas (incl. Sniper) y ácido; los destellos de impacto se dibujan encima.',
+    special: 'Capa superior de obstáculos (suelo plano por nivel → agua → paredes → granito). Renderizado procedural como granito oscuro cristalino biselado; detiene jugador, bestias, balas (incl. Sniper) y ácido; los destellos de impacto se dibujan encima.',
   },
   {
     id: 'world_slow',
     category: 'world',
     name: 'Zona Azul (isSlow)',
-    subtitle: 'Campo de fricción',
+    subtitle: 'Agua / campo de fricción',
     accentHex: '#2563eb',
     metrics: {
       density: '3 – 7',
@@ -606,7 +606,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       health: 'Indestructible',
       solid: 'No (transitable)',
     },
-    special: 'Dibujada sobre el terreno y bajo paredes/bloques negros. Reduce velocidad 0.5^n (cap 3), frena sin inmovilizar a bestiAzul/Violeta y es ignorada por Jugador Azul.',
+    special: 'Agua procedural con ondulaciones tonales tenues y caóticas (sin líneas) y oscurecimiento progresivo al superponerse dos o más zonas; dibujada sobre suelo plano y bajo paredes/granito. Reduce velocidad 0.5^n (cap 3), frena sin inmovilizar a bestiAzul/Violeta y es ignorada por Jugador Azul.',
   },
   {
     id: 'world_brick',
@@ -620,7 +620,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       health: '5 HP (+20 score)',
       solid: 'Sí hasta romperse',
     },
-    special: 'Se rompe con armas, ácido o Turbo Negro. Al destruirse deja escombros inestables.',
+    special: 'Mampostería con grano pétreo, juntas de mortero y grietas progresivas por daño. Se rompe con armas, ácido o Turbo Negro dejando escombros inestables.',
   },
   {
     id: 'world_pickup',
@@ -676,7 +676,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       health: '1.03 HP/s (pulso baliza)',
       solid: 'No (zona de recarga)',
     },
-    special: 'Triángulo blanco con periferia +1px, 3 balizas rojas lentas (0.0065 rad/ms) e indicador direccional en el minimapa cuando estás lejos. Al centrarse (r <= 9 px) recarga energía al ritmo lento de las balizas con partículas rojas y audio recargaEnergetica; partidas viejas migran automáticamente a (1,1) en schema v2.',
+    special: 'Triángulo blanco con periferia +1px, 3 balizas rojas lentas (0.0065 rad/ms) e indicador direccional en el minimapa cuando estás lejos. Al centrarse (r <= 9 px) recarga energía al ritmo lento de las balizas con partículas rojas y audio recargaEnergetica de prioridad alta (vol. 1.15, atenuando el fondo de nave); partidas viejas migran automáticamente a (1,1) en schema v2.',
   },
 ];
 
@@ -929,7 +929,7 @@ export const MATRICES: MatrixDefinition[] = [
       { rowId: 'sub_home', colId: 'sc_slow', label: 'Independiente', shortValue: 'No afecta recarga', tone: 'neutral', detail: 'No altera el ritmo de parpadeo ni de recuperación.' },
       { rowId: 'sub_home', colId: 'sc_corpse', label: 'Sin conflicto', shortValue: '—', tone: 'neutral', detail: 'La recarga funciona salvo si el jugador ya murió (0 vida).' },
       { rowId: 'sub_home', colId: 'sc_beast', label: 'Sin inmunidad', shortValue: 'Peligro activo', tone: 'damage', detail: 'La base recarga energía pero no vuelve inmune frente a bestias cercanas.' },
-      { rowId: 'sub_home', colId: 'sc_player', label: 'Recarga lenta', shortValue: '1.03 HP/s + audio', tone: 'bypass', detail: 'Solo al estar bien centrado (r <= 9 px) recarga al ritmo lento de las balizas con partículas rojas y bucle recargaEnergetica.' },
+      { rowId: 'sub_home', colId: 'sc_player', label: 'Recarga lenta', shortValue: '1.03 HP/s + audio', tone: 'bypass', detail: 'Solo al estar bien centrado (r <= 9 px) recarga al ritmo lento de las balizas con partículas rojas y bucle recargaEnergetica en primer plano (vol. 1.15, prio 2).' },
     ],
   },
 ];
@@ -1019,14 +1019,14 @@ export const COMBINATOR_PRESETS: CombinatorPreset[] = [
 
 export const WORLD_RULES_SUMMARY = [
   { label: 'Tamaño de Región', value: '600 × 600 px', note: 'Unidad base de generación (rx, ry).' },
-  { label: 'Orden de Obstáculos', value: 'Terreno → Azul → Pared → Negro', note: 'Capas estrictas; chispas de impacto encima de bloques negros.' },
+  { label: 'Orden de Obstáculos', value: 'Suelo plano → Agua → Pared → Granito', note: 'Capas estrictas; agua con ondulaciones tenues y superposición más oscura, chispas encima del granito.' },
   { label: 'Spatial Hash (Sector)', value: '200 px', note: 'Grilla rápida para obstáculos y colisiones.' },
   { label: 'Regiones en Memoria', value: '5 × 5 (25)', note: 'LOAD_RADIUS = 2; descarga si dist > 4.' },
   { label: 'Regiones Activas (IA)', value: '3 × 3 (9)', note: 'Bestias fuera de 3×3 quedan pausadas.' },
   { label: 'Spawn de bestiAzul', value: '10 máx · 520 px sep.', note: 'Distribuidas en 25 regiones cuando Jugador Azul está activo.' },
   { label: 'Spawn Bestia Violeta', value: '4 máx · dist. 4–5', note: 'Núcleo 40 px / Aura deformable 160 px; empuje 1/10 barra.' },
-  { label: 'Base Inicial Recarga', value: 'r ≤ 9 px · 1.03 HP/s', note: 'Gemelo blanco +1px, 3 balizas lentas y partículas rojas.' },
+  { label: 'Base Inicial Recarga', value: 'r ≤ 9 px · 1.03 HP/s', note: 'Gemelo blanco +1px, 3 balizas lentas, partículas rojas y audio prio 2 (vol. 1.15).' },
   { label: 'Alineación Punta / Fogonazos', value: '600 × 600 · +8 px', note: 'content-box exacto, rotación sin transición y followPlayer en 7 armas.' },
-  { label: 'Nave Reposo y Propulsión', value: '±0.68×0.76 px · +50% audio', note: 'Flotación armónica y halo rojo (2200 ms) en reposo; estela trasera/lateral/retroceso y audio IDLE_40739431 prio 0 (1.45 → 2.18).' },
+  { label: 'Nave, Casco y Propulsión', value: 'Fuselaje + alas + cabina celeste', note: 'Degradé central de fuselaje, triángulos rectos planos laterales y cabina celeste; flotación ±0.68×0.76 px y audio prio 0 (0.725 → 1.09) con ducking ×0.22.' },
   { label: 'Progresión Cromática', value: 'Nivel 0 → 32', note: 'Interpolación #16213e → #e94560 por regiones exploradas.' },
 ];

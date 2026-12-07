@@ -176,7 +176,10 @@ function updateHomeBase(deltaTime) {
         if (window.SOUND_SYSTEM) {
             const isPlaying = Boolean(SOUND_SYSTEM.activeSounds && SOUND_SYSTEM.activeSounds['energy_recharge']);
             if (!isPlaying) {
-                const handle = SOUND_SYSTEM.play('energy_recharge', 0.55, 1.0, true, true);
+                const rechargeVol = (typeof HOME_BASE_LOGIC !== 'undefined' && HOME_BASE_LOGIC.HOME_BASE_SPEC && Number.isFinite(HOME_BASE_LOGIC.HOME_BASE_SPEC.rechargeAudioVolume))
+                    ? HOME_BASE_LOGIC.HOME_BASE_SPEC.rechargeAudioVolume
+                    : 1.15;
+                const handle = SOUND_SYSTEM.play('energy_recharge', rechargeVol, 1.0, true, true);
                 base.soundActive = Boolean(handle);
             } else {
                 base.soundActive = true;
@@ -2768,7 +2771,7 @@ function updateShipAudioState(isMoving) {
         ) {
             const vol = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC.SHIP_EFFECTS_SPEC)
                 ? SHIP_EFFECTS_LOGIC.SHIP_EFFECTS_SPEC.idleAudioVolume
-                : 1.45;
+                : 0.725;
             SOUND_SYSTEM.play('ship_idle', vol, 1.0, true, false);
         }
     } else if (mode === 'move') {
@@ -2788,7 +2791,7 @@ function updateShipAudioState(isMoving) {
         ) {
             const vol = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC.SHIP_EFFECTS_SPEC)
                 ? SHIP_EFFECTS_LOGIC.SHIP_EFFECTS_SPEC.moveAudioVolume
-                : 2.18;
+                : 1.09;
             SOUND_SYSTEM.play('ship_move', vol, 1.0, true, false);
         }
     } else {
@@ -2798,6 +2801,9 @@ function updateShipAudioState(isMoving) {
         if (SOUND_SYSTEM.activeSounds && SOUND_SYSTEM.activeSounds['ship_move']) {
             SOUND_SYSTEM.stop('ship_move');
         }
+    }
+    if (typeof SOUND_SYSTEM.updateAmbientDucking === 'function') {
+        SOUND_SYSTEM.updateAmbientDucking();
     }
 }
 
@@ -3124,6 +3130,15 @@ function updatePlayerPosition(deltaTime = 0.016) {
     const hoverTy = hover.y.toFixed(2);
     const transformStyle = `translate(calc(-50% + ${hoverTx}px), calc(-50% + ${hoverTy}px)) rotate(${gameState.playerRotation}deg)`;
     const finalStyle = `left:${playerScreenX}px;top:${playerScreenY}px;--player-rotation:${gameState.playerRotation}deg;border-bottom-color:${borderColor};filter:${filterStyle};transform:${transformStyle}`;
+
+    const useCanvasShip = typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER && typeof CANVAS_RENDER.drawPlayerShip === 'function';
+    if (useCanvasShip) {
+        if (!player.classList.contains('canvas-ship')) {
+            player.classList.add('canvas-ship');
+        }
+    } else if (player.classList.contains('canvas-ship')) {
+        player.classList.remove('canvas-ship');
+    }
 
     if (window._lastPlayerCss !== finalStyle) {
         window._lastPlayerCss = finalStyle;

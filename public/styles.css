@@ -512,6 +512,15 @@ body {
     z-index: 10
 }
 
+#player.canvas-ship,
+#player.canvas-ship.splash-hit {
+    border-left-color: transparent !important;
+    border-right-color: transparent !important;
+    border-bottom-color: transparent !important;
+    filter: none !important;
+    pointer-events: none;
+}
+
 #player.slowed {
     border-bottom-color: #ff9a00;
     filter: drop-shadow(0 0 8px rgba(255, 154, 0, 0.9))

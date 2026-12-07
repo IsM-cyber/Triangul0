@@ -25,6 +25,14 @@ function loadShipEffects() {
       idleAudioVolume: number;
       moveAudioVolume: number;
     };
+    SHIP_HULL_SPEC: {
+      halfWidth: number;
+      height: number;
+      wingRootX: number;
+      cockpitOffsetY: number;
+      cockpitRx: number;
+      cockpitRy: number;
+    };
     computeShipLocalMove: (mx: number, my: number, ang: number) => {
       moving: boolean;
       forwardAmount: number;
@@ -54,13 +62,30 @@ function loadShipEffects() {
       outerShadowBlurPx: number;
       outerShadowAlpha: number;
     };
+    getPlayerShipHullGeometry: () => {
+      outline: Array<{ x: number; y: number }>;
+      fuselage: Array<{ x: number; y: number }>;
+      leftWing: Array<{ x: number; y: number }>;
+      rightWing: Array<{ x: number; y: number }>;
+      wingRootX: number;
+      seamY: number;
+      baseY: number;
+      cockpit: { cx: number; cy: number; rx: number; ry: number };
+    };
+    getPlayerShipPalette: (state?: Record<string, unknown>) => {
+      spine: string;
+      mid: string;
+      edge: string;
+      wingFlat: string;
+      cockpitMid: string;
+    };
     resolveShipAudioMode: (state: Record<string, unknown>) => 'idle' | 'move' | 'none';
   };
 }
 
-test('SHIP_EFFECTS_SPEC audio volumes scale +50% on move and idle hover floats gently', () => {
+test('SHIP_EFFECTS_SPEC audio volumes reduce 50% and scale +50% on move while idle hover floats gently', () => {
   const logic = loadShipEffects();
-  assert.ok(logic.SHIP_EFFECTS_SPEC.idleAudioVolume >= 1.3 && logic.SHIP_EFFECTS_SPEC.idleAudioVolume <= 1.6);
+  assert.ok(logic.SHIP_EFFECTS_SPEC.idleAudioVolume >= 0.65 && logic.SHIP_EFFECTS_SPEC.idleAudioVolume <= 0.8);
   assert.ok(
     Math.abs(logic.SHIP_EFFECTS_SPEC.moveAudioVolume - logic.SHIP_EFFECTS_SPEC.idleAudioVolume * 1.5) < 0.02
   );
@@ -298,4 +323,34 @@ test('CANVAS_RENDER.drawPlayerEffects draws zero idle flame/solid circle at rest
   assert.ok(flash);
   assert.ok(Math.abs(flash.x - 908.2) < 0.01);
   assert.ok(Math.abs(flash.y - 899.8) < 0.01);
+  assert.ok(ops.includes('ellipse'), 'player spaceship cockpit ellipse rendered cleanly');
+});
+
+test('getPlayerShipHullGeometry builds symmetric fuselage, exact right-triangle wings, and base-shifted cyan cockpit', () => {
+  const logic = loadShipEffects();
+  const geom = logic.getPlayerShipHullGeometry();
+
+  // Exact right triangles at the base ends: vertical leg x = ±wingRootX, horizontal base y = baseY
+  assert.equal(geom.leftWing.length, 3);
+  assert.equal(geom.rightWing.length, 3);
+  assert.equal(geom.leftWing[0].x, geom.leftWing[1].x);
+  assert.equal(geom.leftWing[1].y, geom.leftWing[2].y);
+  assert.equal(geom.rightWing[0].x, geom.rightWing[1].x);
+  assert.equal(geom.rightWing[1].y, geom.rightWing[2].y);
+  assert.equal(geom.leftWing[2].x, -8);
+  assert.equal(geom.rightWing[2].x, 8);
+
+  // Cockpit ellipse centered on X and displaced slightly toward base (y > 0)
+  assert.equal(geom.cockpit.cx, 0);
+  assert.ok(geom.cockpit.cy > 0 && geom.cockpit.cy < geom.baseY);
+  assert.ok(geom.cockpit.rx > 0 && geom.cockpit.ry > geom.cockpit.rx);
+
+  // Palette distinguishes center fuselage highlight from flat wings across states
+  const basePal = logic.getPlayerShipPalette({});
+  assert.notEqual(basePal.spine, basePal.edge);
+  assert.notEqual(basePal.wingFlat, basePal.spine);
+  assert.ok(basePal.cockpitMid.toLowerCase().includes('#24'));
+
+  const turboPal = logic.getPlayerShipPalette({ turboActive: true });
+  assert.equal(turboPal.mid, '#ffcc00');
 });

@@ -88,6 +88,9 @@
         _stainCacheKey: '',
         _patterns: null,
         _patternsCtx: null,
+        _violetSlimePattern: null,
+        _violetSlimeCtx: null,
+        _greenTentacleSprites: null,
         _waterCanvas: null,
         _waterCtx: null,
 
@@ -101,6 +104,35 @@
                 this._patterns = TERRAIN_TEXTURES.createPatternSet(ctx);
                 this._patternsCtx = ctx;
                 return this._patterns;
+            }
+            return null;
+        },
+
+        _ensureVioletSlimePattern() {
+            const ctx = this.ctx;
+            if (!ctx) return null;
+            if (this._violetSlimePattern && this._violetSlimeCtx === ctx) {
+                return this._violetSlimePattern;
+            }
+            if (typeof BEAST_TEXTURES !== 'undefined' && BEAST_TEXTURES && typeof BEAST_TEXTURES.createVioletSlimePattern === 'function') {
+                this._violetSlimePattern = BEAST_TEXTURES.createVioletSlimePattern(ctx);
+                this._violetSlimeCtx = ctx;
+                return this._violetSlimePattern;
+            }
+            return null;
+        },
+
+        _getGreenTentacleSprite(variant = 0, isGrabbing = false) {
+            if (!this._greenTentacleSprites) this._greenTentacleSprites = {};
+            const normVar = ((Math.floor(variant) || 0) % 4 + 4) % 4;
+            const cacheKey = `${isGrabbing ? 'g' : 'n'}_${normVar}`;
+            if (this._greenTentacleSprites[cacheKey]) return this._greenTentacleSprites[cacheKey];
+            if (typeof BEAST_TEXTURES !== 'undefined' && BEAST_TEXTURES && typeof BEAST_TEXTURES.buildGreenTentacleSegmentSprite === 'function') {
+                const sprite = BEAST_TEXTURES.buildGreenTentacleSegmentSprite(normVar, Boolean(isGrabbing));
+                if (sprite) {
+                    this._greenTentacleSprites[cacheKey] = sprite;
+                    return sprite;
+                }
             }
             return null;
         },
@@ -155,9 +187,25 @@
             return 1; // isSlow (zonas azules) sobre terreno
         },
 
-        _getEnemySprite(type) {
+        _getEnemySprite(type, variant = 0) {
             if (!this._enemySprites) this._enemySprites = {};
-            if (this._enemySprites[type]) return this._enemySprites[type];
+            const useTextured =
+                typeof BEAST_TEXTURES !== 'undefined' &&
+                BEAST_TEXTURES &&
+                typeof BEAST_TEXTURES.isSupportedTexturedBeast === 'function' &&
+                BEAST_TEXTURES.isSupportedTexturedBeast(type) &&
+                typeof BEAST_TEXTURES.buildBeastSpriteCanvas === 'function';
+            const normVariant = useTextured ? ((Math.floor(variant) || 0) & 3) : 0;
+            const cacheKey = useTextured ? `${type}_${normVariant}` : type;
+            if (this._enemySprites[cacheKey]) return this._enemySprites[cacheKey];
+
+            if (useTextured) {
+                const textured = BEAST_TEXTURES.buildBeastSpriteCanvas(type, normVariant);
+                if (textured) {
+                    this._enemySprites[cacheKey] = textured;
+                    return textured;
+                }
+            }
 
             let r, color, rgb, spread;
             switch (type) {
@@ -236,8 +284,22 @@
             }
 
             const entry = { canvas: off, half: r + pad };
-            this._enemySprites[type] = entry;
+            this._enemySprites[cacheKey] = entry;
             return entry;
+        },
+
+        _traceVioletAuraPath(ctx, ptsX, ptsY, count) {
+            ctx.beginPath();
+            const firstMidX = (ptsX[count - 1] + ptsX[0]) * 0.5;
+            const firstMidY = (ptsY[count - 1] + ptsY[0]) * 0.5;
+            ctx.moveTo(firstMidX, firstMidY);
+            for (let i = 0; i < count; i++) {
+                const next = (i + 1) % count;
+                const midX = (ptsX[i] + ptsX[next]) * 0.5;
+                const midY = (ptsY[i] + ptsY[next]) * 0.5;
+                ctx.quadraticCurveTo(ptsX[i], ptsY[i], midX, midY);
+            }
+            ctx.closePath();
         },
 
         drawVioletBeast(e, pos) {
@@ -261,84 +323,170 @@
                 const ang = i * angleStep;
                 const baseR = Array.isArray(radii) && radii.length === count ? radii[i] : outerR;
                 const openRatio = Math.max(0, Math.min(1, (baseR - coreR) / span));
-                const wobble = Math.sin(now * 0.004 + i * 0.42 + e.x * 0.01) * 2.6 * openRatio;
+                const wobble =
+                    Math.sin(now * 0.0032 + i * 0.42 + e.x * 0.01) * 2.5 * openRatio +
+                    Math.cos(now * 0.0019 - i * 0.25 + e.y * 0.01) * 1.1 * openRatio;
                 const rr = Math.max(coreR * 0.85, Math.min(baseR, baseR + wobble));
                 ptsX[i] = Math.cos(ang) * rr;
                 ptsY[i] = Math.sin(ang) * rr;
             }
 
-            // Smooth closed quadratic loop wrapping around walls/blocks/slow-zones
-            ctx.beginPath();
-            const firstMidX = (ptsX[count - 1] + ptsX[0]) * 0.5;
-            const firstMidY = (ptsY[count - 1] + ptsY[0]) * 0.5;
-            ctx.moveTo(firstMidX, firstMidY);
-            for (let i = 0; i < count; i++) {
-                const next = (i + 1) % count;
-                const midX = (ptsX[i] + ptsX[next]) * 0.5;
-                const midY = (ptsY[i] + ptsY[next]) * 0.5;
-                ctx.quadraticCurveTo(ptsX[i], ptsY[i], midX, midY);
-            }
-            ctx.closePath();
-
             if (!this._violetGradCache || this._violetGradCache.coreR !== coreR || this._violetGradCache.outerR !== outerR) {
-                const auraGrad = ctx.createRadialGradient(0, 0, coreR * 0.75, 0, 0, outerR);
-                auraGrad.addColorStop(0, 'rgba(157, 78, 221, 0.44)');
-                auraGrad.addColorStop(0.55, 'rgba(123, 44, 191, 0.28)');
-                auraGrad.addColorStop(1, 'rgba(199, 125, 255, 0.14)');
-                const coreGlow = ctx.createRadialGradient(0, 0, coreR * 0.6, 0, 0, coreR + 12);
-                coreGlow.addColorStop(0, 'rgba(157, 78, 221, 0.38)');
+                const auraGrad = ctx.createRadialGradient(0, 0, coreR * 0.72, 0, 0, outerR);
+                auraGrad.addColorStop(0, 'rgba(96, 20, 168, 0.34)');
+                auraGrad.addColorStop(0.55, 'rgba(136, 48, 212, 0.20)');
+                auraGrad.addColorStop(0.88, 'rgba(164, 72, 232, 0.24)');
+                auraGrad.addColorStop(1, 'rgba(198, 122, 255, 0.30)');
+                const coreGlow = ctx.createRadialGradient(0, 0, coreR * 0.6, 0, 0, coreR + 14);
+                coreGlow.addColorStop(0, 'rgba(157, 78, 221, 0.42)');
                 coreGlow.addColorStop(1, 'rgba(157, 78, 221, 0)');
                 this._violetGradCache = { coreR, outerR, auraGrad, coreGlow };
             }
 
+            // 1) Base traslúcida adaptativa + textura interior de viscosidad recortada al contorno
+            this._traceVioletAuraPath(ctx, ptsX, ptsY, count);
             ctx.fillStyle = this._violetGradCache.auraGrad;
             ctx.fill();
 
-            ctx.strokeStyle = 'rgba(212, 165, 255, 0.78)';
-            ctx.lineWidth = 2.2;
-            ctx.stroke();
+            if (typeof ctx.clip === 'function') {
+                ctx.save();
+                this._traceVioletAuraPath(ctx, ptsX, ptsY, count);
+                ctx.clip();
 
-            // Subtle drifting venom motes inside the adapted aura
-            ctx.fillStyle = 'rgba(224, 170, 255, 0.42)';
-            for (let m = 0; m < 6; m++) {
-                const mAng = now * 0.0012 * (m % 2 === 0 ? 1 : -1) + m * 1.05;
-                const maxLocalR = typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.getAdaptedAuraRadiusAtAngle
-                    ? VIOLET_BEAST_LOGIC.getAdaptedAuraRadiusAtAngle(radii, mAng, outerR)
-                    : outerR;
-                const orbitDist = Math.min(maxLocalR - 10, coreR + 28 + (m % 3) * 28);
-                if (orbitDist > coreR + 6) {
-                    const mx = Math.cos(mAng) * orbitDist;
-                    const my = Math.sin(mAng) * orbitDist;
-                    ctx.beginPath();
-                    ctx.arc(mx, my, 3.2 + (m % 2) * 1.6, 0, Math.PI * 2);
-                    ctx.fill();
+                // Patrón mucoso toroidal en doble deriva lenta (mantiene transparencia para ver suelo y absorciones)
+                const slimePat = this._ensureVioletSlimePattern();
+                if (slimePat && typeof ctx.fillRect === 'function') {
+                    const setOffset =
+                        typeof TERRAIN_TEXTURES !== 'undefined' &&
+                        TERRAIN_TEXTURES &&
+                        typeof TERRAIN_TEXTURES.setPatternWorldOffset === 'function'
+                            ? TERRAIN_TEXTURES.setPatternWorldOffset
+                            : null;
+                    const ox1 = (now * 0.0085 + e.x * 0.15) % 128;
+                    const oy1 = (now * 0.0055 + e.y * 0.15) % 128;
+                    if (setOffset) setOffset(slimePat, ox1, oy1);
+                    ctx.globalAlpha = 0.85;
+                    ctx.fillStyle = slimePat;
+                    ctx.fillRect(-outerR - 6, -outerR - 6, (outerR + 6) * 2, (outerR + 6) * 2);
+
+                    const ox2 = (-now * 0.0055 + e.y * 0.12 + 43) % 128;
+                    const oy2 = (now * 0.0075 - e.x * 0.12 + 71) % 128;
+                    if (setOffset) setOffset(slimePat, ox2, oy2);
+                    ctx.globalAlpha = 0.52;
+                    ctx.fillRect(-outerR - 6, -outerR - 6, (outerR + 6) * 2, (outerR + 6) * 2);
+                    ctx.globalAlpha = 1;
                 }
+
+                // Filamentos viscosos radiales elásticos conectando el núcleo con los lóbulos exteriores
+                if (typeof ctx.quadraticCurveTo === 'function') {
+                    const strandCount = 8;
+                    for (let s = 0; s < strandCount; s++) {
+                        const baseAng = (s / strandCount) * Math.PI * 2 + now * 0.00028 * (s % 2 === 0 ? 1 : -1);
+                        const tipAng = baseAng + Math.sin(now * 0.0018 + s * 1.4) * 0.18;
+                        const maxLocalR = typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.getAdaptedAuraRadiusAtAngle
+                            ? VIOLET_BEAST_LOGIC.getAdaptedAuraRadiusAtAngle(radii, tipAng, outerR)
+                            : outerR;
+                        const endR = Math.max(coreR + 12, Math.min(maxLocalR - 5, coreR + (maxLocalR - coreR) * (0.72 + 0.18 * Math.sin(now * 0.002 + s))));
+                        const midR = (coreR * 0.9 + endR) * 0.52;
+                        const bendAng = (baseAng + tipAng) * 0.5 + Math.cos(now * 0.0025 + s * 2.1) * 0.24;
+
+                        ctx.strokeStyle = s % 2 === 0 ? 'rgba(196, 114, 255, 0.20)' : 'rgba(150, 62, 224, 0.22)';
+                        ctx.lineWidth = 4.2 + (s % 2) * 1.6;
+                        ctx.lineCap = 'round';
+                        ctx.beginPath();
+                        ctx.moveTo(Math.cos(baseAng) * (coreR * 0.88), Math.sin(baseAng) * (coreR * 0.88));
+                        ctx.quadraticCurveTo(
+                            Math.cos(bendAng) * midR,
+                            Math.sin(bendAng) * midR,
+                            Math.cos(tipAng) * endR,
+                            Math.sin(tipAng) * endR
+                        );
+                        ctx.stroke();
+                    }
+                }
+
+                // Burbujas / vacuolas gelatinosas traslúcidas con reflejo húmedo de tensión superficial
+                for (let m = 0; m < 7; m++) {
+                    const mAng = now * 0.00085 * (m % 2 === 0 ? 1 : -1) + m * 0.91;
+                    const maxLocalR = typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.getAdaptedAuraRadiusAtAngle
+                        ? VIOLET_BEAST_LOGIC.getAdaptedAuraRadiusAtAngle(radii, mAng, outerR)
+                        : outerR;
+                    const orbitDist = Math.min(maxLocalR - 12, coreR + 26 + (m % 3) * 28 + Math.sin(now * 0.0016 + m) * 6);
+                    if (orbitDist > coreR + 8) {
+                        const mx = Math.cos(mAng) * orbitDist;
+                        const my = Math.sin(mAng) * orbitDist;
+                        const vr = 4.2 + (m % 3) * 1.9;
+
+                        ctx.fillStyle = 'rgba(164, 74, 236, 0.24)';
+                        ctx.beginPath();
+                        ctx.arc(mx, my, vr, 0, Math.PI * 2);
+                        ctx.fill();
+
+                        ctx.strokeStyle = 'rgba(244, 218, 255, 0.56)';
+                        ctx.lineWidth = 1.1;
+                        ctx.beginPath();
+                        ctx.arc(mx, my, vr * 0.72, -Math.PI * 0.92, -Math.PI * 0.18);
+                        ctx.stroke();
+                    }
+                }
+
+                ctx.restore();
             }
 
-            // Solid 1/4 center core (40px radius)
+            // 2) Menisco gelatinoso doble sobre el borde exterior (sin opacar el interior)
+            this._traceVioletAuraPath(ctx, ptsX, ptsY, count);
+            ctx.strokeStyle = 'rgba(138, 44, 226, 0.20)';
+            ctx.lineWidth = 5.5;
+            ctx.stroke();
+
+            ctx.strokeStyle = 'rgba(226, 182, 255, 0.66)';
+            ctx.lineWidth = 1.75;
+            ctx.stroke();
+
+            // 3) Núcleo central texturizado rugoso con úlceras (40 px)
             const pulse = 1 + 0.025 * Math.sin(now * 0.0038 + e.y * 0.01);
             const drawCoreR = coreR * pulse;
 
             ctx.fillStyle = this._violetGradCache.coreGlow;
             ctx.beginPath();
-            ctx.arc(0, 0, drawCoreR + 12, 0, Math.PI * 2);
+            ctx.arc(0, 0, drawCoreR + 14, 0, Math.PI * 2);
             ctx.fill();
 
-            ctx.fillStyle = '#5a189a';
-            ctx.beginPath();
-            ctx.arc(0, 0, drawCoreR, 0, Math.PI * 2);
-            ctx.fill();
+            const hasTexturedViolet =
+                typeof BEAST_TEXTURES !== 'undefined' &&
+                BEAST_TEXTURES &&
+                typeof BEAST_TEXTURES.isSupportedTexturedBeast === 'function' &&
+                BEAST_TEXTURES.isSupportedTexturedBeast('violet');
+            const variant = hasTexturedViolet && typeof BEAST_TEXTURES.getEnemyVariantIndex === 'function'
+                ? BEAST_TEXTURES.getEnemyVariantIndex(e)
+                : 0;
+            const sprite = hasTexturedViolet ? this._getEnemySprite('violet', variant) : null;
 
-            ctx.strokeStyle = '#c77dff';
-            ctx.lineWidth = 2.6;
-            ctx.beginPath();
-            ctx.arc(0, 0, drawCoreR - 1.2, 0, Math.PI * 2);
-            ctx.stroke();
+            if (sprite && sprite.canvas && typeof ctx.drawImage === 'function') {
+                const scaleFactor = drawCoreR / Math.max(1, sprite.radius || coreR);
+                const drawHalf = sprite.half * scaleFactor;
+                const sway = Math.sin(now * 0.0019 + variant * 1.6 + (e.x || 0) * 0.01) * 0.055;
+                ctx.save();
+                if (typeof ctx.rotate === 'function') ctx.rotate(sway);
+                ctx.drawImage(sprite.canvas, -drawHalf, -drawHalf, drawHalf * 2, drawHalf * 2);
+                ctx.restore();
+            } else {
+                ctx.fillStyle = '#5a189a';
+                ctx.beginPath();
+                ctx.arc(0, 0, drawCoreR, 0, Math.PI * 2);
+                ctx.fill();
 
-            ctx.fillStyle = '#240046';
-            ctx.beginPath();
-            ctx.arc(0, 0, drawCoreR * 0.52, 0, Math.PI * 2);
-            ctx.fill();
+                ctx.strokeStyle = '#c77dff';
+                ctx.lineWidth = 2.6;
+                ctx.beginPath();
+                ctx.arc(0, 0, drawCoreR - 1.2, 0, Math.PI * 2);
+                ctx.stroke();
+
+                ctx.fillStyle = '#240046';
+                ctx.beginPath();
+                ctx.arc(0, 0, drawCoreR * 0.52, 0, Math.PI * 2);
+                ctx.fill();
+            }
 
             ctx.restore();
         },
@@ -357,17 +505,40 @@
                 return;
             }
     
-            const sprite = this._getEnemySprite(e.type);
+            const isTexturedBeast =
+                typeof BEAST_TEXTURES !== 'undefined' &&
+                BEAST_TEXTURES &&
+                typeof BEAST_TEXTURES.isSupportedTexturedBeast === 'function' &&
+                BEAST_TEXTURES.isSupportedTexturedBeast(e.type);
+            const variant = isTexturedBeast && typeof BEAST_TEXTURES.getEnemyVariantIndex === 'function'
+                ? BEAST_TEXTURES.getEnemyVariantIndex(e)
+                : 0;
+            const sprite = this._getEnemySprite(e.type, variant);
             const pulse = 1 + 0.03 * Math.sin(this._frameNow * 0.00333 + e.x * 0.01);
             const drawHalf = sprite.half * pulse;
 
-            ctx.drawImage(
-                sprite.canvas,
-                pos.sx - drawHalf,
-                pos.sy - drawHalf,
-                drawHalf * 2,
-                drawHalf * 2
-            );
+            if (isTexturedBeast && typeof ctx.save === 'function' && typeof ctx.rotate === 'function') {
+                const sway = Math.sin(this._frameNow * 0.0022 + variant * 1.7 + (e.tentacleWavePhase || 0)) * 0.075;
+                ctx.save();
+                ctx.translate(pos.sx, pos.sy);
+                ctx.rotate(sway);
+                ctx.drawImage(
+                    sprite.canvas,
+                    -drawHalf,
+                    -drawHalf,
+                    drawHalf * 2,
+                    drawHalf * 2
+                );
+                ctx.restore();
+            } else {
+                ctx.drawImage(
+                    sprite.canvas,
+                    pos.sx - drawHalf,
+                    pos.sy - drawHalf,
+                    drawHalf * 2,
+                    drawHalf * 2
+                );
+            }
 
             if (e.type === 'blue' && (e.auraSlowed || e.slowZonesCount > 0)) {
                 ctx.save();
@@ -387,8 +558,7 @@
             const ctx = this.ctx;
             const camX = gameState.cameraX || 0;
             const camY = gameState.cameraY || 0;
-            const maxX = this.logicalW + 120;
-            const maxY = this.logicalH + 120;
+            const now = this._frameNow;
 
             TENTACLE_SYSTEM.activeTentacles.forEach((tentacles) => {
                 for (let t = 0; t < tentacles.length; t++) {
@@ -404,46 +574,130 @@
                     const grabbing = tentacle.isGrabbing;
                     const isBlue = tentacle.enemyType === 'blue';
 
-                    // Conector orgánico suave entre segmentos para enfatizar la onda
-                    if (segs.length > 1) {
-                        ctx.beginPath();
-                        ctx.moveTo(sx0, sy0);
-                        for (let i = 1; i < segs.length; i++) {
-                            ctx.lineTo(segs[i].x - camX, segs[i].y - camY);
+                    if (isBlue) {
+                        // Tentáculos azules se mantienen sin cambios ("las azules despues vemos")
+                        if (segs.length > 1) {
+                            ctx.beginPath();
+                            ctx.moveTo(sx0, sy0);
+                            for (let i = 1; i < segs.length; i++) {
+                                ctx.lineTo(segs[i].x - camX, segs[i].y - camY);
+                            }
+                            ctx.strokeStyle = grabbing ? 'rgba(255,153,0,0.45)' : 'rgba(0,185,255,0.45)';
+                            ctx.lineWidth = 3.5;
+                            ctx.lineCap = 'round';
+                            ctx.lineJoin = 'round';
+                            ctx.stroke();
                         }
-                        ctx.strokeStyle = grabbing
-                            ? 'rgba(255,153,0,0.45)'
-                            : (isBlue ? 'rgba(0,185,255,0.45)' : 'rgba(0,220,0,0.38)');
-                        ctx.lineWidth = isBlue ? 3.5 : 3;
-                        ctx.lineCap = 'round';
-                        ctx.lineJoin = 'round';
-                        ctx.stroke();
+
+                        for (let i = 0; i < segs.length; i++) {
+                            const seg = segs[i];
+                            const sx = seg.x - camX;
+                            const sy = seg.y - camY;
+                            let rad = seg.size * 0.5;
+                            if (grabbing && i === segs.length - 1) {
+                                rad *= 1 + 0.1 * Math.sin(now * 0.01);
+                            }
+
+                            if (grabbing) {
+                                ctx.fillStyle = i === 0 ? '#ff9900' : (i < segs.length - 1 ? '#ffaa22' : '#ffcc55');
+                            } else {
+                                ctx.fillStyle = i === 0 ? '#0077ff' : (i < segs.length - 1 ? '#00bfff' : '#7be8ff');
+                            }
+
+                            ctx.beginPath();
+                            ctx.arc(sx, sy, rad, 0, Math.PI * 2);
+                            ctx.fill();
+                        }
+                        continue;
+                    }
+
+                    // Tentáculos de Bestia Verde en sintonía: tallo muscular cónico + nódulos rugosos con pústulas/úlceras
+                    if (segs.length > 1) {
+                        ctx.save();
+                        for (let i = 0; i < segs.length - 1; i++) {
+                            const a = segs[i];
+                            const b = segs[i + 1];
+                            const ax = a.x - camX;
+                            const ay = a.y - camY;
+                            const bx = b.x - camX;
+                            const by = b.y - camY;
+                            const dx = bx - ax;
+                            const dy = by - ay;
+                            const len = Math.hypot(dx, dy) || 1;
+                            const px = -dy / len;
+                            const py = dx / len;
+                            const ra = a.size * 0.45;
+                            const rb = b.size * 0.45;
+
+                            ctx.beginPath();
+                            ctx.moveTo(ax + px * ra, ay + py * ra);
+                            ctx.lineTo(bx + px * rb, by + py * rb);
+                            ctx.lineTo(bx - px * rb, by - py * rb);
+                            ctx.lineTo(ax - px * ra, ay - py * ra);
+                            ctx.closePath();
+
+                            ctx.fillStyle = grabbing ? '#8f2708' : '#0f5e14';
+                            ctx.fill();
+
+                            ctx.strokeStyle = grabbing ? 'rgba(64, 10, 2, 0.78)' : 'rgba(5, 38, 8, 0.82)';
+                            ctx.lineWidth = 1.05;
+                            ctx.stroke();
+
+                            // Vena dorsal iluminada superior-izquierda a lo largo del tentáculo
+                            ctx.strokeStyle = grabbing ? 'rgba(255, 142, 42, 0.55)' : 'rgba(112, 238, 66, 0.45)';
+                            ctx.lineWidth = Math.max(0.9, (ra + rb) * 0.24);
+                            ctx.lineCap = 'round';
+                            ctx.beginPath();
+                            ctx.moveTo(ax - 0.8, ay - 0.8);
+                            ctx.lineTo(bx - 0.8, by - 0.8);
+                            ctx.stroke();
+                        }
+                        ctx.restore();
                     }
 
                     for (let i = 0; i < segs.length; i++) {
                         const seg = segs[i];
                         const sx = seg.x - camX;
                         const sy = seg.y - camY;
-                        let rad = seg.size * 0.5;
+                        let rad = seg.size * 0.58;
                         if (grabbing && i === segs.length - 1) {
-                            rad *= 1 + 0.1 * Math.sin(this._frameNow * 0.01);
+                            rad *= 1 + 0.1 * Math.sin(now * 0.01);
                         }
 
-                        if (grabbing) {
-                            ctx.fillStyle = i === 0 ? '#ff9900' : (i < segs.length - 1 ? '#ffaa22' : '#ffcc55');
-                        } else if (isBlue) {
-                            ctx.fillStyle = i === 0 ? '#0077ff' : (i < segs.length - 1 ? '#00bfff' : '#7be8ff');
-                        } else if (i === 0) {
-                            ctx.fillStyle = '#00ee00';
-                        } else if (i < segs.length - 1) {
-                            ctx.fillStyle = '#33ff33';
+                        let segAngle = tentacle.angle || 0;
+                        if (i < segs.length - 1) {
+                            segAngle = Math.atan2(segs[i + 1].y - seg.y, segs[i + 1].x - seg.x);
+                        } else if (i > 0) {
+                            segAngle = Math.atan2(seg.y - segs[i - 1].y, seg.x - segs[i - 1].x);
+                        }
+
+                        const sprite = this._getGreenTentacleSprite((tentacle.index || 0) + i, grabbing);
+                        if (sprite && sprite.canvas && typeof ctx.drawImage === 'function') {
+                            const scaleFactor = rad / Math.max(1, sprite.radius || 8);
+                            const drawHalf = sprite.half * scaleFactor;
+                            ctx.save();
+                            ctx.translate(sx, sy);
+                            if (typeof ctx.rotate === 'function') {
+                                ctx.rotate(segAngle * 0.25 + (i % 2 === 0 ? 0.14 : -0.14));
+                            }
+                            ctx.drawImage(sprite.canvas, -drawHalf, -drawHalf, drawHalf * 2, drawHalf * 2);
+                            ctx.restore();
                         } else {
-                            ctx.fillStyle = '#66ff66';
+                            ctx.fillStyle = grabbing
+                                ? (i === 0 ? '#ff9900' : '#ffaa22')
+                                : (i === 0 ? '#118819' : '#26ba2e');
+                            ctx.beginPath();
+                            ctx.arc(sx, sy, rad, 0, Math.PI * 2);
+                            ctx.fill();
                         }
 
-                        ctx.beginPath();
-                        ctx.arc(sx, sy, rad, 0, Math.PI * 2);
-                        ctx.fill();
+                        if (i === segs.length - 1) {
+                            // Destello purulento húmedo en la punta del tentáculo
+                            ctx.fillStyle = grabbing ? 'rgba(255, 224, 128, 0.72)' : 'rgba(182, 255, 76, 0.65)';
+                            ctx.beginPath();
+                            ctx.arc(sx + Math.cos(segAngle) * rad * 0.32, sy + Math.sin(segAngle) * rad * 0.32, Math.max(1.1, rad * 0.34), 0, Math.PI * 2);
+                            ctx.fill();
+                        }
                     }
                 }
             });
@@ -1411,6 +1665,153 @@
             ctx.restore();
         },
 
+        _fillPoly(ctx, pts) {
+            if (!pts || pts.length < 3) return;
+            ctx.beginPath();
+            ctx.moveTo(pts[0].x, pts[0].y);
+            for (let i = 1; i < pts.length; i++) {
+                ctx.lineTo(pts[i].x, pts[i].y);
+            }
+            ctx.closePath();
+            ctx.fill();
+        },
+
+        drawPlayerShip(ctx, sx, sy, rotRad) {
+            const shipLogic = typeof SHIP_EFFECTS_LOGIC !== 'undefined' ? SHIP_EFFECTS_LOGIC : null;
+            if (!shipLogic || typeof shipLogic.getPlayerShipHullGeometry !== 'function') return;
+
+            const geom = shipLogic.getPlayerShipHullGeometry();
+            if (!this._playerEl && typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+                this._playerEl = document.getElementById('player');
+            }
+            const playerEl = this._playerEl;
+            const isSplashHit = Boolean(playerEl && playerEl.classList && playerEl.classList.contains('splash-hit'));
+
+            const pal = shipLogic.getPlayerShipPalette({
+                blackTurboActive: gameState.blackTurboActive,
+                turboActive: gameState.turboActive,
+                bluePlayerActive: gameState.bluePlayerActive,
+                isOnRubble: gameState.isOnRubble,
+                isInVioletAura: gameState.isInVioletAura,
+                isOnVioletStain: gameState.isOnVioletStain,
+                isInCorpse: gameState.isInCorpse,
+                slowZonesCount: gameState.playerSlowZonesCount || 0,
+                splashHit: isSplashHit,
+            });
+
+            const shipState = gameState.shipVisualState || {};
+            const nowMs = this._frameNow || Date.now();
+            let glowBlur = pal.glowBlur;
+            let glowAlpha = pal.glowAlpha;
+            if (
+                !isSplashHit &&
+                !gameState.blackTurboActive &&
+                !gameState.turboActive &&
+                !gameState.bluePlayerActive &&
+                !gameState.isOnRubble &&
+                !gameState.isInVioletAura &&
+                !gameState.isOnVioletStain &&
+                !gameState.isInCorpse &&
+                !(gameState.playerSlowZonesCount > 0) &&
+                shipState.idleBlend > 0.01 &&
+                typeof shipLogic.computeIdleRedGlow === 'function'
+            ) {
+                const idleGlow = shipLogic.computeIdleRedGlow(nowMs, shipState.idleBlend);
+                glowBlur = idleGlow.shadowBlurPx;
+                glowAlpha = idleGlow.shadowAlpha;
+            }
+
+            let drawX = sx;
+            let drawY = sy;
+            let extraRot = 0;
+            if (gameState.isOnRubble) {
+                drawX += Math.sin(nowMs * 0.055) * 0.9;
+                extraRot = Math.cos(nowMs * 0.055) * 0.012;
+            }
+
+            ctx.save();
+            ctx.translate(drawX, drawY);
+            ctx.rotate(rotRad + extraRot);
+            if (isSplashHit && typeof ctx.scale === 'function') {
+                ctx.scale(1.12, 1.12);
+            }
+
+            // 1) Silueta exterior con resplandor de estado
+            ctx.save();
+            ctx.shadowColor = `rgba(${pal.glowRgb}, ${glowAlpha.toFixed(3)})`;
+            ctx.shadowBlur = glowBlur;
+            ctx.fillStyle = pal.wingFlat;
+            this._fillPoly(ctx, geom.outline);
+            ctx.restore();
+
+            // 2) Alas planas en los triángulos rectos de ambos extremos de la base
+            ctx.fillStyle = pal.wingFlat;
+            this._fillPoly(ctx, geom.leftWing);
+            this._fillPoly(ctx, geom.rightWing);
+
+            // 3) Fuselaje central con degradé simétrico desde la línea central hacia afuera
+            if (typeof ctx.createLinearGradient === 'function') {
+                const wr = geom.wingRootX;
+                const grad = ctx.createLinearGradient(-wr, 0, wr, 0);
+                grad.addColorStop(0, pal.edge);
+                grad.addColorStop(0.26, pal.mid);
+                grad.addColorStop(0.5, pal.spine);
+                grad.addColorStop(0.74, pal.mid);
+                grad.addColorStop(1, pal.edge);
+                ctx.fillStyle = grad;
+            } else {
+                ctx.fillStyle = pal.mid;
+            }
+            this._fillPoly(ctx, geom.fuselage);
+
+            // 4) Líneas sutiles de encastre entre fuselaje y alas rectas
+            ctx.strokeStyle = pal.seam;
+            ctx.lineWidth = 0.6;
+            ctx.beginPath();
+            ctx.moveTo(-geom.wingRootX, geom.seamY);
+            ctx.lineTo(-geom.wingRootX, geom.baseY);
+            ctx.moveTo(geom.wingRootX, geom.seamY);
+            ctx.lineTo(geom.wingRootX, geom.baseY);
+            ctx.stroke();
+
+            // 5) Cabina: elipse celeste en el centro algo desplazada hacia la base
+            if (typeof ctx.ellipse === 'function') {
+                const c = geom.cockpit;
+                ctx.fillStyle = pal.cockpitFrame;
+                ctx.beginPath();
+                ctx.ellipse(c.cx, c.cy, c.rx + 0.28, c.ry + 0.28, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                if (typeof ctx.createRadialGradient === 'function') {
+                    const glass = ctx.createRadialGradient(
+                        c.cx - c.rx * 0.28,
+                        c.cy - c.ry * 0.25,
+                        0.15,
+                        c.cx,
+                        c.cy,
+                        c.ry
+                    );
+                    glass.addColorStop(0, pal.cockpitHighlight);
+                    glass.addColorStop(0.55, pal.cockpitMid);
+                    glass.addColorStop(1, pal.cockpitRim);
+                    ctx.fillStyle = glass;
+                } else {
+                    ctx.fillStyle = pal.cockpitMid;
+                }
+                ctx.beginPath();
+                ctx.ellipse(c.cx, c.cy, c.rx, c.ry, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Destello sutil sobre el cristal de cabina
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.58)';
+                ctx.beginPath();
+                ctx.ellipse(c.cx - 0.4, c.cy - 0.95, 0.42, 0.85, -0.18, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            ctx.restore();
+        },
+
         drawPlayerEffects() {
             if (typeof gameState === 'undefined' || !gameState || !gameState.gameStarted || !gameState.gameActive) return;
             const ctx = this.ctx;
@@ -1459,6 +1860,8 @@
                 ctx.restore();
                 ctx.globalAlpha = 1;
             }
+
+            this.drawPlayerShip(ctx, sx, sy, rotRad);
         },
 
         drawParticles(deltaTime) {

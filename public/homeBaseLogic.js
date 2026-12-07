@@ -21,6 +21,7 @@
         beaconPulseHz: BEACON_PULSE_HZ,
         rechargeRatePerSec: BEACON_PULSE_HZ,
         beaconRadius: 1.9,       // Red beacon core radius at each vertex
+        rechargeAudioVolume: 1.15,
     });
 
     function getHomeBaseVertices(cx, cy, extraPx = HOME_BASE_SPEC.extraPeripheryPx) {
