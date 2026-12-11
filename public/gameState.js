@@ -68,6 +68,10 @@ let gameState = {
     lastTurboUpdate: 0,
     turboRequested: false,
     turboRunning: false,
+    blackTurboRemainingMs: 0,
+    blackTurboTotalMs: 0,
+    detachedExoShip: null,
+    homeBases: [],
     
     currentLevel: 0,
     previousLevel: 0,
@@ -104,3 +108,6 @@ let gameState = {
         lastTrailSpawnAt: 0
     }
 };
+if (typeof window !== 'undefined') {
+    window.gameState = gameState;
+}

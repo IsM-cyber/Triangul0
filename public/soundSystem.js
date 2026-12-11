@@ -200,8 +200,16 @@ const SOUND_SYSTEM = {
     },
     defaultMaxVoices: 5,
 
-    // Reproducir sonido: play(nombre, volumen=1, pitch=1, loop=false, forceStop=false)
-    play(name, volume = 1, pitch = 1, loop = false, forceStop = false) {
+    getDurationMs(name) {
+        const buf = this.buffers && this.buffers[name];
+        if (!buf || !Number.isFinite(buf.duration) || buf.duration <= 0) {
+            return null;
+        }
+        return Math.round(buf.duration * 1000);
+    },
+
+    // Reproducir sonido: play(nombre, volumen=1, pitch=1, loop=false, forceStop=false, options={ offsetSec, onEnded })
+    play(name, volume = 1, pitch = 1, loop = false, forceStop = false, options = null) {
         if (!this.context) {
             this.init();
         }
@@ -280,6 +288,11 @@ const SOUND_SYSTEM = {
         source.connect(gainNode);
         gainNode.connect(this.masterGain);
 
+        const offsetSec = (options && Number.isFinite(options.offsetSec) && options.offsetSec > 0 && source.buffer && Number.isFinite(source.buffer.duration))
+            ? Math.min(Math.max(0, source.buffer.duration - 0.02), options.offsetSec)
+            : 0;
+        const onEnded = options && typeof options.onEnded === 'function' ? options.onEnded : null;
+
         let cleanedUp = false;
         const instance = {
             name,
@@ -287,6 +300,8 @@ const SOUND_SYSTEM = {
             gainNode,
             baseVolume: volume,
             isAmbient,
+            _stoppedManually: false,
+            onEnded,
             cleanup: () => {
                 if (cleanedUp) return;
                 cleanedUp = true;
@@ -302,11 +317,26 @@ const SOUND_SYSTEM = {
 
         this.activeInstances.add(instance);
         this.activeSounds[name] = instance;
-        source.onended = instance.cleanup;
+        source.onended = () => {
+            const shouldFireEnded = !instance._stoppedManually && typeof instance.onEnded === 'function';
+            instance.cleanup();
+            if (shouldFireEnded) {
+                try {
+                    instance.onEnded();
+                } catch (e) {
+                    console.error(`Error en onEnded de sonido ${name}:`, e);
+                }
+            }
+        };
 
         try {
-            source.start();
+            if (offsetSec > 0) {
+                source.start(0, offsetSec);
+            } else {
+                source.start();
+            }
         } catch (e) {
+            instance._stoppedManually = true;
             instance.cleanup();
             console.error(`Error iniciando sonido ${name}:`, e);
             return null;
@@ -316,12 +346,16 @@ const SOUND_SYSTEM = {
             this.updateAmbientDucking(now);
         }
 
-        return { source, gainNode };
+        const durationMs = source.buffer && Number.isFinite(source.buffer.duration)
+            ? Math.round(source.buffer.duration * 1000)
+            : null;
+        return { source, gainNode, durationMs };
     },
 
     stop(name) {
         for (const instance of Array.from(this.activeInstances)) {
             if (instance.name !== name) continue;
+            instance._stoppedManually = true;
             try {
                 instance.source.stop();
             } catch (_) {}
@@ -332,6 +366,7 @@ const SOUND_SYSTEM = {
         }
         const active = this.activeSounds[name];
         if (active) {
+            active._stoppedManually = true;
             try {
                 active.source.stop();
             } catch (_) {}
@@ -349,6 +384,7 @@ const SOUND_SYSTEM = {
         if (!source) return;
         for (const instance of Array.from(this.activeInstances)) {
             if (instance.source === source) {
+                instance._stoppedManually = true;
                 try {
                     instance.source.stop();
                 } catch (_) {}
@@ -371,6 +407,7 @@ const SOUND_SYSTEM = {
 
         for (const instance of Array.from(this.activeInstances)) {
             if (except.has(instance.name)) continue;
+            instance._stoppedManually = true;
             try {
                 instance.source.stop();
             } catch (_) {}

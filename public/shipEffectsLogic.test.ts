@@ -79,6 +79,59 @@ function loadShipEffects() {
       wingFlat: string;
       cockpitMid: string;
     };
+    EXO_BOOSTER_SPEC: {
+      worldSize: number;
+      outerHalfWidth: number;
+      nozzleOffsetX: number;
+      cradleHalfWidth: number;
+      collisionRadius: number;
+      blackTurboDurationMs: number;
+      postReleaseInvulnMs: number;
+    };
+    getExoBoosterGeometry: () => {
+      cradle: Array<{ x: number; y: number }>;
+      nozzles: Array<{ x: number; topY: number; bottomY: number }>;
+      clamps: Array<{ x: number; y: number }>;
+      leftWingPod: Array<{ x: number; y: number }>;
+      rightWingPod: Array<{ x: number; y: number }>;
+    };
+    buildExitTriangleExoShipCanvas: (docked?: boolean) => unknown;
+    pickExoShipLaunchAngle: (rng?: () => number) => number;
+    resolveExoShipCanvasRotationRad: (angle?: number) => number;
+    resolveBlackTurboLaunchAngle: (params?: {
+      exoAngle?: number;
+      playerX?: number;
+      playerY?: number;
+      mouseWorldX?: number;
+      mouseWorldY?: number;
+    }) => number;
+    createDetachedExoShipState: (
+      x: number,
+      y: number,
+      launchAngle: number
+    ) => {
+      x: number;
+      y: number;
+      angle: number;
+      vx: number;
+      vy: number;
+      rotVel: number;
+      life: number;
+      maxLife: number;
+    };
+    stepDetachedExoShipState: (
+      state: {
+        x: number;
+        y: number;
+        angle: number;
+        vx: number;
+        vy: number;
+        rotVel: number;
+        life: number;
+        maxLife: number;
+      } | null,
+      deltaTime: number
+    ) => unknown;
     resolveShipAudioMode: (state: Record<string, unknown>) => 'idle' | 'move' | 'none';
   };
 }
@@ -354,3 +407,704 @@ test('getPlayerShipHullGeometry builds symmetric fuselage, exact right-triangle 
   const turboPal = logic.getPlayerShipPalette({ turboActive: true });
   assert.equal(turboPal.mid, '#ffcc00');
 });
+
+test('EXO_BOOSTER_SPEC & drawExitTriangle render modular exo-ship with recessed 16x16 cradle and docked twin boosters', () => {
+  const logic = loadShipEffects();
+  const exoGeom = logic.getExoBoosterGeometry();
+  assert.equal(exoGeom.nozzles.length, 2);
+  assert.equal(exoGeom.clamps.length, 3);
+  assert.ok(logic.EXO_BOOSTER_SPEC.cradleHalfWidth >= logic.SHIP_HULL_SPEC.halfWidth);
+  assert.ok(logic.EXO_BOOSTER_SPEC.outerHalfWidth > logic.EXO_BOOSTER_SPEC.cradleHalfWidth);
+
+  const offscreenOps: string[] = [];
+  const createOffscreenCtx = () => ({
+    save: () => {},
+    restore: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    fillRect: () => { offscreenOps.push('fillRect'); },
+    fill: () => { offscreenOps.push('fill'); },
+    stroke: () => { offscreenOps.push('stroke'); },
+    createLinearGradient: () => ({ addColorStop: () => {} }),
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+  });
+
+  const canvasCode = fs.readFileSync(path.resolve(process.cwd(), 'public/canvasRender.js'), 'utf8');
+  const drawnOps: string[] = [];
+  const mainCtx = {
+    clearRect: () => {},
+    setTransform: () => {},
+    save: () => {},
+    restore: () => {},
+    translate: () => {},
+    scale: () => {},
+    rotate: (_rad: number) => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    quadraticCurveTo: () => { drawnOps.push('quad'); },
+    arc: () => {},
+    ellipse: () => { drawnOps.push('ellipse'); },
+    fillRect: () => { drawnOps.push('fillRect'); },
+    fill: () => { drawnOps.push('fill'); },
+    stroke: () => { drawnOps.push('stroke'); },
+    drawImage: (_img: unknown, x: number, y: number, w: number, h: number) => {
+      drawnOps.push(`drawImage:${w}x${h}@${x},${y}`);
+    },
+    createRadialGradient: () => ({ addColorStop: () => {} }),
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+  };
+
+  const domElement = { style: { display: 'block' } };
+  const gameState = {
+    gameStarted: true,
+    gameActive: true,
+    blackTurboActive: false,
+    playerX: 900,
+    playerY: 900,
+    playerRotation: 0,
+    cameraX: 600,
+    cameraY: 600,
+    shipVisualState: { rearTrail: 1.25, leftTrail: 0, rightTrail: 0 },
+    exitTriangle: { x: 960, y: 900, element: domElement },
+  };
+
+  const sandbox: Record<string, unknown> = {
+    gameState,
+    document: {
+      getElementById: () => null,
+      createElement: (tag: string) =>
+        tag === 'canvas' ? { width: 0, height: 0, getContext: () => createOffscreenCtx() } : {},
+    },
+    Math,
+    Date,
+    Set,
+    Map,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${logicCode}; ${canvasCode}; this.__CR = CANVAS_RENDER; this.__LOGIC = SHIP_EFFECTS_LOGIC;`, sandbox);
+
+  const SANDBOX_LOGIC = sandbox.__LOGIC as {
+    buildExitTriangleExoShipCanvas: (docked?: boolean) => unknown;
+  };
+  const openFillCountBefore = offscreenOps.filter((o) => o === 'fill').length;
+  assert.ok(SANDBOX_LOGIC.buildExitTriangleExoShipCanvas(false));
+  const openFillCount = offscreenOps.filter((o) => o === 'fill').length - openFillCountBefore;
+
+  const dockedFillCountBefore = offscreenOps.filter((o) => o === 'fill').length;
+  assert.ok(SANDBOX_LOGIC.buildExitTriangleExoShipCanvas(true));
+  const dockedFillCount = offscreenOps.filter((o) => o === 'fill').length - dockedFillCountBefore;
+  assert.equal(openFillCount, dockedFillCount + 1, 'open cradle draws recessed bay fill while docked harness leaves interior open for ship');
+
+  const CR = sandbox.__CR as {
+    ctx: unknown;
+    logicalW: number;
+    logicalH: number;
+    drawExitTriangle: () => void;
+    drawPlayerEffects: () => void;
+  };
+  CR.ctx = mainCtx;
+  CR.logicalW = 600;
+  CR.logicalH = 600;
+
+  // Floating exitTriangle hides DOM duplicate, rotates to match et.angle, draws exo-ship 32x32 sprite + twin idle nozzles
+  const rotations: number[] = [];
+  mainCtx.rotate = (rad: number) => {
+    rotations.push(rad);
+  };
+  (gameState.exitTriangle as { angle?: number }).angle = 0.75;
+  CR.drawExitTriangle();
+  assert.equal(domElement.style.display, 'none');
+  assert.ok(drawnOps.includes('drawImage:32x32@-16,-16'));
+  assert.ok(drawnOps.filter((o) => o === 'quad').length >= 4, 'expected twin idle pre-ignition thruster cones');
+  assert.ok(Math.abs(rotations[0] - (0.75 + Math.PI * 0.5)) < 1e-6, 'expected exo-ship sprite rotated to match exitTriangle.angle');
+
+  // Docked state (blackTurboActive): draws docked exo-harness around player ship + twin rear booster plumes
+  drawnOps.length = 0;
+  gameState.blackTurboActive = true;
+  CR.drawPlayerEffects();
+  assert.ok(drawnOps.includes('drawImage:32x32@-16,-16'), 'expected docked exo-harness sprite attached to player ship');
+  assert.ok(drawnOps.includes('ellipse'), 'expected ship cockpit rendered inside docked cradle');
+  assert.ok(drawnOps.filter((o) => o === 'quad').length >= 4, 'expected dual rear booster plumes during black turbo');
+});
+
+test('exo-ship chooses a random launch angle and Black Turbo launches in that direction instead of mouse aim', () => {
+  const logic = loadShipEffects();
+
+  const angWest = logic.pickExoShipLaunchAngle(() => 0);
+  const angRight = logic.pickExoShipLaunchAngle(() => 0.5);
+  const angDown = logic.pickExoShipLaunchAngle(() => 0.75);
+  assert.ok(Math.abs(angWest - (-Math.PI)) < 1e-9);
+  assert.ok(Math.abs(angRight - 0) < 1e-9);
+  assert.ok(Math.abs(angDown - Math.PI * 0.5) < 1e-9);
+
+  // Canvas sprite faces -Y at rotRad=0 -> world angle 0 (+X) rotates +PI/2, world angle -PI/2 (-Y) rotates 0
+  assert.ok(Math.abs(logic.resolveExoShipCanvasRotationRad(0) - Math.PI * 0.5) < 1e-9);
+  assert.ok(Math.abs(logic.resolveExoShipCanvasRotationRad(-Math.PI * 0.5) - 0) < 1e-9);
+
+  // Even if mouse aims right (0 rad), Black Turbo fires strictly in the exo-ship's direction (-2.1 rad)
+  const resolved = logic.resolveBlackTurboLaunchAngle({
+    exoAngle: -2.1,
+    playerX: 900,
+    playerY: 900,
+    mouseWorldX: 1200,
+    mouseWorldY: 900,
+  });
+  assert.equal(resolved, -2.1);
+
+  // Fallback to mouse aim only if no exoAngle was supplied
+  const fallback = logic.resolveBlackTurboLaunchAngle({
+    playerX: 900,
+    playerY: 900,
+    mouseWorldX: 900,
+    mouseWorldY: 1200,
+  });
+  assert.ok(Math.abs(fallback - Math.PI * 0.5) < 1e-9);
+});
+
+test('CollisionSystem.collectObstaclesHitAlongSegment catches every brick and black block along high-speed path', () => {
+  const collisionCode = fs.readFileSync(path.resolve(process.cwd(), 'public/collisionSystem.js'), 'utf8');
+  const sandbox: Record<string, unknown> = { Math, Number, Set };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(collisionCode, sandbox);
+  const cs = sandbox.CollisionSystem as {
+    collectObstaclesHitAlongSegment: (
+      px: number,
+      py: number,
+      x: number,
+      y: number,
+      r: number,
+      obs: Array<Record<string, unknown>>
+    ) => Array<Record<string, unknown>>;
+    segmentHitsCircle: (
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+      cx: number,
+      cy: number,
+      r: number
+    ) => boolean;
+  };
+
+  const b1 = { id: 'b1', x: 105, y: 100, width: 6, height: 10, left: 102, right: 108, top: 95, bottom: 105, isBrick: true };
+  const b2 = { id: 'b2', x: 112, y: 100, width: 6, height: 10, left: 109, right: 115, top: 95, bottom: 105, isBrick: true };
+  const blk = { id: 'blk', x: 122, y: 100, width: 10, height: 24, left: 117, right: 127, top: 88, bottom: 112, isBlack: true };
+  const far = { id: 'far', x: 200, y: 200, width: 10, height: 10, left: 195, right: 205, top: 195, bottom: 205, isBlack: true };
+
+  // Single high-speed step from x=85 (radius 15 covers edge up to 100) crosses b1 (102..108), b2 (109..115), and blk (117..127) in strict entry order
+  const hits = cs.collectObstaclesHitAlongSegment(85, 100, 130, 100, 15, [blk, b2, b1, far, b1]);
+  assert.deepEqual(
+    Array.from(hits, (h) => h.id),
+    ['b1', 'b2', 'blk']
+  );
+
+  // Swept segment-circle hit catches fast small enemies anywhere in sub-step
+  assert.equal(cs.segmentHitsCircle(95, 100, 130, 100, 112, 106, 21), true);
+  assert.equal(cs.segmentHitsCircle(95, 100, 130, 100, 112, 160, 21), false);
+});
+
+test('Black Turbo survives green beast collision, clears tentacles/corpses safely, flies full 86.136s without stopping, and cleanly releases blue ship', () => {
+  const logic = loadShipEffects();
+  const detachedInit = logic.createDetachedExoShipState(1200, 900, 0);
+  assert.ok(detachedInit.vx < 0, 'detached exo-ship drifts backward opposite flight direction');
+  const stepped = logic.stepDetachedExoShipState({ ...detachedInit }, 0.08) as { x: number; life: number; phase: string; elapsed: number };
+  assert.ok(stepped && stepped.x < detachedInit.x && stepped.life < detachedInit.life);
+  assert.equal(stepped.phase, 'braking');
+  let expiring: unknown = { ...detachedInit };
+  for (let i = 0; i < 19; i++) {
+    expiring = logic.stepDetachedExoShipState(
+      expiring as {
+        x: number;
+        y: number;
+        angle: number;
+        vx: number;
+        vy: number;
+        rotVel: number;
+        life: number;
+        maxLife: number;
+      } | null,
+      0.1
+    );
+  }
+  assert.equal(expiring, null);
+
+  const collisionCode = fs.readFileSync(path.resolve(process.cwd(), 'public/collisionSystem.js'), 'utf8');
+  const tentacleCode = fs.readFileSync(path.resolve(process.cwd(), 'public/tentacleSystem.js'), 'utf8');
+  const corpseCode = fs.readFileSync(path.resolve(process.cwd(), 'public/directedCorpseSystem.js'), 'utf8');
+  const brickCode = fs.readFileSync(path.resolve(process.cwd(), 'public/brickSystem.js'), 'utf8');
+  const obstacleGridCode = fs.readFileSync(path.resolve(process.cwd(), 'public/obstacleGrid.js'), 'utf8');
+  const homeBaseCode = fs.readFileSync(path.resolve(process.cwd(), 'public/homeBaseLogic.js'), 'utf8');
+  const gameFunctionsCode = fs.readFileSync(path.resolve(process.cwd(), 'public/gameFunctions.js'), 'utf8');
+
+  const classSet = new Set<string>();
+  const fakePlayerEl = {
+    style: { cssText: '', borderBottomColor: '', opacity: '1', setProperty: () => {} },
+    classList: {
+      add: (...cls: string[]) => cls.forEach((c) => classSet.add(c)),
+      remove: (...cls: string[]) => cls.forEach((c) => classSet.delete(c)),
+      contains: (c: string) => classSet.has(c),
+    },
+  };
+
+  const gameState: Record<string, unknown> = {
+    gameStarted: true,
+    gameActive: true,
+    isPaused: false,
+    mergingEnemies: false,
+    isSpecialEvent: false,
+    blackTurboActive: false,
+    blackTurboTotalMs: 0,
+    blackTurboRemainingMs: 0,
+    blackTurboTimer: null,
+    detachedExoShip: null,
+    homeBase: { x: 900, y: 900, radius: 9, recharging: false, soundActive: false, lastSparkAt: 0 },
+    homeBases: [],
+    bluePlayerActive: false,
+    playerX: 900,
+    playerY: 900,
+    playerPrevX: 900,
+    playerPrevY: 900,
+    playerSpeed: 3.75,
+    playerRotation: 0,
+    playerLives: 99,
+    playerSlowZonesCount: 0,
+    turboMax: 12.0,
+    turboCurrent: 12.0,
+    turboDepletionRate: 0.5,
+    turboRechargeRate: 0.25,
+    turboActive: false,
+    turboRunning: false,
+    turboMode: false,
+    turboRequested: false,
+    turboAngle: 0,
+    lastTurboUpdate: 1000,
+    spawnInvulnerableUntil: 0,
+    cameraX: 600,
+    cameraY: 600,
+    mouseX: 400,
+    mouseY: 300,
+    score: 0,
+    hits: 24,
+    wallsDestroyed: 0,
+    greenHits: 0,
+    specialHits: 0,
+    blueHits: 0,
+    violetHits: 0,
+    greenEnemiesCount: 1,
+    fuchsiaEnemiesCount: 0,
+    blueEnemiesCount: 0,
+    violetEnemiesCount: 0,
+    currentEnemyCount: 1,
+    orangeEnemiesToCreate: 30,
+    keys: {},
+    enemies: [],
+    obstacles: [],
+    stains: [],
+    projectiles: [],
+    ammoPickups: [],
+    exploredRegions: new Set(['1,1']),
+    currentLevel: 0,
+    previousLevel: 0,
+    maxLevelReached: 0,
+    destroyedBricks: new Set(),
+    restoredRubbleBricks: new Set(),
+  };
+
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Set,
+    Map,
+    Date,
+    Array,
+    Object,
+    console,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+    requestAnimationFrame: () => 0,
+    REGION_WIDTH: 600,
+    REGION_HEIGHT: 600,
+    MAX_LIVES: 99,
+    USE_CANVAS_RENDER: true,
+    player: fakePlayerEl,
+    worldContainer: { style: {}, appendChild: () => {}, contains: () => false },
+    gameContainer: { style: {}, classList: { add: () => {}, remove: () => {} } },
+    healthBar: null,
+    scoreDisplay: null,
+    turboBar: null,
+    SOUND_SYSTEM: { play: () => null, stop: () => {}, getDurationMs: () => 86136, activeSounds: {}, buffers: {} },
+    CANVAS_RENDER: { spawnParticle: () => {}, resetStainCache: () => {} },
+    WEAPON_SYSTEM: { RIFLE: {}, SHOTGUN: {}, MACHINEGUN: {}, SNIPER: {}, BAZOOKA: {}, MINIGUN: {} },
+    RUBBLE_SYSTEM: { checkPlayerOnRubble: () => false },
+    COLOR_SYSTEM: {
+      MAX_LEVEL: 10,
+      getColorForLevel: () => ({ r: 16, g: 32, b: 48 }),
+      applyColorTransition: () => {},
+      updateVisualProgress: () => {},
+      rgbToString: (c: { r: number; g: number; b: number }) => `rgb(${c.r},${c.g},${c.b})`,
+    },
+    gameState,
+    updateMinimapCached: () => {},
+    updateCurrentRegion: () => {},
+    updateEnemyActivity: () => {},
+    updateDynamicLoading: () => {},
+    getRegionFromWorldCoords: (x: number, y: number) => ({ x: Math.floor(x / 600), y: Math.floor(y / 600) }),
+    getActiveEnemies: () => (gameState.enemies as Array<Record<string, unknown>>),
+    createEnemy: () => {},
+    shouldCreateGreenEnemy: () => false,
+    createGreenEnemy: () => {},
+    ensureBlueEnemiesPack: () => {},
+    endGame: () => {
+      gameState.gameActive = false;
+    },
+    document: {
+      body: { dataset: {} },
+      getElementById: (id: string) => (id === 'player' ? fakePlayerEl : { appendChild: () => {}, contains: () => false }),
+      createElement: () => ({ className: '', style: { cssText: '', setProperty: () => {} }, remove: () => {}, classList: { add: () => {}, remove: () => {} } }),
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${logicCode};\n${homeBaseCode};\n${collisionCode};\n${obstacleGridCode};\n${tentacleCode};\n${corpseCode};\n${brickCode};\n${gameFunctionsCode};\nthis.__GRID = obstacleGrid;`,
+    sandbox
+  );
+
+  // Add obstacles (adjacent brick wall + black block) and a Green Beast along launch path (0 rad -> +X)
+  const addObs = (o: Record<string, unknown>) => {
+    (gameState.obstacles as Array<Record<string, unknown>>).push(o);
+    (sandbox.__GRID as { addObstacle: (obs: Record<string, unknown>) => void }).addObstacle(o);
+  };
+  addObs({ x: 925, y: 900, width: 6, height: 12, left: 922, right: 928, top: 894, bottom: 906, isBrick: true, isDestructible: true, health: 5 });
+  addObs({ x: 932, y: 900, width: 6, height: 12, left: 929, right: 935, top: 894, bottom: 906, isBrick: true, isDestructible: true, health: 5 });
+  addObs({ x: 944, y: 900, width: 14, height: 20, left: 937, right: 951, top: 890, bottom: 910, isBlack: true, isDestructible: false });
+
+  const greenEnemy: Record<string, unknown> = {
+    id: 'green_test_1',
+    type: 'green',
+    x: 965,
+    y: 900,
+    radius: 80,
+    coreRadius: 80,
+    outerRadius: 80,
+    hitsTaken: 0,
+    hitsRequired: 100,
+    active: false,
+    tentacleSlowApplied: true,
+  };
+  gameState.playerSpeed = 3.75 * 0.5;
+  (gameState.enemies as Array<Record<string, unknown>>).push(greenEnemy);
+
+  const fnStartBlackTurbo = sandbox.startBlackTurbo as (ang?: number) => void;
+  const fnUpdateTurbo = sandbox.updateTurbo as (dt?: number) => void;
+  const fnUpdatePlayerPosition = sandbox.updatePlayerPosition as (dt?: number) => void;
+
+  fnStartBlackTurbo(0);
+  assert.equal(gameState.blackTurboActive, true);
+  assert.equal(gameState.blackTurboTotalMs, 86136);
+  assert.equal(gameState.playerSpeed, 3.75, 'entering Black Turbo clears any lingering tentacle slow');
+
+  fnUpdatePlayerPosition(0.016);
+
+  // Every obstacle and the green beast along the step must be destroyed, without killing or stalling player
+  assert.equal((gameState.obstacles as unknown[]).length, 0, 'all bricks and black blocks smashed along sub-steps');
+  assert.equal(
+    (gameState.enemies as Array<Record<string, unknown>>).some((e) => e.id === 'green_test_1'),
+    false,
+    'green beast destroyed on Black Turbo contact'
+  );
+  assert.equal(gameState.greenHits, 1);
+  assert.equal(gameState.playerLives, 99, 'player takes zero damage from green beast, tentacles, or corpse');
+  assert.equal(gameState.gameActive, true);
+  assert.equal(gameState.mergingEnemies, false, 'special merge event suppressed during Black Turbo so ship never halts');
+  assert.ok((gameState.playerX as number) > 950, 'ship flew forward cleanly through wall and green beast');
+
+  // Survive past old 25s limit and up to 85.5s without stalling
+  for (let i = 0; i < 1710; i++) {
+    fnUpdateTurbo(0.05);
+  }
+  assert.equal(gameState.blackTurboActive, true, 'Black Turbo stays active across full sound duration up to 85.5s');
+  assert.equal(gameState.turboActive, true, 'turbo flight never stalls prematurely inside exo-ship');
+  assert.equal(gameState.turboCurrent, 12.0);
+
+  // Add a black block right at release site; finishBlackTurbo at 86.136s must clear & release blue ship cleanly
+  addObs({ x: (gameState.playerX as number) + 4, y: 900, width: 16, height: 16, left: (gameState.playerX as number) - 4, right: (gameState.playerX as number) + 12, top: 892, bottom: 908, isBlack: true, isDestructible: false });
+  for (let i = 0; i < 16; i++) {
+    fnUpdateTurbo(0.05);
+  }
+
+  assert.equal(gameState.blackTurboActive, false, 'exo-ship releases cleanly once full turbo sound duration elapses');
+  assert.equal(gameState.bluePlayerActive, true, 'blue player mode activated upon release');
+  assert.equal(gameState.turboActive, false, 'turbo boost shuts off upon release so WASD control resumes');
+  assert.equal(gameState.turboRunning, false);
+  assert.equal(gameState.turboCurrent, 12.0, 'turbo tank restored cleanly on release');
+  assert.ok(gameState.detachedExoShip, 'detached exo-ship visual state created behind player');
+  assert.equal((gameState.obstacles as unknown[]).length, 0, 'release spot cleared so blue ship cannot spawn trapped');
+  assert.equal(classSet.has('black-turbo'), false);
+  assert.equal(classSet.has('blue-player'), true);
+});
+
+test('Black Turbo syncs duration with turbo_on audio, ignores manual pause stops, resumes with offset, and transforms exo-ship into a recharging base', () => {
+  const soundCode = fs.readFileSync(path.resolve(process.cwd(), 'public/soundSystem.js'), 'utf8');
+  const homeBaseCode = fs.readFileSync(path.resolve(process.cwd(), 'public/homeBaseLogic.js'), 'utf8');
+  const collisionCode = fs.readFileSync(path.resolve(process.cwd(), 'public/collisionSystem.js'), 'utf8');
+  const obstacleGridCode = fs.readFileSync(path.resolve(process.cwd(), 'public/obstacleGrid.js'), 'utf8');
+  const gameFunctionsCode = fs.readFileSync(path.resolve(process.cwd(), 'public/gameFunctions.js'), 'utf8');
+
+  const played: Array<{ name: string; loop: boolean; offsetSec: number }> = [];
+  const particles: Array<{ color: string }> = [];
+  const createdSources: Array<{
+    loop: boolean;
+    startArgs: number[];
+    onended: null | (() => void);
+    stop: () => void;
+    triggerNaturalEnd: () => void;
+  }> = [];
+
+  class MockAudioContext {
+    state = 'running';
+    destination = {};
+    resume() {
+      return Promise.resolve();
+    }
+    createGain() {
+      return { gain: { value: 1 }, connect: () => {}, disconnect: () => {} };
+    }
+    createBufferSource() {
+      const src = {
+        buffer: null as { duration: number } | null,
+        playbackRate: { value: 1 },
+        loop: false,
+        startArgs: [] as number[],
+        onended: null as null | (() => void),
+        connect: () => {},
+        disconnect: () => {},
+        start: (...args: number[]) => {
+          src.startArgs = args;
+        },
+        stop: () => {
+          if (typeof src.onended === 'function') src.onended();
+        },
+        triggerNaturalEnd: () => {
+          if (typeof src.onended === 'function') src.onended();
+        },
+      };
+      createdSources.push(src);
+      return src;
+    }
+  }
+
+  const fakePlayerEl = {
+    style: { cssText: '', borderBottomColor: '', opacity: '1', setProperty: () => {} },
+    classList: { add: () => {}, remove: () => {}, contains: () => false },
+  };
+  const gameState: Record<string, unknown> = {
+    gameStarted: true,
+    gameActive: true,
+    isPaused: false,
+    mergingEnemies: false,
+    blackTurboActive: false,
+    blackTurboTotalMs: 0,
+    blackTurboRemainingMs: 0,
+    blackTurboTimer: null,
+    detachedExoShip: null,
+    homeBase: { x: 900, y: 900, radius: 9, recharging: false, soundActive: false, lastSparkAt: 0 },
+    homeBases: [],
+    bluePlayerActive: false,
+    playerX: 1650,
+    playerY: 1120,
+    playerPrevX: 1650,
+    playerPrevY: 1120,
+    playerSpeed: 3.75,
+    playerRotation: 0,
+    playerLives: 99,
+    turboMax: 12.0,
+    turboCurrent: 12.0,
+    turboDepletionRate: 0.5,
+    turboRechargeRate: 0.25,
+    turboActive: false,
+    turboRunning: false,
+    turboMode: false,
+    turboRequested: false,
+    turboAngle: 0,
+    lastTurboUpdate: 1000,
+    spawnInvulnerableUntil: 0,
+    currentLevel: 2,
+    score: 0,
+    cameraX: 1200,
+    cameraY: 800,
+    mouseX: 500,
+    mouseY: 320,
+    keys: {},
+    enemies: [],
+    obstacles: [],
+    stains: [],
+    projectiles: [],
+    ammoPickups: [],
+    destroyedBricks: new Set(),
+    restoredRubbleBricks: new Set(),
+  };
+
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Set,
+    Map,
+    Date,
+    Array,
+    Object,
+    console,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+    requestAnimationFrame: () => 0,
+    AudioContext: MockAudioContext,
+    REGION_WIDTH: 600,
+    REGION_HEIGHT: 600,
+    MAX_LIVES: 99,
+    USE_CANVAS_RENDER: true,
+    player: fakePlayerEl,
+    worldContainer: { style: {}, appendChild: () => {}, contains: () => false },
+    gameContainer: { style: {}, classList: { add: () => {}, remove: () => {} } },
+    healthBar: { style: { width: '100%', transform: '' } },
+    scoreDisplay: null,
+    turboBar: null,
+    CANVAS_RENDER: { spawnParticle: (p: { color: string }) => particles.push(p), resetStainCache: () => {} },
+    WEAPON_SYSTEM: { RIFLE: {}, SHOTGUN: {}, MACHINEGUN: {}, SNIPER: {}, BAZOOKA: {}, MINIGUN: {} },
+    RUBBLE_SYSTEM: { checkPlayerOnRubble: () => false },
+    COLOR_SYSTEM: { getColorForLevel: () => '#102030', applyColorTransition: () => {} },
+    gameState,
+    updateMinimapCached: () => {},
+    updateDynamicLoading: () => {},
+    ensureBlueEnemiesPack: () => {},
+    updateWorldColorBasedOnLevel: () => {},
+    getActiveEnemies: () => [],
+    endGame: () => {},
+    document: {
+      getElementById: (id: string) => (id === 'player' ? fakePlayerEl : { appendChild: () => {}, contains: () => false }),
+      createElement: () => ({ className: '', style: { cssText: '', setProperty: () => {} }, remove: () => {}, classList: { add: () => {}, remove: () => {} } }),
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${logicCode};\n${soundCode};\n${homeBaseCode};\n${collisionCode};\n${obstacleGridCode};\n${gameFunctionsCode};\nthis.__GRID = obstacleGrid;`, sandbox);
+
+  const SOUND_SYSTEM = (sandbox.window as { SOUND_SYSTEM: {
+    init: () => void;
+    buffers: Record<string, { duration: number }>;
+    play: (name: string, v?: number, p?: number, l?: boolean, f?: boolean, o?: { offsetSec?: number; onEnded?: () => void }) => unknown;
+    stop: (name: string) => void;
+    getDurationMs: (name: string) => number | null;
+    activeSounds: Record<string, unknown>;
+  } }).SOUND_SYSTEM;
+  SOUND_SYSTEM.init();
+  SOUND_SYSTEM.buffers = {
+    turbo_on: { duration: 4.2 },
+    level_up: { duration: 1.5 },
+    spawn_start: { duration: 1.8 },
+    energy_recharge: { duration: 2.0 },
+  };
+  const origPlay = SOUND_SYSTEM.play.bind(SOUND_SYSTEM);
+  SOUND_SYSTEM.play = (name, v, p, l, f, o) => {
+    played.push({ name, loop: Boolean(l), offsetSec: o?.offsetSec ?? 0 });
+    return origPlay(name, v, p, l, f, o);
+  };
+
+  assert.equal(SOUND_SYSTEM.getDurationMs('turbo_on'), 4200);
+
+  const fnStartBlackTurbo = sandbox.startBlackTurbo as (a?: number) => void;
+  const fnPlaySynced = sandbox.playBlackTurboSoundSynced as (off?: number) => void;
+  const fnUpdateDetached = sandbox.updateDetachedExoShip as (dt: number) => void;
+  const fnUpdateHomeBase = sandbox.updateHomeBase as (dt: number) => void;
+  const fnGetAllBases = sandbox.getAllActiveHomeBases as () => Array<{ x: number; y: number; recharging: boolean; isExoBase?: boolean }>;
+
+  fnStartBlackTurbo(0);
+  assert.equal(gameState.blackTurboTotalMs, 4200, 'Black Turbo total duration matches decoded turbo_on audio length');
+  assert.equal(gameState.blackTurboRemainingMs, 4200);
+  assert.equal(played[0].name, 'turbo_on');
+  assert.equal(played[0].loop, false, 'turbo_on plays once non-looped so natural completion ends Black Turbo');
+  assert.equal(played[0].offsetSec, 0);
+
+  // Manual stop on pause must NOT finish Black Turbo; resume restarts with computed elapsed offset
+  const firstSrc = createdSources[0];
+  gameState.isPaused = true;
+  SOUND_SYSTEM.stop('turbo_on');
+  assert.equal(gameState.blackTurboActive, true, 'manual stop during pause does not trigger finishBlackTurbo');
+  assert.equal(firstSrc.loop, false);
+
+  gameState.isPaused = false;
+  gameState.blackTurboRemainingMs = 1700; // 2.5s elapsed of 4.2s
+  fnPlaySynced(2.5);
+  assert.equal(played[played.length - 1].offsetSec, 2.5);
+  assert.equal(createdSources[createdSources.length - 1].startArgs[1], 2.5);
+
+  // Natural audio ending immediately transitions Black Turbo -> Blue ship + detached morphing exo-ship
+  createdSources[createdSources.length - 1].triggerNaturalEnd();
+  assert.equal(gameState.blackTurboActive, false, 'natural turbo_on onended terminates Black Turbo');
+  assert.equal(gameState.bluePlayerActive, true);
+  assert.ok(gameState.detachedExoShip);
+  assert.equal(played.some((p) => p.name === 'level_up'), true, 'level_up chime plays when exo-ship detaches');
+
+  // Place a brick obstacle right at the detached exo-ship position to ensure morph completion clears terrain too
+  const detachedRef = gameState.detachedExoShip as { x: number; y: number };
+  const obs = {
+    id: 'brick_under_exo',
+    x: detachedRef.x,
+    y: detachedRef.y,
+    width: 10,
+    height: 10,
+    left: detachedRef.x - 5,
+    right: detachedRef.x + 5,
+    top: detachedRef.y - 5,
+    bottom: detachedRef.y + 5,
+    isBrick: true,
+    isDestructible: true,
+    health: 5,
+  };
+  (gameState.obstacles as unknown[]).push(obs);
+  (sandbox.__GRID as { addObstacle: (o: unknown) => void }).addObstacle(obs);
+
+  // Advance exo-ship transformation over 2.0s (20 steps of 0.1s > 1.8s duration)
+  for (let i = 0; i < 20; i++) {
+    fnUpdateDetached(0.1);
+  }
+  assert.equal(gameState.detachedExoShip, null, 'detached exo-ship clears once morph completes');
+  const allBases = fnGetAllBases();
+  assert.equal(allBases.length, 2, 'world now has original (1,1) base PLUS new transformed exo-ship base');
+  const exoBase = allBases[1];
+  assert.equal(exoBase.isExoBase, true);
+  assert.ok(Math.hypot(exoBase.x - 900, exoBase.y - 900) > 100);
+  assert.equal(played.some((p) => p.name === 'spawn_start'), true, 'spawn_start chime plays as new base locks in');
+  assert.equal((gameState.obstacles as unknown[]).length, 0, 'bricks cleared beneath newly formed base');
+
+  // Stand player on the NEW transformed base with 70 HP -> must recharge HP and ignite recharge audio/particles
+  gameState.playerX = exoBase.x;
+  gameState.playerY = exoBase.y;
+  gameState.playerLives = 70;
+  particles.length = 0;
+  fnUpdateHomeBase(0.25);
+  assert.ok((gameState.playerLives as number) > 70, 'player recharges health on the new exo-ship base');
+  assert.equal(exoBase.recharging, true);
+  assert.equal(allBases[0].recharging, false);
+  assert.equal(played.some((p) => p.name === 'energy_recharge'), true);
+  assert.ok(particles.length > 0);
+});
+

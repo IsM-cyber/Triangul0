@@ -1487,6 +1487,68 @@ test('home base renders white twin triangle with 1px periphery + 3 red beacons, 
   const redBeacons = fills.filter((c) => c === '#ff1e38');
   assert.equal(redBeacons.length, 3);
 
+  // Also verify textured docking pad sprite is drawn cleanly underneath untouched red beacons when canvas APIs exist
+  const drawnOps: string[] = [];
+  const offscreenOps: string[] = [];
+  const mockOffscreenCtx = {
+    save: () => {},
+    restore: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    arc: () => { offscreenOps.push('arc'); },
+    clip: () => { offscreenOps.push('clip'); },
+    fillRect: () => { offscreenOps.push('fillRect'); },
+    fill: () => { offscreenOps.push('fill'); },
+    stroke: () => { offscreenOps.push('stroke'); },
+    createLinearGradient: () => ({ addColorStop: () => {} }),
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+  };
+  const texturedCtx = {
+    ...ctx,
+    arc: (x: number, y: number, r: number) => {
+      drawnOps.push(`arc:${r.toFixed(1)}`);
+      arcs.push({ x, y, r });
+    },
+    fill: () => {
+      drawnOps.push(`fill:${texturedCtx.fillStyle}`);
+    },
+    drawImage: (_img: unknown, x: number, y: number, w: number, h: number) => {
+      drawnOps.push(`drawImage:${w}x${h}`);
+    },
+    fillStyle: '',
+    strokeStyle: '#ffffff',
+  };
+  const texSandbox: Record<string, unknown> = {
+    gameState: { cameraX: 600, cameraY: 600, homeBase: base },
+    document: {
+      getElementById: () => null,
+      createElement: (tag: string) =>
+        tag === 'canvas' ? { width: 0, height: 0, getContext: () => mockOffscreenCtx } : {},
+    },
+    Math,
+    Date,
+    Set,
+    Map,
+  };
+  texSandbox.window = texSandbox;
+  vm.createContext(texSandbox);
+  vm.runInContext(`${homeBaseCode}; ${canvasCode}; this.__CR = CANVAS_RENDER;`, texSandbox);
+  const CR2 = texSandbox.__CR as { ctx: unknown; logicalW: number; logicalH: number; drawHomeBase: () => void };
+  CR2.ctx = texturedCtx;
+  CR2.logicalW = 600;
+  CR2.logicalH = 600;
+  CR2.drawHomeBase();
+
+  const imgIdx = drawnOps.indexOf('drawImage:24x24');
+  const firstBeaconIdx = drawnOps.indexOf('fill:#ff1e38');
+  assert.ok(imgIdx >= 0, 'expected textured home base platform sprite drawn');
+  assert.ok(firstBeaconIdx > imgIdx, 'expected 3 untouched red beacons drawn on top of platform sprite');
+  assert.ok(offscreenOps.includes('clip') && offscreenOps.includes('arc'), 'expected clipped interior bay and emitter socket');
+
   // Verify persistence round-trip keeps homeBase anchored at initial spawn sector even when saving elsewhere
   const snap = buildSaveSnapshot({
     seed: 'T0-BASE',
@@ -2176,4 +2238,39 @@ test('muzzle-flash stays locked to triangle tip during movement/rotation and cre
   const containerBlock = stylesCss.match(/#game-container\s*\{[^}]*\}/)?.[0] || '';
   assert.match(containerBlock, /box-sizing:\s*content-box/);
 });
+
+test('extraBases transformed from exo-ship persist across save, load, and game over with deduplication', () => {
+  const existing = createInitialProfile('exo_base_pilot', 'SEED-BASE');
+  const { world, savedRun } = buildSaveSnapshot(
+    {
+      extraBases: [
+        { x: 900, y: 900 }, // Primary base at (900, 900) should not duplicate into extraBases
+        { x: 2450.25, y: 1620.5 },
+        { x: 2454, y: 1623 }, // Within 12px -> deduplicated
+        { x: 4100, y: -320 },
+        { x: Number.NaN, y: 100 },
+      ],
+    },
+    existing.world,
+  );
+
+  assert.deepEqual(world.extraBases, [
+    { x: 2450.25, y: 1620.5 },
+    { x: 4100, y: -320 },
+  ]);
+
+  const hydrated = buildHydratedLoadState({ ...existing, world, savedRun });
+  assert.deepEqual(hydrated.extraBases, [
+    { x: 2450.25, y: 1620.5 },
+    { x: 4100, y: -320 },
+  ]);
+
+  // Extra bases remain in the explored world even after Game Over
+  const afterDeath = buildGameOverWorldSave({ score: 5000 }, world);
+  assert.deepEqual(afterDeath.world.extraBases, [
+    { x: 2450.25, y: 1620.5 },
+    { x: 4100, y: -320 },
+  ]);
+});
+
 

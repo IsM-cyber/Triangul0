@@ -130,46 +130,95 @@ function updateHealthBar(pulse = true) {
     }
 }
 
-function updateHomeBase(deltaTime) {
-    const base = gameState && gameState.homeBase;
-    if (!base || !gameState.gameActive || gameState.playerLives <= 0) {
-        if (base) {
-            base.recharging = false;
-            if (base.soundActive || (window.SOUND_SYSTEM && SOUND_SYSTEM.activeSounds && SOUND_SYSTEM.activeSounds['energy_recharge'])) {
-                if (window.SOUND_SYSTEM) SOUND_SYSTEM.stop('energy_recharge');
-                base.soundActive = false;
+function getAllActiveHomeBases() {
+    if (!gameState) return [];
+    if (typeof HOME_BASE_LOGIC !== 'undefined' && typeof HOME_BASE_LOGIC.getAllHomeBases === 'function') {
+        return HOME_BASE_LOGIC.getAllHomeBases(gameState.homeBase, gameState.homeBases);
+    }
+    const list = [];
+    if (gameState.homeBase && Number.isFinite(gameState.homeBase.x) && Number.isFinite(gameState.homeBase.y)) {
+        list.push(gameState.homeBase);
+    }
+    if (Array.isArray(gameState.homeBases)) {
+        for (let i = 0; i < gameState.homeBases.length; i++) {
+            const b = gameState.homeBases[i];
+            if (b && b !== gameState.homeBase && Number.isFinite(b.x) && Number.isFinite(b.y)) {
+                list.push(b);
             }
+        }
+    }
+    return list;
+}
+
+function updateHomeBase(deltaTime) {
+    const bases = getAllActiveHomeBases();
+    if (bases.length === 0 || !gameState.gameActive || gameState.playerLives <= 0) {
+        let anySoundActive = false;
+        for (let i = 0; i < bases.length; i++) {
+            bases[i].recharging = false;
+            if (bases[i].soundActive) {
+                anySoundActive = true;
+                bases[i].soundActive = false;
+            }
+        }
+        if (anySoundActive || (window.SOUND_SYSTEM && SOUND_SYSTEM.activeSounds && SOUND_SYSTEM.activeSounds['energy_recharge'])) {
+            if (window.SOUND_SYSTEM) SOUND_SYSTEM.stop('energy_recharge');
         }
         return;
     }
 
     let result;
-    if (typeof HOME_BASE_LOGIC !== 'undefined' && typeof HOME_BASE_LOGIC.stepHomeBaseRecharge === 'function') {
-        result = HOME_BASE_LOGIC.stepHomeBaseRecharge(
+    if (typeof HOME_BASE_LOGIC !== 'undefined' && typeof HOME_BASE_LOGIC.stepMultiHomeBaseRecharge === 'function') {
+        result = HOME_BASE_LOGIC.stepMultiHomeBaseRecharge(
             gameState.playerX,
             gameState.playerY,
             gameState.playerLives,
             MAX_LIVES,
-            base,
+            bases,
             deltaTime
         );
+    } else if (typeof HOME_BASE_LOGIC !== 'undefined' && typeof HOME_BASE_LOGIC.stepHomeBaseRecharge === 'function') {
+        let matched = null;
+        for (let i = 0; i < bases.length; i++) {
+            const dx = gameState.playerX - bases[i].x;
+            const dy = gameState.playerY - bases[i].y;
+            const r = bases[i].radius || 9;
+            if (dx * dx + dy * dy <= r * r) {
+                matched = bases[i];
+                break;
+            }
+        }
+        const single = matched
+            ? HOME_BASE_LOGIC.stepHomeBaseRecharge(gameState.playerX, gameState.playerY, gameState.playerLives, MAX_LIVES, matched, deltaTime)
+            : { lives: gameState.playerLives, recharging: false, onBase: false, full: gameState.playerLives >= MAX_LIVES };
+        result = { ...single, activeBase: matched };
     } else {
-        const dx = gameState.playerX - base.x;
-        const dy = gameState.playerY - base.y;
-        const radius = base.radius || 9;
-        const onBase = dx * dx + dy * dy <= radius * radius;
-        if (onBase && gameState.playerLives < MAX_LIVES) {
+        let matched = null;
+        for (let i = 0; i < bases.length; i++) {
+            const dx = gameState.playerX - bases[i].x;
+            const dy = gameState.playerY - bases[i].y;
+            const radius = bases[i].radius || 9;
+            if (dx * dx + dy * dy <= radius * radius) {
+                matched = bases[i];
+                break;
+            }
+        }
+        if (matched && gameState.playerLives < MAX_LIVES) {
             const dt = Math.min(0.25, Math.max(0, deltaTime || 0.016));
             const fallbackRate = (0.0065 * 1000) / (2 * Math.PI);
             const nextLives = Math.min(MAX_LIVES, gameState.playerLives + fallbackRate * dt);
-            result = { lives: nextLives, recharging: nextLives > gameState.playerLives, onBase: true, full: nextLives >= MAX_LIVES };
+            result = { lives: nextLives, recharging: nextLives > gameState.playerLives, onBase: true, full: nextLives >= MAX_LIVES, activeBase: matched };
         } else {
-            result = { lives: gameState.playerLives, recharging: false, onBase, full: gameState.playerLives >= MAX_LIVES };
+            result = { lives: gameState.playerLives, recharging: false, onBase: Boolean(matched), full: gameState.playerLives >= MAX_LIVES, activeBase: matched };
         }
     }
 
-    base.recharging = Boolean(result.recharging);
-    if (result.recharging) {
+    const activeBase = result.recharging ? (result.activeBase || bases[0]) : null;
+    for (let i = 0; i < bases.length; i++) {
+        bases[i].recharging = Boolean(activeBase && bases[i] === activeBase);
+    }
+
+    if (result.recharging && activeBase) {
         gameState.playerLives = result.lives;
         updateHealthBar(false);
 
@@ -180,19 +229,19 @@ function updateHomeBase(deltaTime) {
                     ? HOME_BASE_LOGIC.HOME_BASE_SPEC.rechargeAudioVolume
                     : 1.15;
                 const handle = SOUND_SYSTEM.play('energy_recharge', rechargeVol, 1.0, true, true);
-                base.soundActive = Boolean(handle);
+                activeBase.soundActive = Boolean(handle);
             } else {
-                base.soundActive = true;
+                activeBase.soundActive = true;
             }
         }
 
         const now = Date.now();
         if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER &&
-            now - (base.lastSparkAt || 0) >= 60) {
-            base.lastSparkAt = now;
+            now - (activeBase.lastSparkAt || 0) >= 60) {
+            activeBase.lastSparkAt = now;
             const redShades = ['#ff1e38', '#ff3b5c', '#ff5270'];
             const verts = (typeof HOME_BASE_LOGIC !== 'undefined' && HOME_BASE_LOGIC.getHomeBaseVertices)
-                ? HOME_BASE_LOGIC.getHomeBaseVertices(base.x, base.y)
+                ? HOME_BASE_LOGIC.getHomeBaseVertices(activeBase.x, activeBase.y)
                 : null;
             const vertList = verts ? [verts.top, verts.right, verts.left] : null;
 
@@ -204,8 +253,8 @@ function updateHomeBase(deltaTime) {
                 const ang = Math.random() * Math.PI * 2;
                 const dist = 5 + Math.random() * 14;
                 CANVAS_RENDER.spawnParticle({
-                    x: origin ? origin.x + (Math.random() - 0.5) * 3 : base.x + Math.cos(ang) * dist,
-                    y: origin ? origin.y + (Math.random() - 0.5) * 3 : base.y + Math.sin(ang) * dist,
+                    x: origin ? origin.x + (Math.random() - 0.5) * 3 : activeBase.x + Math.cos(ang) * dist,
+                    y: origin ? origin.y + (Math.random() - 0.5) * 3 : activeBase.y + Math.sin(ang) * dist,
                     vx: Math.cos(ang) * (10 + Math.random() * 14),
                     vy: Math.sin(ang) * (10 + Math.random() * 14) - (10 + Math.random() * 10),
                     life: 0.45 + Math.random() * 0.25,
@@ -216,9 +265,17 @@ function updateHomeBase(deltaTime) {
                 });
             }
         }
-    } else if (base.soundActive || (window.SOUND_SYSTEM && SOUND_SYSTEM.activeSounds && SOUND_SYSTEM.activeSounds['energy_recharge'])) {
-        if (window.SOUND_SYSTEM) SOUND_SYSTEM.stop('energy_recharge');
-        base.soundActive = false;
+    } else {
+        let hadSound = false;
+        for (let i = 0; i < bases.length; i++) {
+            if (bases[i].soundActive) {
+                hadSound = true;
+                bases[i].soundActive = false;
+            }
+        }
+        if (hadSound || (window.SOUND_SYSTEM && SOUND_SYSTEM.activeSounds && SOUND_SYSTEM.activeSounds['energy_recharge'])) {
+            if (window.SOUND_SYSTEM) SOUND_SYSTEM.stop('energy_recharge');
+        }
     }
 }
 
@@ -245,24 +302,56 @@ function updateTurboBar() {
     }
 }
 
-function updateTurbo() {
+function updateTurbo(deltaTime) {
+    if (!gameState) return;
     const now = Date.now();
-    const deltaTime = (now - gameState.lastTurboUpdate) / 1000;
+    const rawDt = Number.isFinite(deltaTime)
+        ? deltaTime
+        : ((now - (gameState.lastTurboUpdate || now)) / 1000);
+    const dt = Math.min(0.05, Math.max(0, rawDt));
     gameState.lastTurboUpdate = now;
     let changed = false;
-    
+
+    if (gameState.blackTurboActive) {
+        if (gameState.turboCurrent !== gameState.turboMax) {
+            gameState.turboCurrent = gameState.turboMax;
+            changed = true;
+        }
+        gameState.turboRequested = true;
+        gameState.turboRunning = true;
+        gameState.turboActive = true;
+        gameState.turboMode = true;
+
+        if (!Number.isFinite(gameState.blackTurboRemainingMs)) {
+            const specDur = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC && SHIP_EFFECTS_LOGIC.EXO_BOOSTER_SPEC && SHIP_EFFECTS_LOGIC.EXO_BOOSTER_SPEC.blackTurboDurationMs) || 86136;
+            gameState.blackTurboRemainingMs = specDur;
+            if (!Number.isFinite(gameState.blackTurboTotalMs) || gameState.blackTurboTotalMs <= 0) {
+                gameState.blackTurboTotalMs = specDur;
+            }
+        }
+        gameState.blackTurboRemainingMs -= dt * 1000;
+        if (gameState.blackTurboRemainingMs <= 0) {
+            finishBlackTurbo();
+        }
+        if (changed) {
+            updateTurboBar();
+        }
+        return;
+    }
+
     if (gameState.turboRunning) {
         if (gameState.turboCurrent > 0) {
-            gameState.turboCurrent -= gameState.turboDepletionRate * deltaTime;
+            gameState.turboCurrent -= gameState.turboDepletionRate * dt;
             changed = true;
             if (gameState.turboCurrent <= 0) {
                 gameState.turboCurrent = 0;
                 gameState.turboRunning = false;
                 gameState.turboActive = false;
                 gameState.turboMode = false;
-                player.classList.remove('turbo-active');
+                if (typeof player !== 'undefined' && player) {
+                    player.classList.remove('turbo-active');
+                }
                 if (window.SOUND_SYSTEM) {
-                    console.log("Stopping turbo_on due to exhaustion");
                     SOUND_SYSTEM.stop('turbo_on');
                     if (window.currentTurboSound) { try { window.currentTurboSound.source.stop(); } catch (e) {} window.currentTurboSound = null; }
                 }
@@ -270,14 +359,14 @@ function updateTurbo() {
         }
     } else {
         if (gameState.turboCurrent < gameState.turboMax) {
-            gameState.turboCurrent += gameState.turboRechargeRate * deltaTime;
+            gameState.turboCurrent += gameState.turboRechargeRate * dt;
             if (gameState.turboCurrent > gameState.turboMax) {
                 gameState.turboCurrent = gameState.turboMax;
             }
             changed = true;
         }
     }
-    
+
     if (changed) {
         updateTurboBar();
     }
@@ -430,10 +519,12 @@ let minimapPlayerEl = null;      // div del indicador del jugador (se mueve a ma
         ctx.lineWidth = 1;
         ctx.stroke();
 
-        // Home Base marker (white triangle with red tip accent; clamps directionally to edge when far away)
-        if (gameState.homeBase) {
-            const bx = MINIMAP_CENTER + (gameState.homeBase.x - px) * MINIMAP_SCALE;
-            const by = MINIMAP_CENTER + (gameState.homeBase.y - py) * MINIMAP_SCALE;
+        // Home Base markers (original + every base transformed from an exo-ship)
+        const allBases = getAllActiveHomeBases();
+        for (let bIdx = 0; bIdx < allBases.length; bIdx++) {
+            const b = allBases[bIdx];
+            const bx = MINIMAP_CENTER + (b.x - px) * MINIMAP_SCALE;
+            const by = MINIMAP_CENTER + (b.y - py) * MINIMAP_SCALE;
             if (bx >= 4 && bx <= MINIMAP_SIZE - 4 && by >= 4 && by <= MINIMAP_SIZE - 4) {
                 ctx.fillStyle = '#ffffff';
                 ctx.beginPath();
@@ -444,7 +535,7 @@ let minimapPlayerEl = null;      // div del indicador del jugador (se mueve a ma
                 ctx.fill();
                 ctx.fillStyle = '#ff1e38';
                 ctx.fillRect(bx - 0.75, by - 4.5, 1.5, 1.5);
-            } else {
+            } else if (bIdx === 0 || b === gameState.homeBase) {
                 const dx = bx - MINIMAP_CENTER;
                 const dy = by - MINIMAP_CENTER;
                 const maxComp = Math.max(Math.abs(dx), Math.abs(dy), 1);
@@ -557,30 +648,33 @@ function createOrangeStain(x, y, size = 'medium') {
     if (gameState.stains.length >= 1500) {
         cleanupExcessStains();
     }
-    
-    const stain = document.createElement('div');
-    stain.className = 'organic-stain';
-    
-    if (size === 'small') {
-        stain.classList.add('small-stain');
-    } else if (size === 'large') {
-        stain.classList.add('large-stain');
-    } else {
-        stain.classList.add('medium-stain');
-    }
-    
+
+    const useCanvas = typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER;
     const orangeColors = ['#ff9900', '#ff6600', '#ff3300', '#ff9933', '#ffcc00', '#ff9966', '#ff6633'];
     const color = orangeColors[Math.floor(Math.random() * orangeColors.length)];
-    stain.style.backgroundColor = color;
-    
     const offsetX = (Math.random() - 0.5) * 10;
     const offsetY = (Math.random() - 0.5) * 10;
-    stain.style.left = `${x + offsetX}px`;
-    stain.style.top = `${y + offsetY}px`;
-    stain.classList.add('stain-fade-out');
-    
-    worldContainer.appendChild(stain);
-    
+    const shape = Number(Math.random().toFixed(2));
+    const opacity = Number((0.42 + Math.random() * 0.28).toFixed(2));
+
+    let stain = null;
+    if (!useCanvas && worldContainer) {
+        stain = document.createElement('div');
+        stain.className = 'organic-stain';
+        if (size === 'small') {
+            stain.classList.add('small-stain');
+        } else if (size === 'large') {
+            stain.classList.add('large-stain');
+        } else {
+            stain.classList.add('medium-stain');
+        }
+        stain.style.backgroundColor = color;
+        stain.style.left = `${x + offsetX}px`;
+        stain.style.top = `${y + offsetY}px`;
+        stain.classList.add('stain-fade-out');
+        worldContainer.appendChild(stain);
+    }
+
     const stainObj = {
         element: stain,
         createdAt: Date.now(),
@@ -588,35 +682,48 @@ function createOrangeStain(x, y, size = 'medium') {
         x: x + offsetX,
         y: y + offsetY,
         size: size,
-        color: color
+        color: color,
+        opacity: opacity,
+        shape: shape
     };
-    
+
     gameState.stains.push(stainObj);
     return stainObj;
 }
 
 function restoreOrangeStain(savedStain) {
-    if (!worldContainer || !savedStain) return null;
+    if (!savedStain) return null;
+    const useCanvas = typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER;
+    if (!useCanvas && !worldContainer) return null;
+
     const size = savedStain.size === 'small' || savedStain.size === 'large' || savedStain.size === 'medium'
         ? savedStain.size
         : 'medium';
     const color = savedStain.color || '#ff9900';
+    const shape = typeof savedStain.shape === 'number' && Number.isFinite(savedStain.shape)
+        ? savedStain.shape
+        : 0.5;
+    const opacity = typeof savedStain.opacity === 'number' && Number.isFinite(savedStain.opacity)
+        ? savedStain.opacity
+        : 0.52;
 
-    const stain = document.createElement('div');
-    stain.className = 'organic-stain';
-    if (size === 'small') {
-        stain.classList.add('small-stain');
-    } else if (size === 'large') {
-        stain.classList.add('large-stain');
-    } else {
-        stain.classList.add('medium-stain');
+    let stain = null;
+    if (!useCanvas && worldContainer) {
+        stain = document.createElement('div');
+        stain.className = 'organic-stain';
+        if (size === 'small') {
+            stain.classList.add('small-stain');
+        } else if (size === 'large') {
+            stain.classList.add('large-stain');
+        } else {
+            stain.classList.add('medium-stain');
+        }
+        stain.style.backgroundColor = color;
+        stain.style.left = `${savedStain.x}px`;
+        stain.style.top = `${savedStain.y}px`;
+        stain.classList.add('stain-fade-out');
+        worldContainer.appendChild(stain);
     }
-    stain.style.backgroundColor = color;
-    stain.style.left = `${savedStain.x}px`;
-    stain.style.top = `${savedStain.y}px`;
-    stain.classList.add('stain-fade-out');
-
-    worldContainer.appendChild(stain);
 
     const stainObj = {
         element: stain,
@@ -625,7 +732,9 @@ function restoreOrangeStain(savedStain) {
         x: savedStain.x,
         y: savedStain.y,
         size: size,
-        color: color
+        color: color,
+        opacity: opacity,
+        shape: shape
     };
     gameState.stains.push(stainObj);
     return stainObj;
@@ -661,11 +770,11 @@ function createOrganicOrangeExplosion(x, y, radius = 10) {
     shockwave.style.cssText = `left:${x}px;top:${y}px;width:${radius * 4}px;height:${radius * 4}px`;
     worldContainer.appendChild(shockwave);
     
-    const fragmentCount = Math.floor(Math.random() * 5) + 8;
+    const fragmentCount = Math.floor(Math.random() * 2) + 3;
     for (let i = 0; i < fragmentCount; i++) {
         const fragment = document.createElement('div');
         fragment.className = 'organic-fragment';
-        const size = Math.random() * 3 + 3;
+        const size = Math.random() * 2.2 + 2.2;
         fragment.style.cssText = `left:${x}px;top:${y}px;width:${size}px;height:${size}px`;
         
         const orangeColors = ['#ff9900', '#ff6600', '#ff3300', '#ff9933', '#ffcc00', '#ff9966', '#ff6633'];
@@ -675,8 +784,8 @@ function createOrganicOrangeExplosion(x, y, radius = 10) {
         fragment.classList.add(fragmentShapes[Math.floor(Math.random() * fragmentShapes.length)]);
         
         const angle = Math.random() * Math.PI * 2;
-        const speedVariation = Math.random() * 0.7 + 0.3;
-        const distance = Math.random() * 30 + 20;
+        const speedVariation = Math.random() * 0.6 + 0.4;
+        const distance = Math.random() * 14 + 8;
         const tx = Math.cos(angle) * distance * speedVariation;
         const ty = Math.sin(angle) * distance * speedVariation;
         const rotation = Math.random() * 720 - 360;
@@ -688,16 +797,16 @@ function createOrganicOrangeExplosion(x, y, radius = 10) {
         worldContainer.appendChild(fragment);
         
         setTimeout(() => {
-            createOrangeStain(x + tx, y + ty, size > 5 ? 'large' : (size > 3.5 ? 'medium' : 'small'));
+            createOrangeStain(x + tx, y + ty, size > 3.8 ? 'medium' : 'small');
             setTimeout(() => fragment.remove(), 2000);
         }, 600);
     }
     
-    createOrangeStain(x, y, 'large');
+    createOrangeStain(x, y, 'medium');
     
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 2; i++) {
         const angle = Math.random() * Math.PI * 2;
-        const distance = Math.random() * 15;
+        const distance = Math.random() * 9;
         createOrangeStain(x + Math.cos(angle) * distance, y + Math.sin(angle) * distance, 'small');
     }
     
@@ -1257,7 +1366,8 @@ function createGreenEnemy() {
         let posY = targetRegionY * REGION_HEIGHT + Math.random() * (REGION_HEIGHT - 160) + 80;
         
         const distanceToPlayer = Math.sqrt((posX - gameState.playerX)**2 + (posY - gameState.playerY)**2);
-        if (distanceToPlayer < 260) {
+        const minSpawnDist = gameState.blackTurboActive ? 520 : 260;
+        if (distanceToPlayer < minSpawnDist) {
             attempts++;
             continue;
         }
@@ -1897,7 +2007,7 @@ function startSpecialEvent() {
     // Un evento ya activo no debe iniciar otra cadena de merge: los
     // proyectiles que ya estaban en vuelo pueden seguir durante la
     // animación y volverían a activar este bloque.
-    if (gameState.isSpecialEvent || gameState.mergingEnemies) return;
+    if (gameState.isSpecialEvent || gameState.mergingEnemies || gameState.blackTurboActive) return;
     // La onda de un evento que acaba de terminar no puede encadenar otro evento
     // en medio, pero el hito de 25 impactos tampoco puede perderse: queda
     // pendiente y se dispara en cuanto termina la onda.
@@ -2463,15 +2573,12 @@ function detectAndApplyCorpseEffect() {
     }
 }
 
-function tryDestroyObstacle(obstacle, index) {
+function tryDestroyObstacle(obstacle, index, forceDestroy = false) {
     if (index === -1) index = gameState.obstacles.indexOf(obstacle);
     if (index === -1) return;
     
-    // Si NO es Turbo Negro y NO es destructible, no hacemos nada
-    if (!gameState.blackTurboActive && !obstacle.isDestructible) return;
-    
-    // alert('DEBUG: tryDestroyObstacle ejecutado');
-    // console.log("-> Destruyendo obstáculo. Índice recibido:", index, "Obstáculo:", obstacle);
+    // Si NO es Turbo Negro (ni limpieza forzada de desacople) y NO es destructible, no hacemos nada
+    if (!forceDestroy && !gameState.blackTurboActive && !obstacle.isDestructible) return;
     
     // Verificamos si en ese índice realmente está ese objeto
     if (index !== -1 && gameState.obstacles[index] !== obstacle) {
@@ -2496,7 +2603,22 @@ function tryDestroyObstacle(obstacle, index) {
             obstacleGrid.removeObstacle(obstacle);
         }
     }
-    // console.log("-> Longitud posterior de gameState.obstacles:", gameState.obstacles.length);
+}
+
+function destroyAllObstaclesAlongSegment(prevX, prevY, x, y, radius, forceDestroy = true) {
+    const candidates = getSweptObstacles(prevX, prevY, x, y, radius);
+    const collisionSystem = (typeof window !== 'undefined' && window.CollisionSystem) || (typeof CollisionSystem !== 'undefined' ? CollisionSystem : null);
+    let hitObstacles = [];
+    if (collisionSystem && typeof collisionSystem.collectObstaclesHitAlongSegment === 'function') {
+        hitObstacles = collisionSystem.collectObstaclesHitAlongSegment(prevX, prevY, x, y, radius, candidates);
+    } else {
+        const res = sweepEntityAgainstObstacles(prevX, prevY, x, y, radius);
+        if (res && res.collision && res.obstacle) hitObstacles = [res.obstacle];
+    }
+    for (let i = 0; i < hitObstacles.length; i++) {
+        tryDestroyObstacle(hitObstacles[i], -1, forceDestroy);
+    }
+    return hitObstacles.length;
 }
 
 function detectPlayerObstacleCollision(
@@ -2508,6 +2630,13 @@ function detectPlayerObstacleCollision(
     gameState.playerPrevX = prevX;
     gameState.playerPrevY = prevY;
 
+    // T3: Destrucción total de obstáculos durante el Turbo Negro (sin detener ni rebotar)
+    if (gameState.blackTurboActive) {
+        const exoRadius = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC && SHIP_EFFECTS_LOGIC.EXO_BOOSTER_SPEC && SHIP_EFFECTS_LOGIC.EXO_BOOSTER_SPEC.collisionRadius) || 15;
+        destroyAllObstaclesAlongSegment(prevX, prevY, gameState.playerX, gameState.playerY, exoRadius);
+        return;
+    }
+
     const result = sweepEntityAgainstObstacles(
         prevX,
         prevY,
@@ -2517,29 +2646,6 @@ function detectPlayerObstacleCollision(
     );
 
     if (!result.collision) return;
-
-    // T3: Destrucción de obstáculos durante el Turbo Negro
-    if (gameState.blackTurboActive && result.obstacle) {
-        const obstacle = result.obstacle;
-        const index = gameState.obstacles.indexOf(obstacle);
-        
-        if (index !== -1) {
-            console.log("Turbo Negro destruyendo obstáculo al chocar");
-            if (obstacle.isBrick && window.BRICK_SYSTEM) {
-                BRICK_SYSTEM.destroyBrick(obstacle, index);
-            } else {
-                if (obstacle.element && obstacle.element.parentNode) {
-                    obstacle.element.remove();
-                }
-                gameState.obstacles.splice(index, 1);
-                if (typeof obstacleGrid !== 'undefined' && obstacleGrid.removeObstacle) {
-                    obstacleGrid.removeObstacle(obstacle);
-                }
-            }
-            // No aplicamos la corrección de posición, permitiendo atravesar
-            return;
-        }
-    }
 
     gameState.playerX = result.x;
     gameState.playerY = result.y;
@@ -2813,9 +2919,15 @@ function updatePlayerPosition(deltaTime = 0.016) {
         return;
     }
 
+    if (!Number.isFinite(gameState.playerSpeed) || gameState.playerSpeed <= 0) {
+        gameState.playerSpeed = 3.75;
+    }
+
     const dt = Number.isFinite(deltaTime) ? Math.min(0.05, Math.max(0.001, deltaTime)) : 0.016;
-    const movementStartX = gameState.playerX;
-    const movementStartY = gameState.playerY;
+    const movementStartX = Number.isFinite(gameState.playerX) ? gameState.playerX : 900;
+    const movementStartY = Number.isFinite(gameState.playerY) ? gameState.playerY : 900;
+    gameState.playerX = movementStartX;
+    gameState.playerY = movementStartY;
     
     detectSlowZones();
     let currentSpeed = gameState.playerSpeed;
@@ -2829,9 +2941,15 @@ function updatePlayerPosition(deltaTime = 0.016) {
     
     gameState.playerRotation = lookAngle * (180 / Math.PI) + 90;
     
-    // T5: Multiplicador de velocidad para Turbo Negro
+    // T5: Multiplicador de velocidad para Turbo Negro y blindaje para no detenerse en vuelo
     if (gameState.blackTurboActive) {
         currentSpeed *= 3.0;
+        gameState.turboRunning = true;
+        gameState.turboActive = true;
+        gameState.turboMode = true;
+        if (!Number.isFinite(gameState.turboAngle)) {
+            gameState.turboAngle = lookAngle;
+        }
     }
 
     let inputMoveX = 0;
@@ -2844,31 +2962,55 @@ function updatePlayerPosition(deltaTime = 0.016) {
         
         const steps = 4;
         const stepSpeed = currentSpeed / steps;
+        const exoRadius = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC && SHIP_EFFECTS_LOGIC.EXO_BOOSTER_SPEC && SHIP_EFFECTS_LOGIC.EXO_BOOSTER_SPEC.collisionRadius) || 15;
+        const collisionSystem = (typeof window !== 'undefined' && window.CollisionSystem) || (typeof CollisionSystem !== 'undefined' ? CollisionSystem : null);
 
         for (let i = 0; i < steps; i++) {
-            const newX = gameState.playerX + Math.cos(gameState.turboAngle) * stepSpeed;
-            const newY = gameState.playerY + Math.sin(gameState.turboAngle) * stepSpeed;
+            const stepStartX = gameState.playerX;
+            const stepStartY = gameState.playerY;
+            const newX = stepStartX + Math.cos(gameState.turboAngle) * stepSpeed;
+            const newY = stepStartY + Math.sin(gameState.turboAngle) * stepSpeed;
 
-            const collisionCheck = checkPlayerCollisionAtPosition(
-                newX,
-                newY,
-                gameState.playerX,
-                gameState.playerY
-            );
+            if (gameState.blackTurboActive) {
+                destroyAllObstaclesAlongSegment(stepStartX, stepStartY, newX, newY, exoRadius);
+                gameState.playerX = newX;
+                gameState.playerY = newY;
 
-            // Bypass de colisión durante Turbo Negro para permitir atravesar a máxima velocidad
-            if (collisionCheck.collided) {
-                console.log("-> Colisión detectada en Loop Turbo. Turbo Activo:", gameState.blackTurboActive, "Obstáculo:", collisionCheck.obstacle);
-                if (gameState.blackTurboActive) {
-                    if (collisionCheck.obstacle) {
-                        tryDestroyObstacle(collisionCheck.obstacle);
-                    } else {
-                        console.log("-> ¡Colisión en Turbo pero sin obstáculo de referencia!");
+                // Barrido continuo contra TODOS los enemigos vivos en la trayectoria (sin saltar regiones ni detenerse)
+                if (Array.isArray(gameState.enemies) && gameState.enemies.length > 0) {
+                    const hitList = [];
+                    for (let k = 0; k < gameState.enemies.length; k++) {
+                        const enemy = gameState.enemies[k];
+                        if (!enemy || enemy.deadClass) continue;
+                        const hitRad = getEnemyCollisionRadius(enemy);
+                        const hit = collisionSystem && typeof collisionSystem.segmentHitsCircle === 'function'
+                            ? collisionSystem.segmentHitsCircle(stepStartX, stepStartY, gameState.playerX, gameState.playerY, enemy.x, enemy.y, exoRadius + hitRad)
+                            : (Math.hypot(enemy.x - gameState.playerX, enemy.y - gameState.playerY) < exoRadius + hitRad);
+                        if (hit) {
+                            hitList.push(enemy);
+                        }
                     }
-                    
-                    gameState.playerX = newX;
-                    gameState.playerY = newY;
-                } else {
+                    for (let h = 0; h < hitList.length; h++) {
+                        const enemy = hitList[h];
+                        if (!enemy || enemy.deadClass) continue;
+                        if (handleEnemyHit(enemy, 999, gameState.turboAngle)) {
+                            const curIdx = gameState.enemies.indexOf(enemy);
+                            if (curIdx !== -1) {
+                                gameState.enemies.splice(curIdx, 1);
+                            }
+                            gameState.currentEnemyCount = Math.max(0, gameState.currentEnemyCount - 1);
+                        }
+                    }
+                }
+            } else {
+                const collisionCheck = checkPlayerCollisionAtPosition(
+                    newX,
+                    newY,
+                    stepStartX,
+                    stepStartY
+                );
+
+                if (collisionCheck.collided) {
                     gameState.playerX = collisionCheck.safeX;
                     gameState.playerY = collisionCheck.safeY;
 
@@ -2879,31 +3021,13 @@ function updatePlayerPosition(deltaTime = 0.016) {
                     gameState.turboMode = false;
                     player.classList.remove('turbo-active');
                     if (window.SOUND_SYSTEM) {
-                        console.log("Stopping turbo_on due to collision (segment)");
                         SOUND_SYSTEM.stop('turbo_on');
                     }
 
                     break;
-                }
-            } else {
-                gameState.playerX = newX;
-                gameState.playerY = newY;
-            }
-
-            // Destrucción letal de enemigos (RUN ALWAYS during Turbo!)
-            if (gameState.blackTurboActive && gameState.enemies) {
-                for (let k = gameState.enemies.length - 1; k >= 0; k--) {
-                    const enemy = gameState.enemies[k];
-                    if (!enemy.active) continue;
-                    const dx = enemy.x - gameState.playerX;
-                    const dy = enemy.y - gameState.playerY;
-                    const hitRad = getEnemyCollisionRadius(enemy);
-                    if (Math.hypot(dx, dy) < 12 + hitRad) {
-                        if (handleEnemyHit(enemy, 999, 0)) {
-                            gameState.enemies.splice(k, 1);
-                            gameState.currentEnemyCount = Math.max(0, gameState.currentEnemyCount - 1);
-                        }
-                    }
+                } else {
+                    gameState.playerX = newX;
+                    gameState.playerY = newY;
                 }
             }
         }
@@ -3233,6 +3357,15 @@ function handleEnemyHit(enemy, amount, impactAngle) {
         enemy.hitsTaken += amount;
         gameState.hits++;
         createOrganicOrangeExplosion(enemy.x, enemy.y, enemy.radius);
+        if (typeof DIRECTED_CORPSE_SYSTEM !== 'undefined' && DIRECTED_CORPSE_SYSTEM && typeof DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse === 'function') {
+            DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, Number.isFinite(impactAngle) ? impactAngle : 0, {
+                variant: 'orange',
+                silentSound: true,
+                skipStaticStains: true,
+                skipDamage: true,
+                duration: 11000
+            });
+        }
         if (enemy.element) enemy.element.remove();
         gameState.score += 100;
         updateScoreDisplay();
@@ -3302,7 +3435,7 @@ function handleEnemyHit(enemy, amount, impactAngle) {
                 createGreenEnemy();
             }
             
-            if (gameState.hits % 25 === 0 && gameState.hits > 0) {
+            if (!gameState.blackTurboActive && gameState.hits % 25 === 0 && gameState.hits > 0) {
                 startSpecialEvent();
             }
             spawnAmmoPickup(enemy.x, enemy.y, { bazooka: WEAPON_SYSTEM.BAZOOKA.cooldownShots, minigun: WEAPON_SYSTEM.MINIGUN.cooldownShots }, '#00ff00');
@@ -3352,6 +3485,17 @@ function handleEnemyHit(enemy, amount, impactAngle) {
             const outerR = getEnemyOuterRadius(enemy);
             createVioletDeathExplosion(enemy.x, enemy.y, outerR, impactAngle);
             spawnPermanentVioletStains(enemy.x, enemy.y, outerR);
+            if (typeof DIRECTED_CORPSE_SYSTEM !== 'undefined' && DIRECTED_CORPSE_SYSTEM && typeof DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse === 'function') {
+                DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, Number.isFinite(impactAngle) ? impactAngle : 0, {
+                    variant: 'violet',
+                    silentSound: true,
+                    skipStaticStains: true,
+                    damagePerTick: (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC)
+                        ? VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.poisonDamage
+                        : 1,
+                    duration: 24000
+                });
+            }
             if (enemy.element) enemy.element.remove();
             const scoreBonus = (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC)
                 ? VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.scoreValue
@@ -3627,16 +3771,20 @@ function updateEnemyAI(enemy, deltaTime) {
                     gameState.acidSpits.push(...volley);
                     if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
                         const baseAng = Math.atan2(py - enemy.y, px - enemy.x);
-                        for (let p = 0; p < 6; p++) {
-                            const spreadAng = baseAng + (Math.random() - 0.5) * 0.7;
-                            const spd = 40 + Math.random() * 55;
+                        for (let p = 0; p < 7; p++) {
+                            const spreadAng = baseAng + (Math.random() < 0.3
+                                ? (Math.random() - 0.5) * Math.PI * 1.4
+                                : (Math.random() + Math.random() - 1) * 1.05);
+                            const spd = 22 + Math.random() * 68;
                             CANVAS_RENDER.spawnParticle({
-                                x: enemy.x + Math.cos(baseAng) * blueCoreR * 1.05,
-                                y: enemy.y + Math.sin(baseAng) * blueCoreR * 1.05,
+                                x: enemy.x + Math.cos(baseAng) * blueCoreR * (0.85 + Math.random() * 0.35),
+                                y: enemy.y + Math.sin(baseAng) * blueCoreR * (0.85 + Math.random() * 0.35),
                                 vx: Math.cos(spreadAng) * spd,
                                 vy: Math.sin(spreadAng) * spd,
-                                life: 0.3,
-                                size: 2.2,
+                                life: 0.28 + Math.random() * 0.14,
+                                size: 1.7 + Math.random() * 1.4,
+                                drag: 1.9,
+                                shape: 'droplet',
                                 color: '#b7ff00'
                             });
                         }
@@ -3696,10 +3844,12 @@ function spawnPermanentVioletStains(x, y, radius = 160) {
     const stainsList = (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.createVioletDeathStains)
         ? VIOLET_BEAST_LOGIC.createVioletDeathStains(x, y, radius)
         : [];
+    const useCanvas = typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER;
+    const immediateList = useCanvas ? stainsList.slice(0, 50) : stainsList;
     const now = Date.now();
-    if (stainsList.length > 0) gameState.hasVioletStains = true;
-    for (let i = 0; i < stainsList.length; i++) {
-        const s = stainsList[i];
+    if (immediateList.length > 0) gameState.hasVioletStains = true;
+    for (let i = 0; i < immediateList.length; i++) {
+        const s = immediateList[i];
         gameState.stains.push({
             element: null,
             type: 'violet',
@@ -3725,6 +3875,8 @@ function showVioletPoisonIndicator(x, y, damage) {
                 vy: Math.sin(ang) * spd,
                 life: 0.36,
                 size: 2.2 + Math.random() * 1.5,
+                drag: 2.2,
+                shape: 'droplet',
                 color: '#c77dff'
             });
         }
@@ -3869,7 +4021,8 @@ function createAcidImpactEffect(x, y, size = 12) {
             size: isSoftGlow ? (size * 0.35 + Math.random() * 2) : (1.5 + Math.random() * 2.8),
             color: colors[i % colors.length],
             gravity: 16 + Math.random() * 14,
-            shape: isSoftGlow ? 'glow' : 'circle',
+            drag: 1.8,
+            shape: isSoftGlow ? 'glow' : 'droplet',
             alphaDecay: isSoftGlow ? 0.45 : 0.9
         });
     }
@@ -3982,6 +4135,8 @@ function showAcidDamageIndicator(x, y, damage) {
                 vy: Math.sin(ang) * spd,
                 life: 0.38,
                 size: 2 + Math.random() * 1.5,
+                drag: 2.2,
+                shape: 'droplet',
                 color: '#a8ff00'
             });
         }
@@ -4433,6 +4588,9 @@ function endGame() {
         gameState.blackTurboTimer = null;
     }
     gameState.blackTurboActive = false;
+    gameState.blackTurboRemainingMs = 0;
+    gameState.blackTurboTotalMs = 0;
+    gameState.detachedExoShip = null;
     gameState.bluePlayerActive = false;
     gameState.blueEnemiesCount = 0;
     gameState.lastBlueAlertAt = 0;
@@ -4442,9 +4600,10 @@ function endGame() {
     gameState.violetSlipState = { vx: 0, vy: 0, phase: 0, active: false };
     gameState.acidSpits = [];
     gameState.acidPools = [];
-    if (gameState.homeBase) {
-        gameState.homeBase.recharging = false;
-        gameState.homeBase.soundActive = false;
+    const basesOnEnd = getAllActiveHomeBases();
+    for (let i = 0; i < basesOnEnd.length; i++) {
+        basesOnEnd[i].recharging = false;
+        basesOnEnd[i].soundActive = false;
     }
     if (player) {
         player.classList.remove('black-turbo', 'blue-player', 'turbo-active');
@@ -4719,6 +4878,7 @@ function cleanupExitTriangle() {
 
 function triggerBubbleEvent(targetPoint) {
     if (!gameState.gameStarted || !gameState.gameActive) return;
+    if (gameState.blackTurboActive) return;
     if (gameState.exitTriangle) return; 
 
     // T7: Validar accesibilidad
@@ -4747,6 +4907,12 @@ function triggerBubbleEvent(targetPoint) {
         }
     }
 
+    const launchAngle = (targetPoint && Number.isFinite(targetPoint.angle))
+        ? targetPoint.angle
+        : (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC && typeof SHIP_EFFECTS_LOGIC.pickExoShipLaunchAngle === 'function'
+            ? SHIP_EFFECTS_LOGIC.pickExoShipLaunchAngle()
+            : (Math.random() * Math.PI * 2 - Math.PI));
+
     const exitTriangle = {
         x: finalTarget.x,
         y: finalTarget.y,
@@ -4755,11 +4921,13 @@ function triggerBubbleEvent(targetPoint) {
         isExit: true,
         type: 'exitTriangle',
         color: '#000000',
-        radius: 12
+        radius: 12,
+        angle: launchAngle
     };
     
     const element = document.createElement('div');
     element.className = 'exit-triangle-spawned';
+    const cssRotDeg = ((launchAngle + Math.PI * 0.5) * (180 / Math.PI)).toFixed(2);
     element.style.cssText = `
         position: absolute;
         width: 0;
@@ -4769,10 +4937,14 @@ function triggerBubbleEvent(targetPoint) {
         border-bottom: 24px solid black;
         left: ${exitTriangle.x - 12}px;
         top: ${exitTriangle.y - 12}px;
+        transform: rotate(${cssRotDeg}deg);
         z-index: 5000;
         filter: drop-shadow(0 0 20px rgba(0,0,0,0.8));
         animation: triangle-pulse 2s infinite alternate;
     `;
+    if (typeof CANVAS_RENDER !== 'undefined' && CANVAS_RENDER && CANVAS_RENDER.canvas) {
+        element.style.display = 'none';
+    }
     worldContainer.appendChild(element);
     exitTriangle.element = element;
     
@@ -4785,56 +4957,380 @@ function triggerBubbleEvent(targetPoint) {
     }
 }
 
-function startBlackTurbo() {
+function emitWorldAnnouncement(text, worldX, worldY, color = '#7dd3fc') {
+    if (typeof document === 'undefined' || typeof worldContainer === 'undefined' || !worldContainer || typeof worldContainer.appendChild !== 'function') {
+        return;
+    }
+    if (window._activeExoAnnouncement && typeof window._activeExoAnnouncement.remove === 'function') {
+        try { window._activeExoAnnouncement.remove(); } catch (_) {}
+        window._activeExoAnnouncement = null;
+    }
+    const el = document.createElement('div');
+    el.className = 'exo-base-announcement';
+    el.textContent = text;
+    if (el.style) {
+        el.style.color = color;
+        el.style.borderColor = color;
+        el.style.textShadow = `0 0 8px ${color}`;
+        el.style.left = `${worldX}px`;
+        el.style.top = `${worldY - 36}px`;
+        el.style.opacity = '1';
+    }
+    window._activeExoAnnouncement = el;
+    worldContainer.appendChild(el);
+    setTimeout(() => {
+        if (el.style) {
+            el.style.opacity = '0';
+            el.style.transform = 'translate(-50%, -120%)';
+        }
+        setTimeout(() => {
+            try { if (typeof el.remove === 'function') el.remove(); } catch (_) {}
+            if (window._activeExoAnnouncement === el) window._activeExoAnnouncement = null;
+        }, 850);
+    }, 2000);
+}
+
+function finalizeTransformedExoBase(anchorX, anchorY) {
+    if (!gameState) return null;
+    const x = Number.isFinite(anchorX) ? anchorX : gameState.playerX;
+    const y = Number.isFinite(anchorY) ? anchorY : gameState.playerY;
+
+    // Garantizar que el punto donde se asienta la nueva base esté despejado de ladrillos/bloques negros
+    destroyAllObstaclesAlongSegment(x, y, x, y, 22, true);
+
+    const existing = getAllActiveHomeBases();
+    let newBase = null;
+    if (typeof HOME_BASE_LOGIC !== 'undefined' && typeof HOME_BASE_LOGIC.createTransformedBaseRecord === 'function') {
+        newBase = HOME_BASE_LOGIC.createTransformedBaseRecord(x, y, existing);
+    } else {
+        const dup = existing.some((b) => ((b.x - x) ** 2 + (b.y - y) ** 2) < 144);
+        if (!dup) {
+            newBase = {
+                x: Math.round(x * 100) / 100,
+                y: Math.round(y * 100) / 100,
+                radius: 9,
+                recharging: false,
+                soundActive: false,
+                lastSparkAt: 0,
+                isExoBase: true,
+                deployedAt: Date.now()
+            };
+        }
+    }
+    if (!newBase) return null;
+
+    if (!Array.isArray(gameState.homeBases)) {
+        gameState.homeBases = gameState.homeBase ? [gameState.homeBase] : [];
+    }
+    gameState.homeBases.push(newBase);
+
+    if (window.SOUND_SYSTEM) {
+        SOUND_SYSTEM.play('spawn_start', 0.78, 1.0);
+    }
+    if (typeof COLOR_SYSTEM !== 'undefined' && COLOR_SYSTEM && typeof COLOR_SYSTEM.getColorForLevel === 'function') {
+        COLOR_SYSTEM.applyColorTransition(COLOR_SYSTEM.getColorForLevel(gameState.currentLevel || 0));
+    }
+    if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER && typeof CANVAS_RENDER.spawnParticle === 'function') {
+        const ringColors = ['#ffffff', '#bae6fd', '#ff1e38'];
+        for (let i = 0; i < 18; i++) {
+            const ang = (i / 18) * Math.PI * 2;
+            const spd = 22 + (i % 3) * 14;
+            CANVAS_RENDER.spawnParticle({
+                x: newBase.x + Math.cos(ang) * 5,
+                y: newBase.y + Math.sin(ang) * 5,
+                vx: Math.cos(ang) * spd,
+                vy: Math.sin(ang) * spd,
+                life: 0.55 + (i % 3) * 0.12,
+                size: 1.8 + (i % 2) * 0.8,
+                color: ringColors[i % ringColors.length],
+                shape: 'circle',
+                alphaDecay: 0.9,
+            });
+        }
+    }
+
+    emitWorldAnnouncement('¡NUEVA BASE ACTIVA!', newBase.x, newBase.y, '#e0f2fe');
+    minimapRegionCache = null;
+    if (typeof updateMinimapCached === 'function') {
+        updateMinimapCached();
+    }
+    if (typeof window !== 'undefined' && window.TRIANGUL0_PERSISTENCE && typeof window.TRIANGUL0_PERSISTENCE.onProgressChange === 'function') {
+        window.TRIANGUL0_PERSISTENCE.onProgressChange();
+    }
+    return newBase;
+}
+
+function updateDetachedExoShip(deltaTime) {
+    if (!gameState || !gameState.detachedExoShip || !gameState.gameActive) return;
+    const detached = gameState.detachedExoShip;
+    detached._managedByLoop = true;
+
+    const lastX = Number.isFinite(detached.x) ? detached.x : gameState.playerX;
+    const lastY = Number.isFinite(detached.y) ? detached.y : gameState.playerY;
+
+    const shipLogic = typeof SHIP_EFFECTS_LOGIC !== 'undefined' ? SHIP_EFFECTS_LOGIC : null;
+    let updated = null;
+    if (shipLogic && typeof shipLogic.stepDetachedExoShipState === 'function') {
+        updated = shipLogic.stepDetachedExoShipState(detached, deltaTime);
+    } else {
+        const dt = Number.isFinite(deltaTime) ? Math.min(0.1, Math.max(0, deltaTime)) : 0;
+        detached.life = (detached.life || 0) - dt;
+        const drag = Math.exp(-4.6 * dt);
+        detached.vx = (detached.vx || 0) * drag;
+        detached.vy = (detached.vy || 0) * drag;
+        detached.x = lastX + detached.vx * dt;
+        detached.y = lastY + detached.vy * dt;
+        updated = detached.life > 0 ? detached : null;
+    }
+
+    if (updated) {
+        if (
+            !updated.shockwaveEmitted &&
+            (updated.baseReveal || 0) > 0.25 &&
+            typeof USE_CANVAS_RENDER !== 'undefined' &&
+            USE_CANVAS_RENDER &&
+            window.CANVAS_RENDER &&
+            typeof CANVAS_RENDER.spawnParticle === 'function'
+        ) {
+            updated.shockwaveEmitted = true;
+            for (let i = 0; i < 10; i++) {
+                const ang = (i / 10) * Math.PI * 2;
+                CANVAS_RENDER.spawnParticle({
+                    x: updated.x + Math.cos(ang) * 8,
+                    y: updated.y + Math.sin(ang) * 8,
+                    vx: Math.cos(ang) * 28,
+                    vy: Math.sin(ang) * 28,
+                    life: 0.45,
+                    size: 1.6,
+                    color: i % 2 === 0 ? '#7dd3fc' : '#ffffff',
+                    shape: 'circle',
+                    alphaDecay: 0.88,
+                });
+            }
+        }
+        return;
+    }
+
+    const finalX = Number.isFinite(detached.x) ? detached.x : lastX;
+    const finalY = Number.isFinite(detached.y) ? detached.y : lastY;
+    gameState.detachedExoShip = null;
+    finalizeTransformedExoBase(finalX, finalY);
+}
+
+function getBlackTurboSoundDurationMs() {
+    if (window.SOUND_SYSTEM && typeof SOUND_SYSTEM.getDurationMs === 'function') {
+        const dur = SOUND_SYSTEM.getDurationMs('turbo_on');
+        if (Number.isFinite(dur) && dur > 0) return dur;
+    }
+    const specDur = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC && SHIP_EFFECTS_LOGIC.EXO_BOOSTER_SPEC && SHIP_EFFECTS_LOGIC.EXO_BOOSTER_SPEC.blackTurboDurationMs) || 86136;
+    return specDur;
+}
+
+function finishBlackTurbo() {
+    if (!gameState) return;
+    if (gameState.blackTurboTimer) {
+        clearTimeout(gameState.blackTurboTimer);
+        gameState.blackTurboTimer = null;
+    }
+    const wasBlackTurbo = Boolean(gameState.blackTurboActive);
+    gameState.blackTurboRemainingMs = 0;
+    gameState.blackTurboTotalMs = 0;
+    gameState.blackTurboActive = false;
+
+    if (!wasBlackTurbo) return;
+
+    gameState.bluePlayerActive = true;
+    gameState.turboRequested = false;
+    gameState.turboRunning = false;
+    gameState.turboActive = false;
+    gameState.turboMode = false;
+    gameState.turboCurrent = Number.isFinite(gameState.turboMax) ? gameState.turboMax : 12.0;
+    if (typeof updateTurboBar === 'function') updateTurboBar();
+
+    if (window.SOUND_SYSTEM) {
+        SOUND_SYSTEM.stop('turbo_on');
+        if (window.currentTurboSound) {
+            if (typeof SOUND_SYSTEM.stopSource === 'function') {
+                SOUND_SYSTEM.stopSource(window.currentTurboSound.source);
+            } else {
+                try { window.currentTurboSound.source.stop(); } catch (e) {}
+            }
+            window.currentTurboSound = null;
+        }
+    }
+
+    if (typeof TENTACLE_SYSTEM !== 'undefined' && TENTACLE_SYSTEM && typeof TENTACLE_SYSTEM.releaseAllPlayerGrabs === 'function') {
+        TENTACLE_SYSTEM.releaseAllPlayerGrabs();
+    }
+
+    const invulnMs = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC && SHIP_EFFECTS_LOGIC.EXO_BOOSTER_SPEC && SHIP_EFFECTS_LOGIC.EXO_BOOSTER_SPEC.postReleaseInvulnMs) || 1500;
+    gameState.spawnInvulnerableUntil = Math.max(gameState.spawnInvulnerableUntil || 0, Date.now() + invulnMs);
+
+    const releaseAngle = Number.isFinite(gameState.turboAngle)
+        ? gameState.turboAngle
+        : ((Number.isFinite(gameState.playerRotation) ? gameState.playerRotation - 90 : -90) * (Math.PI / 180));
+
+    // Limpiar cualquier obstáculo alrededor del punto de desacople y donde la exonave se transformará en base
+    const aheadX = gameState.playerX + Math.cos(releaseAngle) * 10;
+    const aheadY = gameState.playerY + Math.sin(releaseAngle) * 10;
+    const backX = gameState.playerX - Math.cos(releaseAngle) * 24;
+    const backY = gameState.playerY - Math.sin(releaseAngle) * 24;
+    destroyAllObstaclesAlongSegment(backX, backY, aheadX, aheadY, 24, true);
+
+    gameState.detachedExoShip = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC && typeof SHIP_EFFECTS_LOGIC.createDetachedExoShipState === 'function')
+        ? SHIP_EFFECTS_LOGIC.createDetachedExoShipState(gameState.playerX, gameState.playerY, releaseAngle)
+        : {
+            x: gameState.playerX - Math.cos(releaseAngle) * 6,
+            y: gameState.playerY - Math.sin(releaseAngle) * 6,
+            angle: releaseAngle,
+            targetAngle: -Math.PI * 0.5,
+            vx: -Math.cos(releaseAngle) * 85,
+            vy: -Math.sin(releaseAngle) * 85,
+            rotVel: 0.45,
+            elapsed: 0,
+            duration: 1.8,
+            progress: 0,
+            phase: 'braking',
+            podSpread: 0,
+            baseReveal: 0,
+            beaconReveal: 0,
+            shockwaveEmitted: false,
+            life: 1.8,
+            maxLife: 1.8
+        };
+
+    // Separación física inmediata de la nave azul hacia adelante al liberarse
+    const releaseCheck = checkPlayerCollisionAtPosition(aheadX, aheadY, gameState.playerX, gameState.playerY);
+    gameState.playerX = releaseCheck.collided ? releaseCheck.safeX : aheadX;
+    gameState.playerY = releaseCheck.collided ? releaseCheck.safeY : aheadY;
+    gameState.playerPrevX = gameState.playerX;
+    gameState.playerPrevY = gameState.playerY;
+
+    const playerEl = typeof document !== 'undefined' ? document.getElementById('player') : null;
+    if (playerEl) {
+        playerEl.style.borderBottomColor = '#16213e';
+        playerEl.classList.remove('black-turbo', 'turbo-active');
+        playerEl.classList.add('blue-player');
+    }
+
+    // Sensación completa de comienzo de nivel al abrirse el nuevo sector y desplegar la base
+    if (window.SOUND_SYSTEM) {
+        SOUND_SYSTEM.play('level_up', 0.65, 1.0);
+    }
+    if (typeof updateWorldColorBasedOnLevel === 'function') {
+        updateWorldColorBasedOnLevel();
+    }
+    if (typeof COLOR_SYSTEM !== 'undefined' && COLOR_SYSTEM && typeof COLOR_SYSTEM.getColorForLevel === 'function') {
+        COLOR_SYSTEM.applyColorTransition(COLOR_SYSTEM.getColorForLevel(gameState.currentLevel || 0));
+    }
+    emitWorldAnnouncement('¡NUEVO SECTOR! · DESPLEGANDO BASE', gameState.playerX, gameState.playerY, '#93c5fd');
+
+    if (typeof ensureBlueEnemiesPack === 'function') {
+        ensureBlueEnemiesPack();
+    }
+    if (typeof updateDynamicLoading === 'function') {
+        updateDynamicLoading();
+    }
+}
+
+function playBlackTurboSoundSynced(offsetSec = 0) {
+    if (!window.SOUND_SYSTEM) return;
+    const onEnded = () => {
+        if (typeof gameState !== 'undefined' && gameState && gameState.blackTurboActive && !gameState.isPaused && gameState.gameActive) {
+            finishBlackTurbo();
+        }
+    };
+    window.currentTurboSound = SOUND_SYSTEM.play('turbo_on', 0.5, 1.0, false, true, {
+        offsetSec,
+        onEnded
+    });
+    if (!window.currentTurboSound && SOUND_SYSTEM.loadingPromises && SOUND_SYSTEM.loadingPromises['turbo_on']) {
+        const loading = SOUND_SYSTEM.loadingPromises['turbo_on'];
+        if (loading && typeof loading.then === 'function') {
+            loading.then((buf) => {
+                if (!buf || !gameState || !gameState.blackTurboActive) return;
+                const actualTotalMs = Number.isFinite(buf.duration) && buf.duration > 0 ? Math.round(buf.duration * 1000) : gameState.blackTurboTotalMs;
+                const prevTotalMs = Number.isFinite(gameState.blackTurboTotalMs) && gameState.blackTurboTotalMs > 0 ? gameState.blackTurboTotalMs : actualTotalMs;
+                const elapsedMs = Math.max(0, prevTotalMs - (gameState.blackTurboRemainingMs || 0));
+                gameState.blackTurboTotalMs = actualTotalMs;
+                gameState.blackTurboRemainingMs = Math.max(0, actualTotalMs - elapsedMs);
+                if (gameState.blackTurboRemainingMs <= 0) {
+                    finishBlackTurbo();
+                    return;
+                }
+                if (!gameState.isPaused && (!SOUND_SYSTEM.activeSounds || !SOUND_SYSTEM.activeSounds['turbo_on'])) {
+                    window.currentTurboSound = SOUND_SYSTEM.play('turbo_on', 0.5, 1.0, false, true, {
+                        offsetSec: elapsedMs / 1000,
+                        onEnded
+                    });
+                }
+            });
+        }
+    }
+}
+
+function startBlackTurbo(launchAngle) {
     if (gameState.blackTurboActive) return;
 
+    if (typeof TENTACLE_SYSTEM !== 'undefined' && TENTACLE_SYSTEM && typeof TENTACLE_SYSTEM.releaseAllPlayerGrabs === 'function') {
+        TENTACLE_SYSTEM.releaseAllPlayerGrabs();
+    }
+    if (!Number.isFinite(gameState.playerSpeed) || gameState.playerSpeed <= 0) {
+        gameState.playerSpeed = 3.75;
+    }
+
+    const durationMs = getBlackTurboSoundDurationMs();
     gameState.blackTurboActive = true;
+    gameState.bluePlayerActive = false;
+    gameState.blackTurboTotalMs = durationMs;
+    gameState.blackTurboRemainingMs = durationMs;
+    gameState.detachedExoShip = null;
     gameState.decompressionMode = true; // T6: Iniciar entropía inversa al activar Turbo Negro
     gameState.decompressionOrigin = { x: gameState.playerX, y: gameState.playerY };
-    console.log("Turbo Negro activado. Iniciando entropía inversa.");
     
-    // T6: Disparo AUTOMÁTICO del Turbo hacia la mira
+    // T6: Disparo AUTOMÁTICO del Turbo en la dirección que apunta la exonave
     gameState.turboRequested = true;
     gameState.turboRunning = true;
     gameState.turboActive = true;
     gameState.turboMode = true;
-    
-    const mouseWorldX = gameState.mouseX + gameState.cameraX;
-    const mouseWorldY = gameState.mouseY + gameState.cameraY;
-    const dx = mouseWorldX - gameState.playerX;
-    const dy = mouseWorldY - gameState.playerY;
-    gameState.turboAngle = Math.atan2(dy, dx);
-    
-    // SONIDO: Turbo
-    if (window.SOUND_SYSTEM) {
-        window.currentTurboSound = SOUND_SYSTEM.play('turbo_on', 0.5, 1.0, true, true);
+    gameState.lastTurboUpdate = Date.now();
+    if (Number.isFinite(gameState.turboMax)) {
+        gameState.turboCurrent = gameState.turboMax;
+        if (typeof updateTurboBar === 'function') updateTurboBar();
     }
 
-    const playerEl = document.getElementById('player');
+    const exoAngle = Number.isFinite(launchAngle)
+        ? launchAngle
+        : (gameState.exitTriangle && Number.isFinite(gameState.exitTriangle.angle) ? gameState.exitTriangle.angle : null);
+    const mouseWorldX = gameState.mouseX + gameState.cameraX;
+    const mouseWorldY = gameState.mouseY + gameState.cameraY;
+    gameState.turboAngle = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC && typeof SHIP_EFFECTS_LOGIC.resolveBlackTurboLaunchAngle === 'function')
+        ? SHIP_EFFECTS_LOGIC.resolveBlackTurboLaunchAngle({
+            exoAngle,
+            playerX: gameState.playerX,
+            playerY: gameState.playerY,
+            mouseWorldX,
+            mouseWorldY,
+        })
+        : (exoAngle !== null ? exoAngle : Math.atan2(mouseWorldY - gameState.playerY, mouseWorldX - gameState.playerX));
+    gameState.playerRotation = gameState.turboAngle * (180 / Math.PI) + 90;
+    
+    // SONIDO: Turbo Negro (dura exactamente lo que dura el audio asignado)
+    playBlackTurboSoundSynced(0);
+
+    const playerEl = typeof document !== 'undefined' ? document.getElementById('player') : null;
     if (playerEl) {
         playerEl.style.borderBottomColor = '#000000';
+        playerEl.classList.remove('blue-player');
         playerEl.classList.add('black-turbo');
     }
 
     if (gameState.blackTurboTimer) {
         clearTimeout(gameState.blackTurboTimer);
+        gameState.blackTurboTimer = null;
     }
 
-    // Duración de 25 segundos para el Turbo Negro
-    gameState.blackTurboTimer = setTimeout(() => {
-        gameState.blackTurboTimer = null;
-        if (!gameState.gameStarted || !gameState.gameActive) return;
-        gameState.blackTurboActive = false;
-        gameState.bluePlayerActive = true;
-        console.log("Turbo Negro finalizado.");
-
-        if (playerEl) {
-            // Color azul profundo del mapa (#16213e) al finalizar
-            playerEl.style.borderBottomColor = '#16213e';
-            playerEl.classList.remove('black-turbo');
-            playerEl.classList.add('blue-player');
-        }
-
-        ensureBlueEnemiesPack();
-    }, 25000);
+    if (typeof updateDynamicLoading === 'function') {
+        updateDynamicLoading();
+    }
 }

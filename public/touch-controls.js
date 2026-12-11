@@ -1078,7 +1078,7 @@ class TouchControls {
         this.turboTouchId = pointerId;
 
         const state = window.gameState;
-        if (state && !state.turboRunning && state.turboCurrent > 0) {
+        if (state && !state.blackTurboActive && !state.turboRunning && state.turboCurrent > 0) {
             state.turboRequested = true;
             state.turboRunning = true;
             state.turboActive = true;

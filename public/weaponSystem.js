@@ -675,6 +675,7 @@
                 damage: weapon.damagePerShot,
                 originalAngle: angle,
                 sizeVariation: weapon.type === "shotgun" ? (sizeVariation - 0.8) / 0.4 : 0.5,
+                tintVariant: weapon.type === 'minigun' ? (((this._minigunTintSeq = (this._minigunTintSeq || 0) + 1)) % 2) : 0,
                 areaDamage: weapon.areaDamage || 0,
                 explosionRadius: weapon.explosionRadius || 0,
                 penetrating: weapon.type === 'sniper',
@@ -1171,14 +1172,18 @@
                         setTimeout(() => { if (trail.parentNode) trail.remove(); }, 200);
                     }
                 }
-            } else if (projectile.weaponType === "bazooka" && Math.random() < 0.3) {
+            } else if (projectile.weaponType === "bazooka" && Math.random() < 0.45) {
                 CANVAS_RENDER.spawnParticle({
-                    x: projectile.x,
-                    y: projectile.y,
-                    life: 0.2,
-                    size: (Math.random() * 3 + 2) * 0.5,
-                    color: '#ff66ff',
-                    alphaDecay: 0.6
+                    x: projectile.x - Math.cos(projectile.originalAngle || 0) * 6,
+                    y: projectile.y - Math.sin(projectile.originalAngle || 0) * 6,
+                    vx: -projectile.speedX * 1.4 + (Math.random() - 0.5) * 18,
+                    vy: -projectile.speedY * 1.4 + (Math.random() - 0.5) * 18,
+                    life: 0.28,
+                    size: 2.2 + Math.random() * 1.6,
+                    color: Math.random() > 0.35 ? 'rgba(220, 145, 255, 0.72)' : 'rgba(255, 102, 255, 0.75)',
+                    shape: 'smoke',
+                    drag: 3.2,
+                    alphaDecay: 0.82
                 });
             }
     
@@ -1492,32 +1497,38 @@
                     startLineWidth: 4,
                     endLineWidth: 1
                 });
-                // 20 partículas magenta/púrpura
+                // 20 partículas plasma magenta/púrpura
                 for (let i = 0; i < 20; i++) {
                     const ang = Math.random() * Math.PI * 2;
-                    const spd = (Math.random() * 4 + 2) * 14;
+                    const spd = (Math.random() * 4 + 2) * 16;
                     CANVAS_RENDER.spawnParticle({
                         x, y,
                         vx: Math.cos(ang) * spd,
                         vy: Math.sin(ang) * spd,
-                        life: 0.85 + Math.random() * 0.35,
-                        size: 1.5 + Math.random() * 1.8,
+                        life: 0.78 + Math.random() * 0.32,
+                        size: 1.6 + Math.random() * 1.8,
                         color: Math.random() > 0.5 ? '#ff00ff' : '#cc00cc',
-                        alphaDecay: 0.9
+                        coreColor: '#ffe0ff',
+                        shape: 'ember',
+                        drag: 2.4,
+                        alphaDecay: 0.92
                     });
                 }
-                // 30 partículas de fuego naranja grandes
+                // 30 chispas/ascuas de fuego naranja grandes
                 const orangeColors = ['#ff8800', '#ffaa00', '#ff4400', '#ff6600'];
                 for (let i = 0; i < 30; i++) {
                     const ang = Math.random() * Math.PI * 2;
-                    const spd = (Math.random() * 3 + 1) * 18;
+                    const spd = (Math.random() * 3 + 1) * 20;
                     CANVAS_RENDER.spawnParticle({
                         x, y,
                         vx: Math.cos(ang) * spd,
                         vy: Math.sin(ang) * spd,
-                        life: 0.6 + Math.random() * 0.25,
-                        size: 3.2 + Math.random() * 1.2,
+                        life: 0.58 + Math.random() * 0.24,
+                        size: 3.0 + Math.random() * 1.2,
                         color: orangeColors[i % orangeColors.length],
+                        coreColor: '#fff6cc',
+                        shape: 'ember',
+                        drag: 2.8,
                         alphaDecay: 0.95
                     });
                 }
@@ -1619,15 +1630,18 @@
                     });
                     for (let i = 0; i < 5; i++) {
                         const flashAngle = Math.random() * Math.PI * 2;
-                        const flashSpeed = (Math.random() * 2 + 1) * 8 * 3;
+                        const flashSpeed = (Math.random() * 2 + 1) * 8 * 3.5;
                         CANVAS_RENDER.spawnParticle({
                             x, y,
                             vx: Math.cos(flashAngle) * flashSpeed,
                             vy: Math.sin(flashAngle) * flashSpeed,
                             life: 0.4,
-                            size: Math.random() * 4 + 3,
+                            size: Math.random() * 3.5 + 2.5,
                             color: '#00ff00',
-                            alphaDecay: 0.8
+                            coreColor: '#eaffea',
+                            shape: 'ember',
+                            drag: 2.5,
+                            alphaDecay: 0.85
                         });
                     }
                     return;

@@ -163,7 +163,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       duration: '25 s',
       trigger: 'Recoger exitTriangle',
     },
-    special: 'Destruye bloques negros y ladrillos al contacto, elimina cualquier bestia (999 daño), suprime Evento Especial y activa Modo Descompresión.',
+    special: 'Destruye bloques negros y ladrillos al contacto, elimina cualquier bestia (999 daño), suprime Evento Especial, dispara en la dirección aleatoria que apuntaba la exonave y activa Modo Descompresión.',
   },
   {
     id: 'state_blue_player',
@@ -370,7 +370,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       score: '100',
       loot: 'Rifle (15) + Shotgun (4)',
     },
-    special: 'Textura procedural en Canvas con piel rugosa ámbar/carmín y 3–4 úlceras oscuras marcadas. Huye si el jugador está a menos de 250 px. Al chocar o morir por proyectil estalla en fragmentos y mancha permanente. Cada 25 impactos se fusionan en el Evento Especial.',
+    special: 'Textura procedural en Canvas con piel rugosa ámbar/carmín y 3–4 úlceras oscuras marcadas. Huye si el jugador está a menos de 250 px. Al chocar detona en explosión suicida y mancha permanente; al morir por proyectil deja además su cadáver colapsado texturizado (11 s). Cada 25 impactos se fusionan en el Evento Especial.',
   },
   {
     id: 'enemy_fuchsia',
@@ -386,7 +386,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       score: '500',
       loot: 'Machinegun (30) + Sniper (1)',
     },
-    special: 'Textura procedural en Canvas con tejido nodular magenta, 5–7 úlceras purulentas y pústulas satélite. Al morir por proyectil se divide en 2 nuevas fucsias y deja cadáver tóxico (20 s); al chocar con el jugador resta 7 vidas, activa el cadáver tóxico y respawnea.',
+    special: 'Textura procedural en Canvas con tejido nodular magenta, 5–7 úlceras purulentas y pústulas satélite. Al morir por proyectil se divide en 2 nuevas fucsias y deja cadáver colapsado texturizado (20 s); al chocar con el jugador resta 7 vidas, activa el cadáver tóxico y respawnea.',
   },
   {
     id: 'enemy_green',
@@ -402,7 +402,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       score: '2000',
       loot: 'Bazooka (1) + Minigun (500)',
     },
-    special: 'Textura procedural de cuero verrugoso verde tóxico con 10–12 cráteres ulcerosos multi-escala y pus chartreuse. Spawnea si hay >= 3 fucsias, 0 verdes, dist. Manhattan >= 2 (10% prob.). Posee 5 tentáculos de 6 segmentos (60 px). Genera 2 fucsias + cadáver (30 s).',
+    special: 'Textura procedural de cuero verrugoso verde tóxico con 10–12 cráteres ulcerosos multi-escala y pus chartreuse. Spawnea si hay >= 3 fucsias, 0 verdes, dist. Manhattan >= 2 (10% prob.). Posee 5 tentáculos de 6 segmentos (60 px). Genera 2 fucsias + cadáver colapsado texturizado (30 s).',
   },
   {
     id: 'enemy_blue',
@@ -418,7 +418,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       score: '1500',
       loot: 'Sniper (1) + Bazooka (1) + Minigun (500)',
     },
-    special: 'Solo aparece tras Jugador Azul (hasta 10 repartidas en 5×5 regiones, sep. 520 px). El núcleo colisiona; el aura celeste la ralentiza (0.52 / 0.36) sin detenerla por completo en zonas azules. Tiene 6 tentáculos (145 px) y escupida triple ácida.',
+    special: 'Solo aparece tras Jugador Azul (hasta 10 repartidas en 5×5 regiones, sep. 520 px). Núcleo cobalto texturizado rugoso con 5–7 úlceras purulentas cian y aureola celeste transparente que emula viscosidad (patrón mucoso toroidal, filamentos radiales, vacuolas y doble menisco) frenándola (0.52 / 0.36) sin detenerla en zonas azules. Tiene 6 tentáculos (145 px), escupida triple ácida y cadáver colapsado texturizado (25 s).',
   },
   {
     id: 'enemy_violet',
@@ -434,7 +434,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       score: '1200',
       loot: 'Sniper (1) + Bazooka (1) + Minigun (500)',
     },
-    special: 'Máx. 4 en regiones Manhattan 4–5. Núcleo texturizado rugoso violeta-morado con 7–9 úlceras purulentas y aureola transparente de 72 rayos que rodea obstáculos emulando viscosidad con patrón mucoso toroidal en deriva, filamentos radiales, vacuolas y doble menisco; frena (×0.58), intoxica (1/500ms), absorbe hasta 8 naranjas/fucsias y deja 420 manchas al morir.',
+    special: 'Máx. 4 en regiones Manhattan 4–5. Núcleo texturizado rugoso violeta-morado con 7–9 úlceras purulentas y aureola transparente de 72 rayos que rodea obstáculos emulando viscosidad con patrón mucoso toroidal en deriva, filamentos radiales, vacuolas y doble menisco; frena (×0.58), intoxica (1/500ms), absorbe hasta 8 naranjas/fucsias y deja 420 manchas + cadáver colapsado texturizado (24 s) al morir.',
   },
 
   // Sub-entidades
@@ -464,7 +464,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       life: '10 HP / seg.',
       damage: '2 / 1000ms + ×0.5 vel.',
     },
-    special: 'Alcance extendido (reacción 460 px, onda 5.8). Siguen la posición predicha del jugador.',
+    special: 'Alcance extendido (reacción 460 px, onda 5.8) siguiendo la posición predicha del jugador, ahora renderizados con tallo muscular azul eléctrico, vena dorsal cian y nódulos rugosos con úlceras/pústulas en sintonía con la bestiAzul (manteniendo sus colores y largo de 145 px).',
   },
   {
     id: 'sub_acid_spit',
@@ -592,7 +592,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       health: 'Solo Turbo Negro',
       solid: 'Sí (total)',
     },
-    special: 'Capa superior de obstáculos (suelo plano por nivel → agua → paredes → granito). Renderizado procedural como granito oscuro cristalino biselado; detiene jugador, bestias, balas (incl. Sniper) y ácido; los destellos de impacto se dibujan encima.',
+    special: 'Capa superior de obstáculos (suelo pétreo mineral continuo por nivel → agua → paredes → granito). Renderizado procedural como granito oscuro cristalino biselado; detiene jugador, bestias, balas (incl. Sniper) y ácido; los destellos de impacto se dibujan encima.',
   },
   {
     id: 'world_slow',
@@ -606,7 +606,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       health: 'Indestructible',
       solid: 'No (transitable)',
     },
-    special: 'Agua procedural con ondulaciones tonales tenues y caóticas (sin líneas) y oscurecimiento progresivo al superponerse dos o más zonas; dibujada sobre suelo plano y bajo paredes/granito. Reduce velocidad 0.5^n (cap 3), frena sin inmovilizar a bestiAzul/Violeta y es ignorada por Jugador Azul.',
+    special: 'Agua procedural con ondulaciones tonales tenues y caóticas (sin líneas) y oscurecimiento progresivo al superponerse dos o más zonas; dibujada sobre suelo pétreo mineral continuo por nivel y bajo paredes/granito. Reduce velocidad 0.5^n (cap 3), frena sin inmovilizar a bestiAzul/Violeta y es ignorada por Jugador Azul.',
   },
   {
     id: 'world_brick',
@@ -639,16 +639,16 @@ export const CATALOG_ITEMS: CatalogItem[] = [
   {
     id: 'world_exit',
     category: 'world',
-    name: 'Triángulo de Salida',
-    subtitle: 'Válvula de escape anti-encierro',
+    name: 'Triángulo de Salida (Exonave)',
+    subtitle: 'Propulsor auxiliar encastrable anti-encierro',
     accentHex: '#0f172a',
     metrics: {
       density: '1 por aislamiento',
-      size: '24 × 24 px',
-      health: 'Hasta recogida',
+      size: '32 × 32 px (cuna 16 px)',
+      health: 'Hasta encastrar',
       solid: 'No',
     },
-    special: 'Aparece cuando el BFS de aislamiento detecta < 600 nodos transitables en pasos de 40 px. Otorga Turbo Negro.',
+    special: 'Aparece cuando el BFS de aislamiento detecta < 600 nodos transitables en pasos de 40 px. Exonave orientada al azar con doble propulsor trasero y cuna central; al encastrar dispara Turbo Negro en esa dirección.',
   },
   {
     id: 'world_event',
@@ -676,7 +676,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       health: '1.03 HP/s (pulso baliza)',
       solid: 'No (zona de recarga)',
     },
-    special: 'Triángulo blanco con periferia +1px, 3 balizas rojas lentas (0.0065 rad/ms) e indicador direccional en el minimapa cuando estás lejos. Al centrarse (r <= 9 px) recarga energía al ritmo lento de las balizas con partículas rojas y audio recargaEnergetica de prioridad alta (vol. 1.15, atenuando el fondo de nave); partidas viejas migran automáticamente a (1,1) en schema v2.',
+    special: 'Plataforma blanco-titanio texturizada (bahía triangular rebajada, grano cepillado, conductos radiales y núcleo receptor central) manteniendo intactas las 3 balizas rojas lentas (0.0065 rad/ms) en sus vértices +1px y el indicador direccional en el minimapa. Al centrarse (r <= 9 px) recarga energía al ritmo lento de las balizas con partículas rojas y audio recargaEnergetica de prioridad alta (vol. 1.15); partidas viejas migran automáticamente a (1,1) en schema v2.',
   },
 ];
 
@@ -923,7 +923,7 @@ export const MATRICES: MatrixDefinition[] = [
       { rowId: 'sub_isol', colId: 'sc_slow', label: 'Mide cierre', shortValue: 'Cuenta en BFS', tone: 'control', detail: 'Saturación de zonas azules también ayuda a disparar salida.' },
       { rowId: 'sub_isol', colId: 'sc_corpse', label: 'No afecta', shortValue: '—', tone: 'neutral', detail: 'El BFS no bloquea nodos por manchas o cadáveres.' },
       { rowId: 'sub_isol', colId: 'sc_beast', label: 'Cadena a Azules', shortValue: 'Turbo Negro → Azul', tone: 'lethal', detail: 'Turbo Negro → Jugador Azul → Spawn de 10 bestiAzul + Descompresión.' },
-      { rowId: 'sub_isol', colId: 'sc_player', label: 'Spawnea Salida', shortValue: 'exitTriangle 24px', tone: 'bypass', detail: 'Genera triángulo negro con radar sonoro para escapar.' },
+      { rowId: 'sub_isol', colId: 'sc_player', label: 'Spawnea Exonave', shortValue: 'Exonave 32px rumbo azar', tone: 'bypass', detail: 'Genera módulo exonave encastrable con orientación aleatoria y radar sonoro; al acoplarse dispara Turbo Negro en la dirección de la exonave.' },
 
       { rowId: 'sub_home', colId: 'sc_brick', label: 'Migración (1,1)', shortValue: 'Schema v2 seguro', tone: 'neutral', detail: 'Se fija en punto libre de muros/bloques de (1,1); partidas antiguas sin base migran solas a (1,1) al iniciar sesión.' },
       { rowId: 'sub_home', colId: 'sc_slow', label: 'Independiente', shortValue: 'No afecta recarga', tone: 'neutral', detail: 'No altera el ritmo de parpadeo ni de recuperación.' },

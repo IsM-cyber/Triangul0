@@ -65,6 +65,7 @@ export interface PersistedWorldState {
   permanentStains: PersistedStain[];
   destroyedBricks: string[];
   homeBase?: { x: number; y: number } | null;
+  extraBases?: Array<{ x: number; y: number }>;
 }
 
 export interface PersistedRunState {
@@ -209,6 +210,7 @@ export function createInitialWorldState(seed?: string): PersistedWorldState {
     permanentStains: [],
     destroyedBricks: [],
     homeBase: { x: START_SPAWN.x, y: START_SPAWN.y },
+    extraBases: [],
   };
 }
 
@@ -628,6 +630,11 @@ function sanitizeWorldState(raw: Record<string, unknown>, existingWorld?: Persis
     homeBase: parsedIncomingHomeBase,
   });
 
+  const extraBases = sanitizeExtraBases(
+    Array.isArray(raw.extraBases) ? raw.extraBases : existingWorld?.extraBases,
+    homeBase,
+  );
+
   return {
     schemaVersion: CURRENT_SAVE_SCHEMA_VERSION,
     seed,
@@ -639,7 +646,39 @@ function sanitizeWorldState(raw: Record<string, unknown>, existingWorld?: Persis
     permanentStains,
     destroyedBricks,
     homeBase,
+    extraBases,
   };
+}
+
+function sanitizeExtraBases(
+  rawList: unknown,
+  primaryBase: { x: number; y: number },
+): Array<{ x: number; y: number }> {
+  if (!Array.isArray(rawList)) return [];
+  const out: Array<{ x: number; y: number }> = [];
+  for (const item of rawList) {
+    if (out.length >= 32) break;
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.x !== 'number' || !Number.isFinite(obj.x)) continue;
+    if (typeof obj.y !== 'number' || !Number.isFinite(obj.y)) continue;
+    const x = Number(toFiniteNumber(obj.x, 0, -1_000_000, 1_000_000).toFixed(2));
+    const y = Number(toFiniteNumber(obj.y, 0, -1_000_000, 1_000_000).toFixed(2));
+    const dxP = x - primaryBase.x;
+    const dyP = y - primaryBase.y;
+    if (dxP * dxP + dyP * dyP < 144) continue;
+    let dup = false;
+    for (const prev of out) {
+      const dx = x - prev.x;
+      const dy = y - prev.y;
+      if (dx * dx + dy * dy < 144) {
+        dup = true;
+        break;
+      }
+    }
+    if (!dup) out.push({ x, y });
+  }
+  return out;
 }
 
 /**
@@ -702,6 +741,7 @@ export function migrateProfileToLatestSchema<T extends PersistedUserProfile>(
     permanentStains,
     destroyedBricks,
     homeBase,
+    extraBases: sanitizeExtraBases(existingWorld.extraBases, homeBase),
   };
 
   const existingRun = (profile.savedRun ?? createEmptyRunState()) as PersistedRunState;
@@ -844,6 +884,9 @@ export function buildHydratedLoadState(profile: PersistedUserProfile) {
       ? [...latest.world.destroyedBricks]
       : [],
     homeBase: latest.world.homeBase ? { ...latest.world.homeBase } : { x: START_SPAWN.x, y: START_SPAWN.y },
+    extraBases: Array.isArray(latest.world.extraBases)
+      ? latest.world.extraBases.map((b) => ({ x: b.x, y: b.y }))
+      : [],
     spawn,
     ammoCount: ammo,
     score: latest.savedRun.score,

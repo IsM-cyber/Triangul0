@@ -25,8 +25,12 @@ function loadBeastTextures() {
       fuchsia: { radius: number };
       green: { radius: number };
       violet: { radius: number };
+      blue: { radius: number };
     };
     GREEN_TENTACLE_SKIN_SPEC: {
+      slimeTileSize: number;
+    };
+    BLUE_TENTACLE_SKIN_SPEC: {
       slimeTileSize: number;
     };
     isSupportedTexturedBeast: (type: string) => boolean;
@@ -46,16 +50,17 @@ function loadBeastTextures() {
       variantIndex: number
     ) => { sizePx: number; logicalSpan: number; dpr: number; ulcers: unknown[]; rgba: Uint8ClampedArray };
     evaluateVioletSlimePixel: (nx: number, ny: number) => { r: number; g: number; b: number; a: number };
+    evaluateBlueSlimePixel: (nx: number, ny: number) => { r: number; g: number; b: number; a: number };
   };
 }
 
-test('isSupportedTexturedBeast and getEnemyVariantIndex route orange, fuchsia, green, and violet beasts deterministically (leaving blue untouched)', () => {
+test('isSupportedTexturedBeast and getEnemyVariantIndex route all 5 beast species deterministically', () => {
   const bt = loadBeastTextures();
   assert.equal(bt.isSupportedTexturedBeast('orange'), true);
   assert.equal(bt.isSupportedTexturedBeast('fuchsia'), true);
   assert.equal(bt.isSupportedTexturedBeast('green'), true);
   assert.equal(bt.isSupportedTexturedBeast('violet'), true);
-  assert.equal(bt.isSupportedTexturedBeast('blue'), false);
+  assert.equal(bt.isSupportedTexturedBeast('blue'), true);
 
   const seen = new Set<number>();
   for (let i = 0; i < 40; i++) {
@@ -68,7 +73,7 @@ test('isSupportedTexturedBeast and getEnemyVariantIndex route orange, fuchsia, g
   assert.equal(bt.getEnemyVariantIndex({ id: 'enemy_abc', visualVariant: 2 }), 2);
 });
 
-test('generateBeastUlcers and evaluateUlcerField carve depressed crater pits and raised swollen rims for all 4 textured species', () => {
+test('generateBeastUlcers and evaluateUlcerField carve depressed crater pits and raised swollen rims for all 5 textured species', () => {
   const bt = loadBeastTextures();
 
   for (const [type, r] of [
@@ -76,6 +81,7 @@ test('generateBeastUlcers and evaluateUlcerField carve depressed crater pits and
     ['fuchsia', 20],
     ['green', 80],
     ['violet', 40],
+    ['blue', 24],
   ] as const) {
     const ulcers0 = bt.generateBeastUlcers(type, r, 0);
     const ulcers1 = bt.generateBeastUlcers(type, r, 1);
@@ -96,10 +102,10 @@ test('generateBeastUlcers and evaluateUlcerField carve depressed crater pits and
   }
 });
 
-test('renderBeastDiskPixels produces textured tonal relief inside disk and transparent alpha outside silhouette for orange, fuchsia, green, violet, and green tentacles', () => {
+test('renderBeastDiskPixels produces textured tonal relief inside disk and transparent alpha outside silhouette for all 5 beasts and tentacle species', () => {
   const bt = loadBeastTextures();
 
-  for (const type of ['orange', 'fuchsia', 'green', 'violet', 'green_tentacle', 'green_tentacle_grab'] as const) {
+  for (const type of ['orange', 'fuchsia', 'green', 'violet', 'blue', 'green_tentacle', 'green_tentacle_grab', 'blue_tentacle', 'blue_tentacle_grab'] as const) {
     const disk = bt.renderBeastDiskPixels(type, 0);
     const { sizePx, rgba } = disk;
 
@@ -123,34 +129,38 @@ test('renderBeastDiskPixels produces textured tonal relief inside disk and trans
   }
 });
 
-test('evaluateVioletSlimePixel creates seamless translucent viscous mucus strands without obscuring background', () => {
+test('evaluateVioletSlimePixel and evaluateBlueSlimePixel create seamless translucent viscous mucus strands without obscuring background', () => {
   const bt = loadBeastTextures();
 
-  let maxAlpha = 0;
-  let minAlpha = 255;
-  let filamentHits = 0;
+  for (const [label, fn, minBlueChannel] of [
+    ['violet', bt.evaluateVioletSlimePixel, 220],
+    ['blue', bt.evaluateBlueSlimePixel, 240],
+  ] as const) {
+    let maxAlpha = 0;
+    let minAlpha = 255;
+    let filamentHits = 0;
 
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
-      const px = bt.evaluateVioletSlimePixel(x / 16, y / 16);
-      if (px.a > maxAlpha) maxAlpha = px.a;
-      if (px.a < minAlpha) minAlpha = px.a;
-      if (px.r >= 180 && px.a >= 25) filamentHits++;
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const px = fn(x / 16, y / 16);
+        if (px.a > maxAlpha) maxAlpha = px.a;
+        if (px.a < minAlpha) minAlpha = px.a;
+        if (px.b >= minBlueChannel && px.a >= 25) filamentHits++;
+      }
     }
+
+    assert.ok(maxAlpha <= 95, `${label} slime aura stays translucent (maxAlpha=${maxAlpha})`);
+    assert.ok(maxAlpha - minAlpha >= 25, `${label} slime pattern differentiates mucus strands from clear pockets`);
+    assert.ok(filamentHits >= 1, `${label} slime pattern contains luminous mucus filaments`);
+
+    const borderA = fn(0, 0.375);
+    const borderB = fn(1, 0.375);
+    assert.equal(borderA.a, borderB.a, `${label} toroidal alpha seam`);
+    assert.equal(borderA.b, borderB.b, `${label} toroidal color seam`);
   }
-
-  assert.ok(maxAlpha <= 95, `slime aura pattern stays translucent (maxAlpha=${maxAlpha})`);
-  assert.ok(maxAlpha - minAlpha >= 25, 'slime pattern differentiates mucus strands from clear pockets');
-  assert.ok(filamentHits >= 1, 'slime pattern contains luminous violet mucus filaments');
-
-  // Continuidad toroidal en bordes 0 y 1
-  const borderA = bt.evaluateVioletSlimePixel(0, 0.375);
-  const borderB = bt.evaluateVioletSlimePixel(1, 0.375);
-  assert.equal(borderA.a, borderB.a);
-  assert.equal(borderA.r, borderB.r);
 });
 
-test('CANVAS_RENDER caches textured variant sprites for all 4 species, draws viscous violet aura clipped, and renders harmonious green tentacles leaving blue untouched', () => {
+test('CANVAS_RENDER caches textured variant sprites for all 5 species, draws viscous violet & blue auras clipped, and renders harmonious green & blue tentacles', () => {
   const createdCanvases: Array<{ width: number; height: number; drawOps: string[] }> = [];
   const fakePattern = { setTransform: () => {} };
 
@@ -265,6 +275,7 @@ test('CANVAS_RENDER caches textured variant sprites for all 4 species, draws vis
     _frameNow: number;
     _enemySprites: Record<string, unknown>;
     _greenTentacleSprites: Record<string, unknown>;
+    _blueTentacleSprites: Record<string, unknown>;
     drawEnemy: (e: { id: string; type: string; x: number; y: number; radius: number; coreRadius?: number; outerRadius?: number; auraRadii?: number[]; visualVariant?: number }) => void;
     drawTentacles: () => void;
   };
@@ -287,26 +298,178 @@ test('CANVAS_RENDER caches textured variant sprites for all 4 species, draws vis
     auraRadii: new Array(48).fill(140),
     visualVariant: 3,
   });
-  CANVAS_RENDER.drawEnemy({ id: 'b1', type: 'blue', x: 140, y: 140, radius: 45 });
+  CANVAS_RENDER.drawEnemy({
+    id: 'b1',
+    type: 'blue',
+    x: 140,
+    y: 140,
+    radius: 45,
+    coreRadius: 24,
+    outerRadius: 45,
+    visualVariant: 2,
+  });
 
   assert.ok(CANVAS_RENDER._enemySprites.orange_1, 'caches orange variant 1');
   assert.ok(CANVAS_RENDER._enemySprites.fuchsia_2, 'caches fuchsia variant 2');
   assert.ok(CANVAS_RENDER._enemySprites.green_0, 'caches green variant 0');
   assert.ok(CANVAS_RENDER._enemySprites.violet_3, 'caches violet core variant 3');
-  assert.ok(CANVAS_RENDER._enemySprites.blue, 'keeps non-textured blue cache key');
-  assert.ok(mainOps.includes('clip'), 'clips violet viscous slime layers to adaptive aura');
-  assert.ok(mainOps.includes('fillRect'), 'renders toroidal slime texture inside clipped violet aura');
+  assert.ok(CANVAS_RENDER._enemySprites.blue_2, 'caches textured blue core variant 2');
+  assert.ok(mainOps.filter((o) => o === 'clip').length >= 2, 'clips both violet and blue viscous slime layers to their auras');
+  assert.ok(mainOps.filter((o) => o === 'fillRect').length >= 4, 'renders toroidal slime texture inside clipped violet and blue auras');
 
   const drawImagesBeforeTentacles = mainOps.filter((o) => o === 'drawImage').length;
   CANVAS_RENDER.drawTentacles();
   const drawImagesAfterTentacles = mainOps.filter((o) => o === 'drawImage').length;
 
-  assert.equal(drawImagesBeforeTentacles, 5, '5 drawImage calls for the 5 beasts');
+  assert.equal(drawImagesBeforeTentacles, 5, '5 drawImage calls for the 5 beast cores/bodies');
   assert.equal(
     drawImagesAfterTentacles - drawImagesBeforeTentacles,
-    3,
-    'uses 3 textured nodular sprites for the 3 green tentacle segments while keeping blue circle segments untextured'
+    5,
+    'uses 3 textured nodular sprites for green tentacles + 2 textured nodular sprites for blue tentacles'
   );
   assert.ok(CANVAS_RENDER._greenTentacleSprites && Object.keys(CANVAS_RENDER._greenTentacleSprites).length >= 3);
+  assert.ok(CANVAS_RENDER._blueTentacleSprites && Object.keys(CANVAS_RENDER._blueTentacleSprites).length >= 2);
   assert.ok(createdCanvases.some((c) => c.drawOps.includes('putImageData')), 'synthesizes ImageData skins for textured beasts and tentacles');
+});
+
+test('renderBeastCorpsePixels and CANVAS_RENDER.drawCorpses synthesize collapsed ruptured corpses for all 5 beast species', () => {
+  const fullBt = loadBeastTextures() as ReturnType<typeof loadBeastTextures> & {
+    CORPSE_SKIN_SPEC: { variantsPerType: number; supportedTypes: string[] };
+    isSupportedTexturedCorpse: (t: string) => boolean;
+    getCorpseVariantIndex: (c: { id?: string; visualVariant?: number }) => number;
+    renderBeastCorpsePixels: (
+      type: string,
+      variantIndex: number
+    ) => { sizePx: number; logicalSpan: number; dpr: number; ulcerCount: number; bodyRadius: number; outerRadius: number; rgba: Uint8ClampedArray };
+  };
+
+  assert.deepEqual(Array.from(fullBt.CORPSE_SKIN_SPEC.supportedTypes), ['orange', 'fuchsia', 'green', 'violet', 'blue']);
+  assert.equal(fullBt.isSupportedTexturedCorpse('violet'), true);
+  assert.equal(fullBt.isSupportedTexturedCorpse('orange'), true);
+  assert.equal(fullBt.getCorpseVariantIndex({ visualVariant: 3 }), 3);
+
+  for (const type of ['orange', 'fuchsia', 'green', 'violet', 'blue'] as const) {
+    const cPix0 = fullBt.renderBeastCorpsePixels(type, 0);
+    const cPix2 = fullBt.renderBeastCorpsePixels(type, 2);
+    assert.equal(cPix0.rgba[3], 0, `${type} corpse corner pixel is transparent`);
+    assert.ok(cPix0.ulcerCount >= 3, `${type} corpse preserves burst ulcer craters`);
+
+    let opaqueBody = 0;
+    let translucentApron = 0;
+    let minLuma = 255;
+    let maxLuma = 0;
+    let diffCount = 0;
+    for (let i = 0; i < cPix0.sizePx * cPix0.sizePx; i++) {
+      const a = cPix0.rgba[i * 4 + 3];
+      if (a > 200) {
+        opaqueBody++;
+        const luma = 0.299 * cPix0.rgba[i * 4] + 0.587 * cPix0.rgba[i * 4 + 1] + 0.114 * cPix0.rgba[i * 4 + 2];
+        if (luma < minLuma) minLuma = luma;
+        if (luma > maxLuma) maxLuma = luma;
+      } else if (a > 10) {
+        translucentApron++;
+      }
+      if (a !== cPix2.rgba[i * 4 + 3]) diffCount++;
+    }
+    assert.ok(opaqueBody > 60, `${type} corpse renders solid deflated body hide`);
+    assert.ok(translucentApron > 20, `${type} corpse renders translucent outer burst membrane/ichor apron`);
+    assert.ok(maxLuma - minLuma > 60, `${type} corpse exhibits high contrast between deep rupture cavity and wet viscera (${maxLuma.toFixed(1)} vs ${minLuma.toFixed(1)})`);
+    assert.ok(diffCount > 10, `${type} corpse variants produce distinct collapsed shapes`);
+  }
+
+  const fakePattern = { setTransform: () => {} };
+  const makeMockCtx = (recordList: string[]) => ({
+    globalAlpha: 1,
+    fillStyle: '' as unknown,
+    strokeStyle: '' as unknown,
+    lineWidth: 1,
+    setTransform: () => {},
+    clearRect: () => {},
+    save: () => { recordList.push('save'); },
+    restore: () => { recordList.push('restore'); },
+    translate: () => { recordList.push('translate'); },
+    rotate: (_rad: number) => { recordList.push('rotate'); },
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    arc: () => { recordList.push('arc'); },
+    fill: () => { recordList.push('fill'); },
+    stroke: () => {},
+    fillRect: () => {},
+    drawImage: () => { recordList.push('drawImage'); },
+    createPattern: () => fakePattern,
+    createRadialGradient: () => ({ addColorStop: () => {} }),
+    createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+    putImageData: () => { recordList.push('putImageData'); },
+  });
+
+  const mainOps: string[] = [];
+  const domEl = { style: { display: 'block' } };
+  const activeCorpses = [
+    { id: 'c_o', variant: 'orange', x: 100, y: 120, radius: 12, impactAngle: 0.2, isActive: true, visualVariant: 0, transformedEnemy: domEl },
+    { id: 'c_f', variant: 'fuchsia', x: 180, y: 120, radius: 20, impactAngle: 1.0, isActive: true, visualVariant: 1 },
+    { id: 'c_b', variant: 'blue', x: 260, y: 120, radius: 45, impactAngle: 2.0, isActive: true, visualVariant: 2 },
+    { id: 'c_v', variant: 'violet', x: 360, y: 120, radius: 44, impactAngle: 0.7, isActive: true, visualVariant: 3 },
+    { id: 'c_g', variant: 'green', x: 460, y: 120, radius: 80, impactAngle: -0.4, isActive: true, visualVariant: 1 },
+  ];
+  const fadingCorpses = [
+    { id: 'c_fade_active', variant: 'fuchsia', x: 150, y: 300, radius: 20, impactAngle: 0, isActive: false, fadeStartAt: 500, visualVariant: 0 },
+    { id: 'c_fade_expired', variant: 'orange', x: 220, y: 300, radius: 12, impactAngle: 0, isActive: false, fadeStartAt: 100, visualVariant: 0 },
+  ];
+
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Set,
+    Map,
+    Array,
+    Float32Array,
+    Uint8ClampedArray,
+    DIRECTED_CORPSE_SYSTEM: {
+      activeCorpses,
+      fadingCorpses,
+    },
+    gameState: {
+      gameStarted: true,
+      cameraX: 0,
+      cameraY: 0,
+    },
+    document: {
+      createElement: (tag: string) =>
+        tag === 'canvas'
+          ? { width: 0, height: 0, getContext: () => makeMockCtx([]) }
+          : { style: {} },
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${beastCode}; ${canvasCode}; this.__CANVAS_RENDER = CANVAS_RENDER;`, sandbox);
+
+  const CANVAS_RENDER = sandbox.__CANVAS_RENDER as {
+    ctx: unknown;
+    logicalW: number;
+    logicalH: number;
+    _frameNow: number;
+    _corpseSprites: Record<string, unknown>;
+    drawCorpses: () => void;
+  };
+  CANVAS_RENDER.ctx = makeMockCtx(mainOps);
+  CANVAS_RENDER.logicalW = 600;
+  CANVAS_RENDER.logicalH = 600;
+  CANVAS_RENDER._frameNow = 1700;
+
+  CANVAS_RENDER.drawCorpses();
+
+  assert.equal(domEl.style.display, 'none', 'hides DOM dead node when canvas renders corpses');
+  assert.ok(CANVAS_RENDER._corpseSprites.orange_0);
+  assert.ok(CANVAS_RENDER._corpseSprites.fuchsia_1);
+  assert.ok(CANVAS_RENDER._corpseSprites.blue_2);
+  assert.ok(CANVAS_RENDER._corpseSprites.violet_3);
+  assert.ok(CANVAS_RENDER._corpseSprites.green_1);
+  assert.equal(mainOps.filter((o) => o === 'drawImage').length, 6, 'draws 5 active + 1 still-fading corpse and prunes expired fade');
+  assert.equal(fadingCorpses.length, 1, 'removes expired fading corpse after 1500ms');
+  assert.equal(fadingCorpses[0].id, 'c_fade_active');
 });

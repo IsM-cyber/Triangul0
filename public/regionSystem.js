@@ -251,20 +251,8 @@ function createBrickWallFromDefinition(wallDef, regionX, regionY, scaleFactor, w
 }
 
 function createRegionVisuals(regionX, regionY) {
-    const currentRegion = getRegionFromWorldCoords(gameState.playerX, gameState.playerY);
-    const distance = Math.abs(regionX - currentRegion.x) + Math.abs(regionY - currentRegion.y);
-    
-    if (distance <= 2) {
-        const border = document.createElement('div');
-        border.className = 'region-border';
-        border.style.cssText = `
-            left:${regionX * REGION_WIDTH}px;
-            top:${regionY * REGION_HEIGHT}px;
-            width:${REGION_WIDTH}px;
-            height:${REGION_HEIGHT}px;
-        `;
-        worldContainer.appendChild(border);
-    }
+    // Bordes punteados de región removidos para mantener el suelo continuo sin rayas
+    return;
 }
 
 function createEnemyInRegion(type, regionX, regionY) {
@@ -414,12 +402,11 @@ function unloadDistantRegions() {
 
 function updateDynamicLoading() {
     const now = Date.now();
-    if (now - regionState.lastUpdate < 100) return;
-    regionState.lastUpdate = now;
-    
     const currentRegion = getRegionFromWorldCoords(gameState.playerX, gameState.playerY);
-    
     const currentRegionKey = getRegionKey(currentRegion.x, currentRegion.y);
+    const forceLoad = Boolean(gameState.blackTurboActive) || !regionState.loadedRegions.has(currentRegionKey);
+    if (!forceLoad && now - regionState.lastUpdate < 100) return;
+    regionState.lastUpdate = now;
     if (!gameState.exploredRegions.has(currentRegionKey)) {
         gameState.exploredRegions.add(currentRegionKey);
         if (typeof updateWorldColorBasedOnLevel === 'function') {

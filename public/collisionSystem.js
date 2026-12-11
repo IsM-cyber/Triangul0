@@ -334,6 +334,62 @@
         );
     }
 
+    function segmentToCircleDistanceSq(px, py, x1, y1, x2, y2) {
+        if (![px, py, x1, y1, x2, y2].every(isFiniteNumber)) return Infinity;
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const lenSq = dx * dx + dy * dy;
+        if (lenSq <= EPSILON * EPSILON) {
+            const ox = px - x1;
+            const oy = py - y1;
+            return ox * ox + oy * oy;
+        }
+        const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+        const closestX = x1 + t * dx;
+        const closestY = y1 + t * dy;
+        const distX = px - closestX;
+        const distY = py - closestY;
+        return distX * distX + distY * distY;
+    }
+
+    function segmentHitsCircle(x1, y1, x2, y2, cx, cy, radius) {
+        if (![x1, y1, x2, y2, cx, cy, radius].every(isFiniteNumber) || radius < 0) return false;
+        return segmentToCircleDistanceSq(cx, cy, x1, y1, x2, y2) <= radius * radius;
+    }
+
+    function collectObstaclesHitAlongSegment(prevX, prevY, x, y, radius, obstacles) {
+        if (![prevX, prevY, x, y, radius].every(isFiniteNumber) || radius < 0) return [];
+
+        const seen = new Set();
+        const hits = [];
+
+        for (const obstacle of obstacles || []) {
+            if (!obstacle || seen.has(obstacle)) continue;
+            seen.add(obstacle);
+
+            if (resolveCirclePenetration(prevX, prevY, radius, obstacle)) {
+                hits.push({ obstacle, t: 0 });
+                continue;
+            }
+
+            const sweepHit = sweepCircleAgainstObstacle(prevX, prevY, x, y, radius, obstacle);
+            if (sweepHit) {
+                hits.push({ obstacle, t: sweepHit.t });
+                continue;
+            }
+
+            if (resolveCirclePenetration(x, y, radius, obstacle)) {
+                hits.push({ obstacle, t: 1 });
+            }
+        }
+
+        if (hits.length > 1) {
+            hits.sort((a, b) => a.t - b.t);
+        }
+
+        return hits.map((entry) => entry.obstacle);
+    }
+
     return {
         getObstacleBounds,
         segmentRectEnterTime,
@@ -341,5 +397,8 @@
         sweepCircleAgainstObstacle,
         sweepCircleAgainstObstacles,
         solveSweptCollision,
+        segmentToCircleDistanceSq,
+        segmentHitsCircle,
+        collectObstaclesHitAlongSegment,
     };
 });

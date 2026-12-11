@@ -18,7 +18,7 @@
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="stylesheet" href="/styles.css?v=6" />
+    <link rel="stylesheet" href="/styles.css?v=10" />
   </head>
   <body data-state="title" style="touch-action: none; overscroll-behavior: none;">
     <div id="start-screen">
@@ -141,7 +141,7 @@
       <div id="game-container">
         <div id="world-container"></div>
         <div id="player"></div>
-        <div id="cursor"></div>
+        <div id="cursor"><svg class="crosshair-svg" viewBox="0 0 28 28" aria-hidden="true"><g fill="none" stroke="#041c04" stroke-opacity="0.78" stroke-width="2.6" stroke-linecap="square"><path d="M14 1.5V8.5M14 19.5V26.5M1.5 14H8.5M19.5 14H26.5"/><path d="M21.88 17.19A8.5 8.5 0 0 1 17.19 21.88M10.81 21.88A8.5 8.5 0 0 1 6.12 17.19M6.12 10.81A8.5 8.5 0 0 1 10.81 6.12M17.19 6.12A8.5 8.5 0 0 1 21.88 10.81"/></g><g fill="none" stroke="#00ff00" stroke-linecap="square"><path stroke-width="1.6" d="M14 1.5V8.5M14 19.5V26.5M1.5 14H8.5M19.5 14H26.5"/><path stroke-width="1.25" stroke-opacity="0.74" d="M21.88 17.19A8.5 8.5 0 0 1 17.19 21.88M10.81 21.88A8.5 8.5 0 0 1 6.12 17.19M6.12 10.81A8.5 8.5 0 0 1 10.81 6.12M17.19 6.12A8.5 8.5 0 0 1 21.88 10.81"/></g><circle cx="14" cy="14" r="1.55" fill="#041c04" fill-opacity="0.82"/><circle cx="14" cy="14" r="1.05" fill="#00ff00"/></svg></div>
         <div class="color-transition-effect" id="color-transition"></div>
         <div class="game-over" id="game-over-screen">
           <h2>¡Juego Terminado!</h2>
@@ -158,33 +158,33 @@
     <div id="root"></div>
 
     <!-- Módulos del motor Triangul0 -->
-    <script src="/soundSystem.js?v=8"></script>
+    <script src="/soundSystem.js?v=9"></script>
     <script src="/config.js"></script>
-    <script src="/shipEffectsLogic.js?v=10"></script>
-    <script src="/terrainTextures.js?v=4"></script>
-    <script src="/beastTextures.js?v=2"></script>
-    <script src="/canvasRender.js?v=20"></script>
-    <script src="/gameState.js?v=4"></script>
+    <script src="/shipEffectsLogic.js?v=14"></script>
+    <script src="/terrainTextures.js?v=11"></script>
+    <script src="/beastTextures.js?v=5"></script>
+    <script src="/canvasRender.js?v=40"></script>
+    <script src="/gameState.js?v=7"></script>
     <script src="/rayoElectrico.js?v=2"></script>
-    <script src="/weaponSystem.js?v=9"></script>
+    <script src="/weaponSystem.js?v=11"></script>
     <script src="/cooldownSystem.js"></script>
     <script src="/blueBeastLogic.js?v=7"></script>
-    <script src="/violetBeastLogic.js?v=1"></script>
-    <script src="/homeBaseLogic.js?v=3"></script>
-    <script src="/tentacleSystem.js?v=7"></script>
-    <script src="/directedCorpseSystem.js?v=11"></script>
+    <script src="/violetBeastLogic.js?v=6"></script>
+    <script src="/homeBaseLogic.js?v=5"></script>
+    <script src="/tentacleSystem.js?v=9"></script>
+    <script src="/directedCorpseSystem.js?v=25"></script>
     <script src="/rubbleSystem.js?v=2"></script>
-    <script src="/brickSystem.js?v=4"></script>
+    <script src="/brickSystem.js?v=7"></script>
     <script src="/colorSystem.js?v=7"></script>
     <script src="/obstacleGrid.js"></script>
     <script src="/spatialHash.js"></script>
     <script src="/renderBatching.js"></script>
-    <script src="/regionSystem.js?v=5"></script>
-    <script src="/collisionSystem.js"></script>
-    <script src="/gameFunctions.js?v=31"></script>
+    <script src="/regionSystem.js?v=7"></script>
+    <script src="/collisionSystem.js?v=2"></script>
+    <script src="/gameFunctions.js?v=42"></script>
     <script src="/aimClamp.js"></script>
-    <script src="/touch-controls.js?v=2" defer></script>
-    <script src="/main.js?v=28"></script>
+    <script src="/touch-controls.js?v=3" defer></script>
+    <script src="/main.js?v=31"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

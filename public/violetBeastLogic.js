@@ -23,7 +23,7 @@
         rayCount: 72,
         maxAbsorbed: 8,
         stainCount: 420,
-        stainSpreadRadius: 185,
+        stainSpreadRadius: 305,
         slipDecay: 0.965,
         slipTraction: 0.11,
         slipChaosForce: 2.15,
@@ -452,23 +452,45 @@
             { x: cx, y: cy, vx: 0, vy: 0, life: 0.85, size: R * 0.85, color: '#c77dff', shape: 'shockwave', alphaDecay: 0.7 }
         );
 
-        // Organic heavy splatter globs (360deg + splash bias)
-        const globCount = 72;
+        // Organic heavy viscous splatter globs (360deg + chaotic 2.5D ballistic splash arcs)
+        const globCount = 86;
         for (let i = 0; i < globCount; i++) {
-            const bias = i % 3 === 0 ? (baseAngle + (rand() - 0.5) * 1.3) : rand() * Math.PI * 2;
-            const speed = (65 + rand() * 210) * (R / 160);
-            const isGlow = i % 5 === 0;
+            const bias = i % 3 === 0 ? (baseAngle + (rand() - 0.5) * 1.8) : rand() * Math.PI * 2;
+            const speed = (58 + rand() * 145) * (R / 160);
+            const isGlow = i % 7 === 0;
+            const cosA = Math.cos(bias);
+            const sinA = Math.sin(bias);
+            const curveSign = (rand() - 0.5) * 2;
+            const curveMag = isGlow ? 0 : (10 + rand() * 16);
+            const z0 = isGlow ? 0 : (4 + rand() * 7);
+            const vz = isGlow ? 0 : (46 + rand() * 110);
+            const zGravity = isGlow ? 0 : (185 + rand() * 65);
+            const dropSize = isGlow ? (12 + rand() * 14) : (3.6 + rand() * 5.2);
+            const baseLife = 1.55 + rand() * 1.15;
+            const landTimeEst = !isGlow && zGravity > 0
+                ? (vz + Math.sqrt(vz * vz + 2 * z0 * zGravity)) / zGravity
+                : 0;
             particles.push({
-                x: cx + (rand() - 0.5) * (R * 0.25),
-                y: cy + (rand() - 0.5) * (R * 0.25),
-                vx: Math.cos(bias) * speed,
-                vy: Math.sin(bias) * speed,
-                life: 0.55 + rand() * 0.65,
-                size: isGlow ? (12 + rand() * 14) : (3.5 + rand() * 6.5),
+                x: cx + (rand() - 0.5) * (R * 0.35),
+                y: cy + (rand() - 0.5) * (R * 0.35),
+                z: z0,
+                vx: cosA * speed,
+                vy: sinA * speed,
+                vz: vz,
+                zGravity: zGravity,
+                curveAx: -sinA * curveSign * curveMag,
+                curveAy: cosA * curveSign * curveMag,
+                life: isGlow ? baseLife : Math.max(baseLife, landTimeEst + 0.38),
+                size: dropSize,
                 color: VIOLET_ORGANIC_COLORS[i % VIOLET_ORGANIC_COLORS.length],
-                gravity: 22 + rand() * 18,
-                shape: isGlow ? 'glow' : 'circle',
+                gravity: 6 + rand() * 6,
+                drag: isGlow ? 1.0 : 0.38,
+                shape: isGlow ? 'glow' : 'droplet',
                 alphaDecay: isGlow ? 0.45 : 0.92,
+                stampStainType: isGlow ? null : 'violet',
+                stampColor: isGlow ? null : VIOLET_GRIME_COLORS[i % VIOLET_GRIME_COLORS.length],
+                stampSize: isGlow ? 0 : Number(Math.min(9.5, Math.max(2.6, dropSize * 1.08)).toFixed(2)),
+                stampOpacity: isGlow ? 0 : Number((0.46 + rand() * 0.34).toFixed(2)),
             });
         }
 

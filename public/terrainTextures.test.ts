@@ -21,6 +21,7 @@ function loadTerrainTextures() {
       waterSize: number;
       graniteSize: number;
       stoneGrainSize: number;
+      floorSlabsSize: number;
       groundSize: number;
     };
     hash2D: (x: number, y: number, salt?: number) => number;
@@ -32,6 +33,11 @@ function loadTerrainTextures() {
       w: number,
       h: number
     ) => Array<{ x0: number; y0: number; midX: number; midY: number; endX: number; endY: number }>;
+    evaluateFloorSlabPixel: (
+      px: number,
+      py: number,
+      size?: number
+    ) => { r: number; g: number; b: number; a: number; isMortar: boolean };
     createPatternSet: (ctx: unknown) => Record<string, unknown> | null;
   };
 }
@@ -280,3 +286,1082 @@ test('CANVAS_RENDER.drawSlowZones composites overlapping water zones with source
   assert.equal(rippleCalls.length, 2, 'dual-phase tenuous chaotic ripples applied across water layer');
   assert.ok(blitIdx >= 0 && borderIdx > blitIdx, 'water buffer composited onto main canvas before zone outlines');
 });
+
+test('evaluateFloorSlabPixel tiles toroidally, stays translucent to preserve level colors, and renders organic mineral relief with zero grid borders', () => {
+  const tex = loadTerrainTextures();
+  const s = tex.TEXTURE_SPEC.floorSlabsSize;
+  assert.equal(s, 240);
+
+  let maxAlpha = 0;
+  let mortarCount = 0;
+  let lightSamples = 0;
+  let darkSamples = 0;
+
+  for (let y = 0; y < s; y++) {
+    assert.deepEqual(tex.evaluateFloorSlabPixel(0, y, s), tex.evaluateFloorSlabPixel(s, y, s));
+    for (let x = 0; x < s; x++) {
+      if (y === 0) {
+        assert.deepEqual(tex.evaluateFloorSlabPixel(x, 0, s), tex.evaluateFloorSlabPixel(x, s, s));
+      }
+      const px = tex.evaluateFloorSlabPixel(x, y, s);
+      if (px.a > maxAlpha) maxAlpha = px.a;
+      if (px.isMortar) mortarCount++;
+      if (px.r > 180 && px.a > 5) lightSamples++;
+      if (px.r < 30 && px.a > 7) darkSamples++;
+    }
+  }
+
+  assert.equal(mortarCount, 0, 'floor must have zero brick/tile mortar borders');
+  assert.ok(maxAlpha > 10 && maxAlpha <= 45, `expected soft subtle translucent alpha (<= 45), got ${maxAlpha}`);
+  assert.ok(lightSamples > 1000 && darkSamples > 1000, 'expected sculpted light and dark mineral relief');
+
+  // Verify createRegionVisuals creates zero dashed .region-border DOM elements
+  const regionCode = fs.readFileSync(path.resolve(process.cwd(), 'public/regionSystem.js'), 'utf8');
+  const cssCode = fs.readFileSync(path.resolve(process.cwd(), 'public/styles.css'), 'utf8');
+  const appended: unknown[] = [];
+  const regSandbox: Record<string, unknown> = {
+    Math,
+    REGION_WIDTH: 600,
+    REGION_HEIGHT: 600,
+    gameState: { playerX: 900, playerY: 900 },
+    worldContainer: { appendChild: (el: unknown) => appended.push(el) },
+    document: { createElement: () => ({ style: {} }) },
+    getRegionFromWorldCoords: () => ({ x: 1, y: 1 }),
+  };
+  vm.createContext(regSandbox);
+  vm.runInContext(regionCode, regSandbox);
+  (regSandbox.createRegionVisuals as (rx: number, ry: number) => void)(1, 1);
+  assert.equal(appended.length, 0, 'createRegionVisuals must not append dashed .region-border elements');
+  assert.ok(!/\.region-border\s*\{[^}]*dashed/i.test(cssCode), '.region-border CSS must not render dashed lines');
+});
+
+test('CANVAS_RENDER.render draws world-locked floorSlabs before stains, obstacles, and entities', () => {
+  const events: string[] = [];
+  const transforms: Array<{ x: number; y: number }> = [];
+  const floorPattern = {
+    setTransform: (m: { x?: number; y?: number }) => {
+      transforms.push({ x: m.x ?? 0, y: m.y ?? 0 });
+      events.push(`transform:${m.x ?? 0},${m.y ?? 0}`);
+    },
+  };
+  const genericPattern = { setTransform: () => {} };
+
+  let patternCreateCount = 0;
+  const fakeCtx = {
+    clearRect: () => { events.push('clearRect'); },
+    save: () => {},
+    restore: () => {},
+    translate: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    arcTo: () => {},
+    arc: () => {},
+    rect: () => {},
+    roundRect: () => {},
+    clip: () => {},
+    fill: () => {},
+    stroke: () => {},
+    fillRect: (x: number, y: number, w: number, h: number) => {
+      if (fakeCtx.fillStyle === floorPattern) {
+        events.push(`floorSlabs:${w}x${h}`);
+      } else {
+        events.push(`fillRect:${String(fakeCtx.fillStyle)}`);
+      }
+    },
+    strokeRect: () => {},
+    createPattern: () => {
+      patternCreateCount++;
+      // createPatternSet order: waterBase, waterCaustics, granite, stoneGrain, floorSlabs
+      return patternCreateCount === 5 ? floorPattern : genericPattern;
+    },
+    setTransform: () => {},
+    globalAlpha: 1,
+    fillStyle: '' as unknown,
+    strokeStyle: '' as unknown,
+    lineWidth: 1,
+  };
+
+  const makeOffscreenCtx = () => ({
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    fillRect: () => {},
+    strokeRect: () => {},
+    clearRect: () => {},
+    beginPath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    bezierCurveTo: () => {},
+    arc: () => {},
+    fill: () => {},
+    stroke: () => {},
+  });
+
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Set,
+    Map,
+    Array,
+    DOMMatrix: class {
+      x = 0;
+      y = 0;
+      translate(dx: number, dy: number) {
+        const out = Object.create(this);
+        out.x = dx;
+        out.y = dy;
+        return out;
+      }
+    },
+    gameState: {
+      gameStarted: true,
+      cameraX: 245,
+      cameraY: 310,
+      bluePlayerActive: false,
+      obstacles: [{ x: 400, y: 400, width: 60, height: 60, isBlack: true }],
+      enemies: [],
+      projectiles: [],
+      acidPools: [],
+      acidSpits: [],
+      tentacles: [],
+      stains: [],
+    },
+    document: {
+      createElement: (tag: string) =>
+        tag === 'canvas' ? { width: 0, height: 0, getContext: makeOffscreenCtx } : { style: {} },
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${terrainCode}; ${canvasCode}; this.__CANVAS_RENDER = CANVAS_RENDER;`, sandbox);
+
+  const CANVAS_RENDER = sandbox.__CANVAS_RENDER as {
+    ctx: unknown;
+    logicalW: number;
+    logicalH: number;
+    render: (dt: number) => void;
+  };
+  CANVAS_RENDER.ctx = fakeCtx;
+  CANVAS_RENDER.logicalW = 600;
+  CANVAS_RENDER.logicalH = 600;
+
+  events.length = 0;
+  CANVAS_RENDER.render(0.016);
+
+  const clearIdx = events.indexOf('clearRect');
+  const transformIdx = events.indexOf('transform:-245,-310');
+  const floorIdx = events.indexOf('floorSlabs:600x600');
+  const obsIdx = events.findIndex((e) => e.startsWith('fillRect:'));
+
+  assert.equal(clearIdx, 0);
+  assert.ok(transformIdx > clearIdx, 'floor slab pattern aligned to -cameraX, -cameraY');
+  assert.ok(floorIdx > transformIdx, 'floor slab full-viewport pass executed');
+  assert.ok(obsIdx > floorIdx, 'floor slabs drawn behind obstacles');
+});
+
+test('TERRAIN_TEXTURES generates angular rubble fragments and multi-lobed viscous blobs across all stain types', () => {
+  const ctxOps = {
+    quads: 0,
+    lines: 0,
+    arcs: 0,
+    ellipses: 0,
+    rects: 0,
+    fills: 0,
+    strokes: 0,
+  };
+  const offCtx = () => ({
+    clearRect: () => {},
+    setTransform: () => {},
+    save: () => {},
+    restore: () => {},
+    translate: () => {},
+    rotate: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => { ctxOps.lines++; },
+    quadraticCurveTo: () => { ctxOps.quads++; },
+    arc: () => { ctxOps.arcs++; },
+    ellipse: () => { ctxOps.ellipses++; },
+    fillRect: () => { ctxOps.rects++; },
+    fill: () => { ctxOps.fills++; },
+    stroke: () => { ctxOps.strokes++; },
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+  });
+
+  const terrainCode = fs.readFileSync(path.resolve(process.cwd(), 'public/terrainTextures.js'), 'utf8');
+  const canvasCode = fs.readFileSync(path.resolve(process.cwd(), 'public/canvasRender.js'), 'utf8');
+
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Set,
+    Map,
+    Array,
+    gameState: {
+      gameStarted: true,
+      cameraX: 0,
+      cameraY: 0,
+      obstacles: [],
+      enemies: [],
+      projectiles: [],
+      acidPools: [],
+      acidSpits: [],
+      stains: [
+        { type: 'brick', x: 120, y: 120, size: 0.75, shape: 0.35, grayValue: 142 },
+        { type: 'brick-fragment', x: 145, y: 128, size: 0.45, shape: 0.72 },
+        { type: 'violet', x: 200, y: 120, size: 7.5, color: '#3c096c', opacity: 0.65, shape: 0.25 },
+        { type: 'acid', x: 250, y: 120, size: 4.5, color: '#8cff00', opacity: 0.32, shape: 0.6 },
+        { type: 'orange', x: 300, y: 120, size: 'large', color: '#ff6600', opacity: 0.55, shape: 0.4 },
+        { type: 'corpse-fuchsia', x: 350, y: 120, size: 4.4, color: '#ff0066', opacity: 0.42, shape: 0.8 },
+        { type: 'corpse-green', x: 400, y: 120, size: 6.2, color: '#00cc00', opacity: 0.38, shape: 0.15 },
+        { type: 'corpse-blue', x: 450, y: 120, size: 5.1, color: '#0099ff', opacity: 0.44, shape: 0.55 },
+      ],
+    },
+    document: {
+      createElement: (tag: string) =>
+        tag === 'canvas' ? { width: 0, height: 0, getContext: offCtx } : { style: {} },
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${terrainCode}; ${canvasCode}; this.__TERRAIN = TERRAIN_TEXTURES; this.__CANVAS = CANVAS_RENDER;`, sandbox);
+
+  const TERRAIN = sandbox.__TERRAIN as {
+    generateRubblePolygon: (x: number, y: number, sz: number, sh: number, isFrag: boolean) => { vertices: Array<{ x: number; y: number }> };
+    generateViscousBlobProfile: (x: number, y: number, r: number, sh: number, t: string) => { pts: Array<{ x: number; y: number }>; satelliteRadius: number };
+  };
+  const CANVAS = sandbox.__CANVAS as {
+    ctx: unknown;
+    logicalW: number;
+    logicalH: number;
+    drawStains: () => void;
+    _stainTiles: Map<string, { items: unknown[] }>;
+  };
+
+  const poly = TERRAIN.generateRubblePolygon(120, 120, 6.2, 0.35, false);
+  assert.ok(poly.vertices.length >= 4 && poly.vertices.length <= 6);
+  const radii = poly.vertices.map((v) => Math.hypot(v.x, v.y));
+  const minR = Math.min(...radii);
+  const maxR = Math.max(...radii);
+  assert.ok(maxR > minR * 1.15, 'rubble polygon must be irregularly faceted rather than uniform circle/square');
+
+  const blob = TERRAIN.generateViscousBlobProfile(200, 120, 7.5, 0.25, 'violet');
+  assert.ok(blob.pts.length >= 6 && blob.satelliteRadius > 0);
+
+  let mainDraws = 0;
+  CANVAS.ctx = {
+    drawImage: () => { mainDraws++; },
+    globalAlpha: 1,
+  };
+  CANVAS.logicalW = 600;
+  CANVAS.logicalH = 600;
+  CANVAS.drawStains();
+
+  assert.equal(mainDraws, 1);
+  assert.equal(CANVAS._stainTiles.get('0,0')?.items.length, 8);
+  assert.ok(ctxOps.lines >= 8, 'angular rubble fragments should draw polygon edges and facets');
+  assert.ok(ctxOps.quads >= 60, 'all 6 viscous stain types should draw smooth quadratic multi-lobed contours');
+  assert.ok(ctxOps.arcs >= 6, 'viscous stains should emit detached micro-droplets');
+  assert.ok(ctxOps.rects >= 2, 'rubble fragments should scatter mineral mortar specks');
+});
+
+test('TERRAIN_TEXTURES and CANVAS_RENDER draw textured ballistic projectiles across all 6 firearms and minigun tint variants', () => {
+  const ops = { fills: 0, strokes: 0, lines: 0, ellipses: 0, rects: 0, alphas: [] as number[] };
+  const fakeCtx = {
+    save: () => {},
+    restore: () => {},
+    translate: () => {},
+    rotate: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => { ops.lines++; },
+    ellipse: () => { ops.ellipses++; },
+    fillRect: () => { ops.rects++; },
+    fill: () => {
+      ops.fills++;
+      ops.alphas.push(fakeCtx.globalAlpha);
+    },
+    stroke: () => { ops.strokes++; },
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+  };
+
+  const terrainSrc = fs.readFileSync(path.resolve(process.cwd(), 'public/terrainTextures.js'), 'utf8');
+  const canvasSrc = fs.readFileSync(path.resolve(process.cwd(), 'public/canvasRender.js'), 'utf8');
+  const weaponSrc = fs.readFileSync(path.resolve(process.cwd(), 'public/weaponSystem.js'), 'utf8');
+
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Set,
+    Map,
+    Array,
+    USE_CANVAS_RENDER: true,
+    gameState: {
+      gameStarted: true,
+      cameraX: 600,
+      cameraY: 600,
+      enemies: [],
+      obstacles: [],
+      projectiles: [],
+      acidPools: [],
+      acidSpits: [],
+      stains: [],
+    },
+    document: {
+      createElement: () => ({ width: 0, height: 0, getContext: () => null, style: {} }),
+      getElementById: () => null,
+    },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${terrainSrc}; ${canvasSrc}; ${weaponSrc}; this.__T = TERRAIN_TEXTURES; this.__C = CANVAS_RENDER; this.__W = WEAPON_SYSTEM;`,
+    sandbox
+  );
+
+  const TERRAIN = sandbox.__T as {
+    resolveProjectileProfile: (p: Record<string, unknown>) => {
+      type: string;
+      alpha: number;
+      length: number;
+      wakeLength: number;
+      bodyColor: string;
+      alt?: boolean;
+    };
+  };
+  const CANVAS = sandbox.__C as {
+    ctx: unknown;
+    logicalW: number;
+    logicalH: number;
+    _frameNow: number;
+    drawProjectile: (p: Record<string, unknown>) => void;
+  };
+  const WEAPON = sandbox.__W as {
+    init: () => void;
+    RIFLE: unknown;
+    SHOTGUN: unknown;
+    MACHINEGUN: unknown;
+    SNIPER: unknown;
+    BAZOOKA: unknown;
+    MINIGUN: unknown;
+    createProjectile: (x: number, y: number, ang: number, w: unknown, i: number) => Record<string, unknown>;
+  };
+
+  CANVAS.ctx = fakeCtx;
+  CANVAS.logicalW = 600;
+  CANVAS.logicalH = 600;
+  CANVAS._frameNow = 12345;
+  WEAPON.init();
+
+  const mg1 = WEAPON.createProjectile(900, 900, 0, WEAPON.MINIGUN, 0);
+  const mg2 = WEAPON.createProjectile(900, 900, 0, WEAPON.MINIGUN, 0);
+  assert.notEqual(mg1.tintVariant, mg2.tintVariant, 'minigun projectiles must alternate tintVariant');
+  assert.notEqual(
+    TERRAIN.resolveProjectileProfile(mg1).bodyColor,
+    TERRAIN.resolveProjectileProfile(mg2).bodyColor,
+    'alternating minigun shots should alternate plasma vs cyan hue'
+  );
+
+  const sniperProf = TERRAIN.resolveProjectileProfile({ weaponType: 'sniper', maxDistance: 2400, distanceTraveled: 0 });
+  const bazookaProf = TERRAIN.resolveProjectileProfile({ weaponType: 'bazooka', maxDistance: 260, distanceTraveled: 0 });
+  const fadedMgProf = TERRAIN.resolveProjectileProfile({ weaponType: 'machinegun', maxDistance: 300, distanceTraveled: 280 });
+  assert.ok(sniperProf.wakeLength >= 30, 'sniper must cast long ionized wake');
+  assert.ok(bazookaProf.length >= 14, 'bazooka rocket silhouette must be clearly larger than machinegun');
+  assert.ok(fadedMgProf.alpha < 0.5, 'machinegun rounds should fade smoothly past 70% range');
+
+  const shots = [
+    WEAPON.createProjectile(900, 900, 0.2, WEAPON.RIFLE, 0),
+    WEAPON.createProjectile(900, 900, -0.3, WEAPON.SHOTGUN, 0),
+    WEAPON.createProjectile(900, 900, 0.1, WEAPON.MACHINEGUN, 0),
+    WEAPON.createProjectile(900, 900, -0.1, WEAPON.SNIPER, 0),
+    WEAPON.createProjectile(900, 900, 0.4, WEAPON.BAZOOKA, 0),
+    mg1,
+    mg2,
+  ];
+  for (const s of shots) {
+    CANVAS.drawProjectile(s);
+  }
+
+  assert.ok(ops.fills >= 20, 'textured projectiles should render wakes, bodies, and hot cores');
+  assert.ok(ops.strokes >= 6, 'armored and ballistic projectiles should render crisp edges/sabot rings');
+  assert.ok(ops.lines >= 30, 'tapered projectile hulls and wakes should draw geometric contours');
+  assert.ok(ops.ellipses >= 2, 'shotgun and bazooka projectiles should include halos/highlights');
+});
+
+test('#cursor renders refined green (#00ff00) tactical reticle SVG with centered alignment in HTML and CSS', () => {
+  const html = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.resolve(process.cwd(), 'public/styles.css'), 'utf8');
+  const cssV3 = fs.readFileSync(path.resolve(process.cwd(), 'public/styles-v3.css'), 'utf8');
+
+  const cursorMarkup = html.match(/<div id="cursor">[\s\S]*?<\/div>/)?.[0] || '';
+  assert.ok(cursorMarkup.includes('<svg class="crosshair-svg"'), '#cursor must contain vector reticle SVG');
+  assert.ok(cursorMarkup.includes('#00ff00'), 'crosshair SVG must preserve #00ff00 green color');
+  assert.ok(cursorMarkup.includes('cx="14" cy="14"'), 'crosshair pinpoint must sit dead-center in 28x28 viewBox');
+
+  for (const sheet of [css, cssV3]) {
+    const block = sheet.match(/#cursor\s*\{[^}]*\}/)?.[0] || '';
+    assert.ok(block.includes('width: 14px'), '#cursor must use 14px logical width');
+    assert.ok(block.includes('height: 14px'), '#cursor must use 14px logical height');
+    assert.ok(block.includes('pointer-events: none'), '#cursor must never intercept pointer events');
+    assert.ok(block.includes('translate(-50%, -50%)'), '#cursor must stay centered on mouse coords');
+  }
+});
+
+test('CANVAS_RENDER particle system pools expired instances, enforces MAX_PARTICLES preserving critical FX, and draws debris/droplet/ember/smoke/flare shapes', () => {
+  const ops = { fills: 0, strokes: 0, arcs: 0, quads: 0, lines: 0 };
+  const fakeCtx = {
+    save: () => {},
+    restore: () => {},
+    translate: () => {},
+    rotate: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => { ops.lines++; },
+    quadraticCurveTo: () => { ops.quads++; },
+    arc: () => { ops.arcs++; },
+    fill: () => { ops.fills++; },
+    stroke: () => { ops.strokes++; },
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+  };
+
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Set,
+    Map,
+    Array,
+    USE_CANVAS_RENDER: true,
+    gameState: {
+      gameStarted: true,
+      cameraX: 600,
+      cameraY: 600,
+      enemies: [],
+      obstacles: [],
+      projectiles: [],
+      acidPools: [],
+      acidSpits: [],
+      stains: [],
+    },
+    document: {
+      createElement: () => ({ width: 0, height: 0, getContext: () => null, style: {} }),
+      getElementById: () => null,
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${terrainCode}; ${canvasCode}; this.__C = CANVAS_RENDER;`, sandbox);
+
+  const CANVAS = sandbox.__C as {
+    ctx: unknown;
+    logicalW: number;
+    logicalH: number;
+    MAX_PARTICLES: number;
+    particles: Array<{
+      x: number;
+      y: number;
+      vx: number;
+      vy: number;
+      angle: number;
+      shape: string;
+      gradientStops: unknown;
+      followPlayer: boolean;
+    }>;
+    _particlePool: unknown[];
+    spawnParticle: (opts: Record<string, unknown>) => void;
+    updateParticles: (dt: number) => void;
+    drawParticles: (dt: number) => void;
+  };
+  CANVAS.ctx = fakeCtx;
+  CANVAS.logicalW = 600;
+  CANVAS.logicalH = 600;
+
+  // 1) Critical FX preserved under heavy saturation (>= MAX_PARTICLES)
+  CANVAS.spawnParticle({ x: 900, y: 900, life: 0.4, size: 14, shape: 'collision-flash', color: '#ffffff' });
+  CANVAS.spawnParticle({ x: 910, y: 900, life: 0.4, size: 18, shape: 'shockwave', color: '#ff00ff' });
+  for (let i = 0; i < 2000; i++) {
+    CANVAS.spawnParticle({ x: 900 + i, y: 900, vx: 60, vy: 20, life: 0.25, size: 2.5, shape: 'droplet', drag: 2.0 });
+  }
+  assert.ok(CANVAS.MAX_PARTICLES >= 1600, 'MAX_PARTICLES headroom must handle ultra-dense droplet bursts');
+  assert.equal(CANVAS.particles.length, CANVAS.MAX_PARTICLES, 'particles array must stay capped at MAX_PARTICLES');
+  assert.ok(CANVAS.particles.some((p) => p.shape === 'collision-flash'), 'critical collision-flash must not be evicted by ambient droplets');
+  assert.ok(CANVAS.particles.some((p) => p.shape === 'shockwave'), 'critical shockwave must not be evicted by ambient droplets');
+
+  // 2) Expiring particles recycles them into _particlePool cleanly without leaking stale properties
+  CANVAS.updateParticles(0.5);
+  assert.equal(CANVAS.particles.length, 0);
+  assert.equal(CANVAS._particlePool.length, CANVAS.MAX_PARTICLES);
+
+  const pooledRef = CANVAS._particlePool[CANVAS._particlePool.length - 1];
+  CANVAS.spawnParticle({ x: 900, y: 900, vx: 100, vy: 0, life: 0.8, size: 3.5, shape: 'debris', drag: 2.5, spin: 8, angle: 0.5 });
+  assert.equal(CANVAS.particles[0], pooledRef, 'spawnParticle should reuse object from _particlePool');
+
+  // 3) Drag & spin physics test
+  const debris = CANVAS.particles[0];
+  CANVAS.drawParticles(0.1);
+  assert.ok(debris.vx < 100 && debris.vx > 0, 'drag should decelerate particle velocity smoothly');
+  assert.ok(debris.angle > 0.5, 'spin should rotate particle angle smoothly');
+
+  // 4) Draw all rich particle shapes cleanly
+  CANVAS.spawnParticle({ x: 920, y: 900, vx: 80, vy: -30, life: 0.6, size: 3, shape: 'droplet', color: '#00ff66' });
+  CANVAS.spawnParticle({ x: 940, y: 900, vx: 90, vy: 20, life: 0.6, size: 3, shape: 'ember', color: '#ff8800', coreColor: '#fff6cc' });
+  CANVAS.spawnParticle({ x: 880, y: 900, vx: -15, vy: -10, life: 0.6, size: 5, shape: 'smoke', color: 'rgba(180,190,200,0.6)' });
+  CANVAS.spawnParticle({ x: 900, y: 920, life: 0.3, size: 12, shape: 'collision-flash', color: '#ffffff' });
+  CANVAS.spawnParticle({ x: 905, y: 925, vx: 60, vy: 0, life: 0.3, size: 2.2, shape: 'shard', angle: 0.2, color: '#ff33ff' });
+  CANVAS.spawnParticle({ x: 890, y: 925, life: 0.4, size: 3, shape: 'circle', color: '#ff2233' });
+
+  ops.fills = ops.strokes = ops.arcs = ops.quads = ops.lines = 0;
+  CANVAS.drawParticles(0.016);
+  assert.ok(ops.fills >= 8, 'particles draw filled layers and specular highlights');
+  assert.ok(ops.strokes >= 4, 'debris bevels, ember tails, collision rim, and shards emit strokes');
+  assert.ok(ops.quads >= 2, 'droplet particles render curved quadratic teardrops');
+  assert.ok(ops.arcs >= 6, 'smoke, embers, droplets, and flares emit crisp circles/arcs');
+});
+
+test('DIRECTED_CORPSE_SYSTEM emits chaotic, non-pinpoint organic droplet splashes while keeping directional momentum', () => {
+  const corpseCode = fs.readFileSync(path.resolve(process.cwd(), 'public/directedCorpseSystem.js'), 'utf8');
+  const spawned: Array<{ x: number; y: number; vx: number; vy: number; shape: string }> = [];
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Set,
+    Map,
+    Array,
+    USE_CANVAS_RENDER: true,
+    CANVAS_RENDER: {
+      spawnParticle: (opts: { x: number; y: number; vx: number; vy: number; shape: string }) => {
+        spawned.push(opts);
+      },
+    },
+    document: { getElementById: () => null },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${corpseCode}; this.__CORPSE = DIRECTED_CORPSE_SYSTEM;`, sandbox);
+
+  const CORPSE = sandbox.__CORPSE as {
+    createInitialParticles: (corpse: Record<string, unknown>, isGreen: boolean, count: number) => void;
+  };
+
+  // Impact coming from left (impactAngle = PI => main spray heads toward +X / 0 rad)
+  CORPSE.createInitialParticles({
+    x: 500,
+    y: 500,
+    radius: 26,
+    impactAngle: Math.PI,
+    isGreen: false,
+    isBlue: true,
+    isViolet: false,
+    isOrange: false,
+    isActive: true,
+  }, false, 48);
+
+  assert.equal(spawned.length, 48);
+
+  // Origin points must scatter across the corpse body rather than a single cone vertex
+  const distinctOrigins = new Set(spawned.map((p) => `${Math.round(p.x)}:${Math.round(p.y)}`));
+  assert.ok(distinctOrigins.size >= 18, 'splatter origins should jitter across corpse body');
+
+  // Velocity angles must span wider than a strict +/-0.5 rad cone while remaining overall forward-biased (+X)
+  let sumVx = 0;
+  let wideAngleCount = 0;
+  for (const p of spawned) {
+    sumVx += p.vx;
+    const ang = Math.atan2(p.vy, p.vx);
+    if (Math.abs(ang) > 0.65) wideAngleCount++;
+  }
+  assert.ok(sumVx / spawned.length > 12, 'average splash velocity should preserve impact momentum direction');
+  assert.ok(wideAngleCount >= 8, 'chaotic side/outer droplets should break hard cone boundaries');
+
+  // Dense initial bursts and extended high-speed outer jets + large heavy globs for green boss corpse
+  spawned.length = 0;
+  CORPSE.createInitialParticles({
+    x: 600,
+    y: 600,
+    radius: 80,
+    impactAngle: 0,
+    isGreen: true,
+    isBlue: false,
+    isViolet: false,
+    isOrange: false,
+    isActive: true,
+  }, true, 260);
+  assert.ok(spawned.length >= 240, 'green boss corpse splatter should emit ultra-dense droplet cloud');
+  const maxSpd = Math.max(...spawned.map((p) => Math.hypot(p.vx, p.vy)));
+  assert.ok(maxSpd >= 90 && maxSpd <= 215, 'viscous splatter jets should launch heavy & slower without zipping like sparks');
+  const avgZGrav = spawned.reduce((a, p) => a + Number((p as unknown as { zGravity?: number }).zGravity || 0), 0) / spawned.length;
+  assert.ok(avgZGrav <= 265, 'viscous droplets should use slower vertical hang gravity');
+  const maxDropSize = Math.max(...spawned.map((p) => Number((p as unknown as { size?: number }).size || 0)));
+  assert.ok(maxDropSize >= 5.5, 'splatter bursts should include large heavy globs proportional to floor stains');
+});
+
+test('DIRECTED_CORPSE_SYSTEM enforces species tiering (orange < fuchsia < green=violet=blue) and CANVAS_RENDER simulates 2.5D ballistic arcs with ground shadows', () => {
+  const corpseCode = fs.readFileSync(path.resolve(process.cwd(), 'public/directedCorpseSystem.js'), 'utf8');
+  const spawned: Array<{ x: number; y: number; z?: number; vz?: number; zGravity?: number; vx: number; vy: number; size: number; curveAx?: number; curveAy?: number }> = [];
+  const stains: Array<{ x: number; y: number; size: number; type: string }> = [];
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Set,
+    Map,
+    Array,
+    USE_CANVAS_RENDER: true,
+    CANVAS_RENDER: {
+      spawnParticle: (opts: typeof spawned[number]) => {
+        spawned.push(opts);
+      },
+    },
+    gameState: { stains },
+    document: { getElementById: () => null },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${corpseCode}; this.__CORPSE = DIRECTED_CORPSE_SYSTEM;`, sandbox);
+
+  const CORPSE = sandbox.__CORPSE as {
+    ORANGE_PARTICLE_COUNT: number;
+    PARTICLE_COUNT: number;
+    GREEN_PARTICLE_COUNT: number;
+    BLUE_PARTICLE_COUNT: number;
+    VIOLET_PARTICLE_COUNT: number;
+    BLUE_STAIN_COUNT: number;
+    VIOLET_STAIN_COUNT: number;
+    GREEN_STAIN_COUNT: number;
+    createInitialParticles: (corpse: Record<string, unknown>, isGreen: boolean, count: number) => void;
+    createStaticStains: (corpse: Record<string, unknown>, isGreen: boolean, variant: string) => void;
+    _getTierConfig: (corpse: Record<string, unknown>, isGreen: boolean) => { tier: string; burstCount: number; stainCount: number; stainReachBase: number; stainDirMult: number };
+  };
+
+  assert.ok(CORPSE.ORANGE_PARTICLE_COUNT < CORPSE.PARTICLE_COUNT, 'orange must emit fewer droplets than fuchsia');
+  assert.ok(CORPSE.PARTICLE_COUNT < CORPSE.GREEN_PARTICLE_COUNT, 'fuchsia must emit fewer droplets than top tier');
+  assert.equal(CORPSE.GREEN_PARTICLE_COUNT, CORPSE.BLUE_PARTICLE_COUNT);
+  assert.equal(CORPSE.GREEN_PARTICLE_COUNT, CORPSE.VIOLET_PARTICLE_COUNT);
+  assert.equal(CORPSE.GREEN_STAIN_COUNT, CORPSE.BLUE_STAIN_COUNT);
+  assert.equal(CORPSE.GREEN_STAIN_COUNT, CORPSE.VIOLET_STAIN_COUNT);
+
+  const runBurst = (flags: Record<string, unknown>, count: number) => {
+    spawned.length = 0;
+    CORPSE.createInitialParticles({ x: 500, y: 500, radius: flags.radius || 20, impactAngle: Math.PI, isActive: true, ...flags }, Boolean(flags.isGreen), count);
+    return [...spawned];
+  };
+  const orangeDrops = runBurst({ isOrange: true, radius: 12 }, CORPSE.ORANGE_PARTICLE_COUNT);
+  const fuchsiaDrops = runBurst({ radius: 20 }, CORPSE.PARTICLE_COUNT);
+  const blueDrops = runBurst({ isBlue: true, radius: 45 }, CORPSE.BLUE_PARTICLE_COUNT);
+  const violetDrops = runBurst({ isViolet: true, radius: 44 }, CORPSE.VIOLET_PARTICLE_COUNT);
+  const greenDrops = runBurst({ isGreen: true, radius: 80 }, CORPSE.GREEN_PARTICLE_COUNT);
+
+  const avgSpd = (arr: typeof spawned) => arr.reduce((a, p) => a + Math.hypot(p.vx, p.vy), 0) / arr.length;
+  assert.ok(orangeDrops.length < fuchsiaDrops.length && fuchsiaDrops.length < blueDrops.length);
+  assert.equal(blueDrops.length, greenDrops.length);
+  assert.equal(violetDrops.length, greenDrops.length);
+  assert.ok(avgSpd(orangeDrops) < avgSpd(fuchsiaDrops) && avgSpd(fuchsiaDrops) < avgSpd(blueDrops));
+  assert.ok(orangeDrops.every((p) => (p.vz || 0) > 0 && (p.zGravity || 0) > 0), 'droplets must launch with 2.5D ballistic Z physics');
+
+  // Verify Canvas 2.5D elevation, apex, bounce, and ground shadow rendering
+  const terrainSrc = fs.readFileSync(path.resolve(process.cwd(), 'public/terrainTextures.js'), 'utf8');
+  const canvasSrc = fs.readFileSync(path.resolve(process.cwd(), 'public/canvasRender.js'), 'utf8');
+  const shadowCalls: Array<{ x: number; y: number }> = [];
+  const translates: Array<{ x: number; y: number }> = [];
+  const cSandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Set,
+    Map,
+    Array,
+    USE_CANVAS_RENDER: true,
+    gameState: { cameraX: 0, cameraY: 0, gameStarted: true },
+    document: { createElement: () => ({ style: {} }) },
+  };
+  cSandbox.window = cSandbox;
+  cSandbox.globalThis = cSandbox;
+  vm.createContext(cSandbox);
+  vm.runInContext(`${terrainSrc}; ${canvasSrc}; this.__CANVAS = CANVAS_RENDER;`, cSandbox);
+
+  const CANVAS = cSandbox.__CANVAS as {
+    ctx: unknown;
+    logicalW: number;
+    logicalH: number;
+    particles: Array<{ z: number; vz: number; bounced: boolean; y: number; vx: number; vy: number }>;
+    spawnParticle: (o: Record<string, unknown>) => void;
+    updateParticles: (dt: number) => void;
+    drawParticles: (dt: number) => void;
+  };
+  CANVAS.logicalW = 800;
+  CANVAS.logicalH = 600;
+  CANVAS.ctx = {
+    save: () => {},
+    restore: () => {},
+    translate: (x: number, y: number) => { translates.push({ x, y }); },
+    rotate: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    quadraticCurveTo: () => {},
+    ellipse: (x: number, y: number) => { shadowCalls.push({ x, y }); },
+    arc: () => {},
+    fill: () => {},
+    stroke: () => {},
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+  };
+
+  CANVAS.spawnParticle({
+    x: 200,
+    y: 200,
+    z: 4,
+    vx: 150,
+    vy: 20,
+    vz: 180,
+    zGravity: 400,
+    curveAx: 0,
+    curveAy: 60,
+    life: 1.5,
+    size: 4,
+    shape: 'droplet',
+    color: '#00ff00',
+  });
+
+  CANVAS.drawParticles(0.15); // rises above floor (z > 0), curved lateral vy increased
+  const elevated = CANVAS.particles[0];
+  assert.ok(elevated.z > 20, 'droplet should rise to mid-air ballistic apex');
+  assert.ok(elevated.vy > 20, 'lateral air curve should bend trajectory instead of pure straight line');
+  assert.equal(shadowCalls.length, 1, 'elevated droplet should render projected floor shadow');
+  assert.ok(translates[0].y < shadowCalls[0].y, 'elevated droplet must render visually above its floor shadow');
+
+  for (let i = 0; i < 10; i++) CANVAS.updateParticles(0.1);
+  assert.ok(CANVAS.particles[0].z === 0 || CANVAS.particles[0].bounced === true, 'droplet must drop back to floor plane and bounce/settle');
+});
+
+test('DIRECTED_CORPSE_SYSTEM creates denser wide-reach floor stains and archives dormant permanent corpses cleanly', () => {
+  const corpseCode = fs.readFileSync(path.resolve(process.cwd(), 'public/directedCorpseSystem.js'), 'utf8');
+  const stains: Array<{ x: number; y: number; size: number; type: string }> = [];
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Set,
+    Map,
+    Array,
+    USE_CANVAS_RENDER: true,
+    CANVAS_RENDER: { spawnParticle: () => {} },
+    gameState: { stains },
+    document: { getElementById: () => null },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${corpseCode}; this.__CORPSE = DIRECTED_CORPSE_SYSTEM;`, sandbox);
+
+  const CORPSE = sandbox.__CORPSE as {
+    MAX_PERMANENT_CORPSES: number;
+    activeCorpses: Array<Record<string, unknown>>;
+    permanentCorpses: Array<Record<string, unknown>>;
+    createStaticStains: (corpse: Record<string, unknown>, isGreen: boolean, variant: string) => void;
+    removeOrganicCorpse: (corpse: Record<string, unknown>, skipPermanent?: boolean) => void;
+    clearAllCorpses: () => void;
+  };
+
+  CORPSE.createStaticStains({ x: 500, y: 500, radius: 45, impactAngle: Math.PI, stains: [] }, false, 'blue');
+  assert.ok(stains.length >= 340, 'blue corpse should create abundant permanent stains proportional to dense globs');
+  const maxStainDist = Math.max(...stains.map((s) => Math.hypot(s.x - 500, s.y - 500)));
+  const maxStainSize = Math.max(...stains.map((s) => s.size));
+  assert.ok(maxStainDist >= 160, 'static stains should extend wide across the floor matching droplet reach');
+  assert.ok(maxStainSize >= 5.0, 'static stains should include thick organic pools proportional to large globs');
+
+  // Lifecycle transition to permanent corpse (capped, lightweight, no active timers/damage)
+  for (let i = 0; i < 6; i++) {
+    const c = {
+      id: `perm_${i}`,
+      x: 400 + i * 20,
+      y: 400,
+      radius: 20,
+      impactAngle: 0.4,
+      variant: 'fuchsia',
+      visualVariant: i % 3,
+      isGreen: false,
+      isBlue: false,
+      isViolet: false,
+      isOrange: false,
+      isActive: true,
+      particles: [],
+      particleInterval: null,
+      damageInterval: null,
+    };
+    CORPSE.activeCorpses.push(c);
+    CORPSE.removeOrganicCorpse(c);
+  }
+  assert.equal(CORPSE.activeCorpses.length, 0);
+  assert.equal(CORPSE.permanentCorpses.length, 6);
+  assert.equal(CORPSE.permanentCorpses[0].isPermanent, true);
+  assert.ok(CORPSE.MAX_PERMANENT_CORPSES >= 300);
+
+  CORPSE.clearAllCorpses();
+  assert.equal(CORPSE.permanentCorpses.length, 0);
+});
+
+test('droplets stamp permanent floor stains once upon touchdown and tile cache draws incrementally', () => {
+  const terrainSrc = fs.readFileSync(path.resolve(process.cwd(), 'public/terrainTextures.js'), 'utf8');
+  const canvasSrc = fs.readFileSync(path.resolve(process.cwd(), 'public/canvasRender.js'), 'utf8');
+  const corpseSrc = fs.readFileSync(path.resolve(process.cwd(), 'public/directedCorpseSystem.js'), 'utf8');
+
+  let tileClearCount = 0;
+  let tileDrawCalls = 0;
+  const makeMockCtx = () => ({
+    save: () => {},
+    restore: () => {},
+    setTransform: () => {},
+    clearRect: () => { tileClearCount++; },
+    drawImage: () => {},
+    translate: () => {},
+    rotate: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    quadraticCurveTo: () => {},
+    ellipse: () => {},
+    arc: () => { tileDrawCalls++; },
+    fill: () => {},
+    stroke: () => {},
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+  });
+
+  const stains: Array<Record<string, unknown>> = [];
+  const cSandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Set,
+    Map,
+    Array,
+    setTimeout: () => 0,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    USE_CANVAS_RENDER: true,
+    gameState: { cameraX: 0, cameraY: 0, gameStarted: true, stains },
+    document: {
+      getElementById: () => null,
+      createElement: () => ({
+        width: 0,
+        height: 0,
+        style: {},
+        getContext: () => makeMockCtx(),
+      }),
+    },
+  };
+  cSandbox.window = cSandbox;
+  cSandbox.globalThis = cSandbox;
+  vm.createContext(cSandbox);
+  vm.runInContext(`${terrainSrc}; ${canvasSrc}; ${corpseSrc}; this.__CANVAS = CANVAS_RENDER; this.__CORPSE = DIRECTED_CORPSE_SYSTEM;`, cSandbox);
+
+  const CANVAS = cSandbox.__CANVAS as {
+    ctx: unknown;
+    logicalW: number;
+    logicalH: number;
+    MAX_RAM_STAINS: number;
+    _stainTiles: Map<string, { drawnCount: number; dirty: boolean; items: unknown[] }>;
+    particles: Array<{ x: number; y: number; z: number; stamped: boolean }>;
+    spawnParticle: (o: Record<string, unknown>) => void;
+    updateParticles: (dt: number) => void;
+    drawStains: () => void;
+  };
+  const CORPSE = cSandbox.__CORPSE as {
+    transformEnemyToCorpse: (enemy: Record<string, unknown>, angle: number, opts?: Record<string, unknown>) => Record<string, unknown>;
+    clearAllCorpses: () => void;
+  };
+
+  CANVAS.logicalW = 800;
+  CANVAS.logicalH = 600;
+  CANVAS.ctx = makeMockCtx();
+
+  // 1) Mid-air droplet stamps once at landing spot and ignores secondary bounce
+  CANVAS.spawnParticle({
+    x: 240,
+    y: 260,
+    z: 6,
+    vx: 65,
+    vy: -12,
+    vz: 85,
+    zGravity: 210,
+    life: 2.0,
+    size: 5.5,
+    shape: 'droplet',
+    color: '#00ff00',
+    stampStainType: 'corpse-green',
+    stampColor: '#33ff33',
+    stampSize: 6.2,
+    stampOpacity: 0.42,
+  });
+
+  CANVAS.updateParticles(0.15); // Still airborne
+  assert.equal(stains.length, 0, 'airborne droplet must not stamp floor before touchdown');
+  assert.ok(CANVAS.particles[0].z > 0);
+
+  for (let s = 0; s < 14 && stains.length === 0; s++) {
+    CANVAS.updateParticles(0.1);
+  }
+  assert.equal(stains.length, 1, 'droplet must stamp exactly once on floor impact');
+  assert.equal(CANVAS.particles[0].stamped, true);
+  assert.equal(Math.round(Number(stains[0].x)), Math.round(CANVAS.particles[0].x));
+  assert.equal(Math.round(Number(stains[0].y)), Math.round(CANVAS.particles[0].y));
+
+  // Finish remaining hops & settling -> no duplicate stain
+  for (let s = 0; s < 10; s++) CANVAS.updateParticles(0.08);
+  assert.equal(stains.length, 1, 'floor bounce must not double-stamp');
+
+  // 2) Incremental offscreen tile caching avoids full tile clearRect on appended stains
+  CANVAS.drawStains();
+  assert.equal(tileClearCount, 1, 'initial tile build clears once');
+  const tile = CANVAS._stainTiles.get('0,0');
+  assert.ok(tile && tile.drawnCount === 1);
+  const prevDraws = tileDrawCalls;
+
+  stains.push({ type: 'corpse-green', x: 310, y: 280, size: 5, color: '#00ff00', opacity: 0.4, shape: 0.3 });
+  CANVAS.drawStains();
+  assert.equal(tileClearCount, 1, 'appending stain must draw incrementally without clearRect');
+  assert.equal(tile.drawnCount, 2);
+  assert.ok(tileDrawCalls > prevDraws);
+
+  // 3) Full corpse transform in Canvas mode stamps core puddles only at t=0, then progressive droplets finish splatters
+  stains.length = 0;
+  CANVAS.particles.length = 0;
+  const corpse = CORPSE.transformEnemyToCorpse(
+    { id: 'g1', type: 'green', x: 180, y: 180, radius: 80, element: null },
+    0,
+    { skipDamage: true, silentSound: true }
+  );
+  const initialCoreCount = stains.length;
+  assert.ok(initialCoreCount <= 24, `expected compact core stains at t=0, got ${initialCoreCount}`);
+  assert.equal(CANVAS.particles.length, 250, 'should emit 250 heavy splash droplets');
+
+  for (let s = 0; s < 26; s++) CANVAS.updateParticles(0.1);
+  assert.ok(stains.length >= initialCoreCount + 220, `expected droplets to progressively paint floor, got ${stains.length}`);
+  assert.ok(Number(corpse.waveStampCap) === 130);
+  CORPSE.clearAllCorpses();
+
+  // 4) RAM ceiling keeps memory bounded under MAX_RAM_STAINS
+  for (let i = 0; i < CANVAS.MAX_RAM_STAINS; i++) {
+    stains.push({ type: 'corpse-fuchsia', x: 100, y: 100, size: 3, color: '#ff0066', opacity: 0.3, shape: 0.5 });
+  }
+  CANVAS.spawnParticle({
+    x: 150, y: 150, z: 1, vz: -40, zGravity: 200, life: 1, size: 4, shape: 'droplet',
+    color: '#ff0066', stampStainType: 'corpse-fuchsia', stampSize: 4,
+  });
+  CANVAS.updateParticles(0.05);
+  assert.ok(stains.length < CANVAS.MAX_RAM_STAINS, 'stains array must be pruned when reaching MAX_RAM_STAINS');
+});
+
+test('green corpses launch droplets farther via lower drag/arc while tightening splash damage radius', () => {
+  const corpseCode = fs.readFileSync(path.resolve(process.cwd(), 'public/directedCorpseSystem.js'), 'utf8');
+  const greenSpawns: Array<{ vz: number; zGravity: number; drag: number; vx: number; vy: number }> = [];
+  const blueSpawns: Array<{ vz: number; zGravity: number; drag: number; vx: number; vy: number }> = [];
+  let activeArr = greenSpawns;
+
+  const gs = {
+    gameActive: true,
+    playerLives: 50,
+    playerX: 760,
+    playerY: 500,
+    pestilenceDamageReceived: 0,
+    stains: [] as unknown[],
+  };
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Set,
+    Map,
+    Array,
+    USE_CANVAS_RENDER: true,
+    CANVAS_RENDER: {
+      spawnParticle: (o: typeof greenSpawns[number]) => { activeArr.push(o); },
+    },
+    gameState: gs,
+    updateHealthBar: () => {},
+    endGame: () => {},
+    document: { getElementById: () => null },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${corpseCode}; this.__CORPSE = DIRECTED_CORPSE_SYSTEM;`, sandbox);
+
+  const CORPSE = sandbox.__CORPSE as {
+    GREEN_CORPSE_RADIUS: number;
+    BLUE_CORPSE_RADIUS: number;
+    createInitialParticles: (corpse: Record<string, unknown>, isGreen: boolean, count: number) => void;
+    checkDirectedSplashDamage: (corpse: Record<string, unknown>, isGreen: boolean) => void;
+    applyDirectedSplashDamage: (corpse: Record<string, unknown>, px: number, py: number, dmg: number, isGreen: boolean) => void;
+  };
+  // Stub splash DOM indicator side effects
+  CORPSE.applyDirectedSplashDamage = (_c, _x, _y, dmg) => { gs.playerLives -= dmg; };
+  (CORPSE as unknown as { createDirectedSplashEffect: () => void }).createDirectedSplashEffect = () => {};
+
+  activeArr = greenSpawns;
+  CORPSE.createInitialParticles({ x: 500, y: 500, radius: 80, impactAngle: Math.PI, isGreen: true, isActive: true }, true, 250);
+  activeArr = blueSpawns;
+  CORPSE.createInitialParticles({ x: 500, y: 500, radius: 45, impactAngle: Math.PI, isBlue: true, isActive: true }, false, 250);
+
+  const mean = (arr: typeof greenSpawns, fn: (p: typeof greenSpawns[number]) => number) =>
+    arr.reduce((acc, p) => acc + fn(p), 0) / arr.length;
+
+  assert.ok(mean(greenSpawns, (p) => p.drag) < mean(blueSpawns, (p) => p.drag), 'green droplets should have lower air drag to carry farther');
+  assert.ok(mean(greenSpawns, (p) => p.vz) > mean(blueSpawns, (p) => p.vz), 'green droplets should arc slightly higher to travel farther');
+  assert.ok(mean(greenSpawns, (p) => p.zGravity) < mean(blueSpawns, (p) => p.zGravity), 'green droplets should hang slightly longer in Z');
+
+  // Splash damage area for green corpse (radius 80): previously 320px (4x), now reduced (~220px / 2.75x)
+  const greenCorpse = { x: 500, y: 500, radius: 80, impactAngle: Math.PI, isGreen: true, skipDamage: false };
+  gs.playerLives = 50;
+  gs.playerX = 760; // 260px away — previously inside 320px, now safely outside reduced damage radius!
+  gs.playerY = 500;
+  CORPSE.checkDirectedSplashDamage(greenCorpse, true);
+  assert.equal(gs.playerLives, 50, 'player at 260px should be outside reduced green splash damage radius');
+
+  gs.playerX = 650; // 150px away — inside reduced splash damage radius
+  CORPSE.checkDirectedSplashDamage(greenCorpse, true);
+  assert.ok(gs.playerLives < 50, 'player close to green corpse (150px) still takes splash damage');
+});
+
+
+
+
+
+
+
+

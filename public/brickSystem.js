@@ -125,26 +125,34 @@ const BRICK_SYSTEM = {
     },
     
     createBrickImpactEffect(x, y, damageLevel) {
-            // SONIDO: Impacto
+            // SONIDO: Impacto (ligero throttling en ráfagas rápidas)
             if (window.SOUND_SYSTEM) {
-                SOUND_SYSTEM.play('brick_hit', 0.4, 0.9 + Math.random() * 0.2);
+                const now = Date.now();
+                if (!this._lastBrickHitSoundAt || now - this._lastBrickHitSoundAt >= 35) {
+                    this._lastBrickHitSoundAt = now;
+                    SOUND_SYSTEM.play('brick_hit', 0.4, 0.9 + Math.random() * 0.2);
+                }
             }
             // Con canvas render: los efectos efímeros se dibujan como partículas (sin divs)
             if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
                 // Spark (corto, brillante)
-                CANVAS_RENDER.spawnParticle({ x, y, life: 0.2, size: 3, color: '#ffffff', shape: 'glow' });
-                // 3 partículas grises grisaceas que salen (replica brick-explosion-particle)
+                CANVAS_RENDER.spawnParticle({ x, y, life: 0.16, size: 4.5, color: '#ffffff', shape: 'collision-flash', alphaDecay: 0.75 });
+                // 3 esquirlas minerales que giran y frenan por fricción
                 for (let i = 0; i < 3; i++) {
-                    const grayValue = Math.floor(Math.random() * 80) + 150;
+                    const grayValue = Math.floor(Math.random() * 80) + 145;
                     const angle = Math.random() * Math.PI * 2;
-                    const speed = (Math.random() * 8 + 4) * 3; // distance en CSS por 0.8s => velocidad aprox
+                    const speed = (Math.random() * 10 + 6) * 3.5;
                     CANVAS_RENDER.spawnParticle({
                         x, y,
                         vx: Math.cos(angle) * speed,
                         vy: Math.sin(angle) * speed,
-                        life: 0.8,
-                        size: 2,
-                        color: `rgb(${grayValue}, ${grayValue}, ${grayValue})`
+                        life: 0.65,
+                        size: 2.1 + Math.random() * 1.1,
+                        angle: Math.random() * Math.PI * 2,
+                        spin: (Math.random() - 0.5) * 14,
+                        drag: 2.6,
+                        color: `rgb(${grayValue}, ${grayValue}, ${grayValue})`,
+                        shape: 'debris'
                     });
                 }
                 return;
@@ -191,9 +199,13 @@ const BRICK_SYSTEM = {
         },
     
     destroyBrick(brick, index) {
-            // SONIDO: Destrucción
+            // SONIDO: Destrucción (throttled durante ráfagas de Turbo Negro)
             if (window.SOUND_SYSTEM) {
-                SOUND_SYSTEM.play('brick_destroy', 0.5, 0.9 + Math.random() * 0.2);
+                const now = Date.now();
+                if (!this._lastBrickDestroySoundAt || now - this._lastBrickDestroySoundAt >= 35) {
+                    this._lastBrickDestroySoundAt = now;
+                    SOUND_SYSTEM.play('brick_destroy', 0.5, 0.9 + Math.random() * 0.2);
+                }
             }
             // Con canvas render, los bricks no tienen element DOM; no retornar, seguir para crear escombros
             // if (!brick.element) return;
@@ -241,7 +253,21 @@ const BRICK_SYSTEM = {
     
     createDustCloud(x, y, size) {
             if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
-                CANVAS_RENDER.spawnParticle({ x, y, life: 0.6, size: size * 0.6, color: 'rgba(180,180,180,0.5)', shape: 'circle' });
+                for (let i = 0; i < 3; i++) {
+                    const ang = Math.random() * Math.PI * 2;
+                    const drift = 4 + Math.random() * 8;
+                    CANVAS_RENDER.spawnParticle({
+                        x: x + (Math.random() - 0.5) * size * 0.45,
+                        y: y + (Math.random() - 0.5) * size * 0.45,
+                        vx: Math.cos(ang) * drift,
+                        vy: Math.sin(ang) * drift,
+                        life: 0.48 + Math.random() * 0.22,
+                        size: size * (0.35 + Math.random() * 0.25),
+                        color: 'rgba(185, 192, 202, 0.55)',
+                        shape: 'smoke',
+                        drag: 1.8
+                    });
+                }
                 return;
             }
             const cloud = document.createElement('div');
@@ -259,7 +285,17 @@ const BRICK_SYSTEM = {
     
     createShockwave(x, y) {
             if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
-                CANVAS_RENDER.spawnParticle({ x, y, life: 0.4, size: 15, color: 'rgba(255,255,255,0.3)', shape: 'circle' });
+                CANVAS_RENDER.spawnParticle({
+                    x, y,
+                    life: 0.35,
+                    size: 14,
+                    color: 'rgba(235, 242, 250, 0.42)',
+                    shape: 'shockwave',
+                    expandFrom: 5,
+                    expandTo: 26,
+                    startLineWidth: 2.2,
+                    endLineWidth: 0.6
+                });
                 return;
             }
             const shockwave = document.createElement('div');
@@ -286,10 +322,14 @@ const BRICK_SYSTEM = {
                         x: fragX, y: fragY,
                         vx: Math.cos(angle) * speed,
                         vy: Math.sin(angle) * speed,
-                        life: 0.9,
-                        size,
+                        life: 0.75 + Math.random() * 0.25,
+                        size: size + 0.6,
+                        angle: Math.random() * Math.PI * 2,
+                        spin: (Math.random() - 0.5) * 16,
+                        drag: 2.2,
+                        gravity: 48,
                         color: `rgb(${grayValue}, ${grayValue}, ${grayValue})`,
-                        shape: Math.random() > 0.5 ? 'rect' : 'circle'
+                        shape: 'debris'
                     });
                 }
                 return;
@@ -341,22 +381,23 @@ const BRICK_SYSTEM = {
     createPersistentBrickRubble(x, y, width, height) {
             if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER) {
                             // Canvas: crear stains ligeros (sin DOM) que cubran DENSAMENTE la zona
-                            // del brick destruido, para que el efecto de inestabilidad siempre se dispare
-                            const rubbleCount = 80; // stains densos -> buena cobertura sin colgar
-                                                        for (let i = 0; i < rubbleCount; i++) {
-                                                            if (gameState.stains.length >= 3000) this.cleanupExcessBrickRubble();
-                                                            // stains en todo el rectangulo del brick + margen
-                                                            const sx = x - width/2 + Math.random() * width;
-                                                            const sy = y - height/2 + Math.random() * height;
-                                                            gameState.stains.push({
-                                                                x: sx,
-                                                                y: sy,
-                                                                type: 'brick',
-                                                                createdAt: Date.now(),
-                                                                size: 0.3 + Math.random() * 0.7, // tamaño 3-8 px
-                                                                shape: Math.random() // forma fija (square o circle)
-                                                            });
-                                                        }
+                            // del brick destruido, mezclando trozos principales y esquirlas angulares
+                            const rubbleCount = (typeof gameState !== 'undefined' && gameState && gameState.blackTurboActive) ? 24 : 80;
+                            for (let i = 0; i < rubbleCount; i++) {
+                                if (gameState.stains.length >= 3000) this.cleanupExcessBrickRubble();
+                                const isFragment = i % 3 === 0;
+                                const sx = x - width / 2 + Math.random() * width;
+                                const sy = y - height / 2 + Math.random() * height;
+                                gameState.stains.push({
+                                    x: sx,
+                                    y: sy,
+                                    type: isFragment ? 'brick-fragment' : 'brick',
+                                    createdAt: Date.now(),
+                                    size: isFragment ? (0.18 + Math.random() * 0.52) : (0.35 + Math.random() * 0.65),
+                                    shape: Number(Math.random().toFixed(2)),
+                                    grayValue: Math.round(98 + Math.random() * 82),
+                                });
+                            }
                             return;
                         }
             const rubbleCount = Math.floor((width + height) / 4) + 3;
@@ -459,6 +500,7 @@ const BRICK_SYSTEM = {
             brickRubble.sort((a, b) => a.createdAt - b.createdAt);
             
             const toRemove = brickRubble.slice(0, 200);
+            let removedAny = false;
             toRemove.forEach(stain => {
                 const index = gameState.stains.findIndex(s => s === stain);
                 if (index !== -1) {
@@ -466,8 +508,12 @@ const BRICK_SYSTEM = {
                         stain.element.remove();
                     }
                     gameState.stains.splice(index, 1);
+                    removedAny = true;
                 }
             });
+            if (removedAny && typeof window !== 'undefined' && window.CANVAS_RENDER && typeof window.CANVAS_RENDER.resetStainCache === 'function') {
+                window.CANVAS_RENDER.resetStainCache();
+            }
         }
     },
     
@@ -492,3 +538,7 @@ const BRICK_SYSTEM = {
         setTimeout(() => debris.remove(), 1200);
     }
 };
+
+if (typeof window !== 'undefined') {
+    window.BRICK_SYSTEM = BRICK_SYSTEM;
+}

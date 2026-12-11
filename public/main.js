@@ -244,7 +244,10 @@
             decompressionMode: Boolean(hydratedSave && hydratedSave.decompressionMode),
             decompressionOrigin: (hydratedSave && hydratedSave.decompressionOrigin) || null,
             blackTurboActive: false,
+            blackTurboRemainingMs: 0,
+            blackTurboTotalMs: 0,
             blackTurboTimer: null,
+            detachedExoShip: null,
             bluePlayerActive: Boolean(hydratedSave && hydratedSave.bluePlayerActive),
             isOnRubble: false,
             rubbleDeviationX: 0,
@@ -264,6 +267,7 @@
             ammoCount: restoredAmmo,
             ammoPickups: [],
             homeBase: null,
+            homeBases: [],
             playerVisualOffsetX: 0,
             playerVisualOffsetY: 0,
             shipVisualState: {
@@ -489,6 +493,20 @@
             recharging: false,
             lastSparkAt: 0
         };
+        const hydratedExtraBases = Array.isArray(hydratedSave && hydratedSave.extraBases)
+            ? hydratedSave.extraBases
+                .filter((b) => b && Number.isFinite(b.x) && Number.isFinite(b.y))
+                .map((b) => ({
+                    x: Number(b.x),
+                    y: Number(b.y),
+                    radius: baseRadius,
+                    recharging: false,
+                    soundActive: false,
+                    lastSparkAt: 0,
+                    isExoBase: true
+                }))
+            : [];
+        gameState.homeBases = [gameState.homeBase, ...hydratedExtraBases];
 
         gameState.currentRegionX = Math.floor(gameState.playerX / REGION_WIDTH);
         gameState.currentRegionY = Math.floor(gameState.playerY / REGION_HEIGHT);
@@ -543,8 +561,11 @@
 
                 if (gameState.gameStarted && gameState.gameActive && !gameState.isPaused) {
                     _pausedFrameRendered = false;
-                    updateTurbo();
+                    updateTurbo(deltaTime);
                     updatePlayerPosition(deltaTime);
+                    if (typeof updateDetachedExoShip === 'function') {
+                        updateDetachedExoShip(deltaTime);
+                    }
                     if (typeof updateHomeBase === 'function') {
                         updateHomeBase(deltaTime);
                     }
@@ -590,7 +611,7 @@
                             // ACTIVACIÓN DEL TURBO NEGRO (30px de radio)
                             if (distance < 30) {
                                 console.log("¡Colisión con triángulo de escape! Activando Turbo Negro.");
-                                startBlackTurbo();
+                                startBlackTurbo(gameState.exitTriangle.angle);
 
                                 // Limpiar triángulo
                                 if (typeof cleanupExitTriangle === 'function') {
@@ -692,7 +713,7 @@
         }
         
         if (e.key === ' ') {
-            if (!gameState.turboRunning && gameState.turboCurrent > 0) {
+            if (!gameState.blackTurboActive && !gameState.turboRunning && gameState.turboCurrent > 0) {
                 gameState.turboRequested = true;
                 gameState.turboRunning = true;
                 gameState.turboActive = true;
@@ -958,6 +979,13 @@
             clearTimeout(gameState.blackTurboTimer);
             gameState.blackTurboTimer = null;
         }
+        gameState.blackTurboActive = false;
+        gameState.blackTurboRemainingMs = 0;
+        gameState.blackTurboTotalMs = 0;
+        gameState.detachedExoShip = null;
+        gameState.turboRunning = false;
+        gameState.turboActive = false;
+        gameState.turboMode = false;
         gameState.gameStarted = false;
         gameState.gameActive = false;
         gameState.isPaused = false;
@@ -979,7 +1007,12 @@
                 SOUND_SYSTEM.stop('ship_move');
             }
         }
-        if (gameState.homeBase) {
+        if (typeof getAllActiveHomeBases === 'function') {
+            getAllActiveHomeBases().forEach((b) => {
+                b.recharging = false;
+                b.soundActive = false;
+            });
+        } else if (gameState.homeBase) {
             gameState.homeBase.recharging = false;
             gameState.homeBase.soundActive = false;
         }
@@ -1016,11 +1049,25 @@
                 SOUND_SYSTEM.stop('ship_idle');
                 SOUND_SYSTEM.stop('ship_move');
             }
-            if (gameState.homeBase) {
+            if (typeof getAllActiveHomeBases === 'function') {
+                getAllActiveHomeBases().forEach((b) => { b.soundActive = false; });
+            } else if (gameState.homeBase) {
                 gameState.homeBase.soundActive = false;
             }
             document.body.dataset.state = 'paused';
         } else if (gameState.gameStarted && gameState.gameActive) {
+            gameState.lastTurboUpdate = Date.now();
+            if (gameState.blackTurboActive && window.SOUND_SYSTEM && !SOUND_SYSTEM.activeSounds?.['turbo_on']) {
+                const totalMs = Number.isFinite(gameState.blackTurboTotalMs) && gameState.blackTurboTotalMs > 0
+                    ? gameState.blackTurboTotalMs
+                    : (typeof getBlackTurboSoundDurationMs === 'function' ? getBlackTurboSoundDurationMs() : 86136);
+                const elapsedSec = Math.max(0, (totalMs - (gameState.blackTurboRemainingMs || 0)) / 1000);
+                if (typeof playBlackTurboSoundSynced === 'function') {
+                    playBlackTurboSoundSynced(elapsedSec);
+                } else {
+                    window.currentTurboSound = SOUND_SYSTEM.play('turbo_on', 0.5, 1.0, false, true, { offsetSec: elapsedSec });
+                }
+            }
             document.body.dataset.state = 'playing';
         }
         if (window.TRIANGUL0_PERSISTENCE && window.TRIANGUL0_PERSISTENCE.onPauseChange) {
@@ -1080,6 +1127,9 @@
             permanentStains,
             destroyedBricks,
             homeBase: gameState.homeBase ? { x: gameState.homeBase.x, y: gameState.homeBase.y } : null,
+            extraBases: (typeof getAllActiveHomeBases === 'function' ? getAllActiveHomeBases() : [])
+                .filter((b) => b && b !== gameState.homeBase && Number.isFinite(b.x) && Number.isFinite(b.y))
+                .map((b) => ({ x: b.x, y: b.y })),
             spawn: {
                 x: Number(gameState.playerX ?? 900),
                 y: Number(gameState.playerY ?? 900),

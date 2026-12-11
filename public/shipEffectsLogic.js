@@ -354,15 +354,387 @@
         return 'idle';
     }
 
+    const EXO_BOOSTER_SPEC = Object.freeze({
+        worldSize: 32,
+        outerHalfWidth: 13.0,
+        outerTopY: -12.4,
+        outerBaseY: 10.2,
+        nozzleOffsetX: 4.7,
+        nozzleTopY: 8.2,
+        nozzleBottomY: 13.6,
+        cradleHalfWidth: SHIP_HULL_SPEC.halfWidth + 0.35,
+        cradleTopY: -(SHIP_HULL_SPEC.height * 0.5) - 0.35,
+        cradleBaseY: SHIP_HULL_SPEC.height * 0.5 + 0.35,
+        collisionRadius: 15,
+        blackTurboDurationMs: 86136,
+        exoTransformDurationSec: 1.8,
+        postReleaseInvulnMs: 1500,
+    });
+
+    function getExoBoosterGeometry() {
+        const hw = EXO_BOOSTER_SPEC.outerHalfWidth;
+        const topY = EXO_BOOSTER_SPEC.outerTopY;
+        const baseY = EXO_BOOSTER_SPEC.outerBaseY;
+        const nx = EXO_BOOSTER_SPEC.nozzleOffsetX;
+        const nTop = EXO_BOOSTER_SPEC.nozzleTopY;
+        const nBot = EXO_BOOSTER_SPEC.nozzleBottomY;
+        const cHw = EXO_BOOSTER_SPEC.cradleHalfWidth;
+        const cTop = EXO_BOOSTER_SPEC.cradleTopY;
+        const cBase = EXO_BOOSTER_SPEC.cradleBaseY;
+
+        return {
+            worldSize: EXO_BOOSTER_SPEC.worldSize,
+            cradle: [
+                { x: 0, y: cTop },
+                { x: cHw, y: cBase },
+                { x: -cHw, y: cBase },
+            ],
+            noseCollar: [
+                { x: 0, y: topY },
+                { x: 3.4, y: -5.4 },
+                { x: 1.5, y: -5.2 },
+                { x: 0, y: cTop + 0.3 },
+                { x: -1.5, y: -5.2 },
+                { x: -3.4, y: -5.4 },
+            ],
+            leftWingPod: [
+                { x: -2.9, y: -4.2 },
+                { x: -7.9, y: 5.6 },
+                { x: -cHw, y: cBase },
+                { x: -2.4, y: baseY - 0.2 },
+                { x: -10.8, y: baseY + 0.4 },
+                { x: -hw, y: 8.4 },
+                { x: -6.2, y: -3.6 },
+            ],
+            rightWingPod: [
+                { x: 2.9, y: -4.2 },
+                { x: 6.2, y: -3.6 },
+                { x: hw, y: 8.4 },
+                { x: 10.8, y: baseY + 0.4 },
+                { x: 2.4, y: baseY - 0.2 },
+                { x: cHw, y: cBase },
+                { x: 7.9, y: 5.6 },
+            ],
+            rearBridge: [
+                { x: -7.6, y: 7.8 },
+                { x: 7.6, y: 7.8 },
+                { x: 8.8, y: baseY + 0.2 },
+                { x: -8.8, y: baseY + 0.2 },
+            ],
+            nozzles: [
+                { x: -nx, topY: nTop, bottomY: nBot, topHalfW: 2.15, bottomHalfW: 2.95 },
+                { x: nx, topY: nTop, bottomY: nBot, topHalfW: 2.15, bottomHalfW: 2.95 },
+            ],
+            clamps: [
+                { x: 0, y: cTop - 0.1 },
+                { x: -7.0, y: 5.2 },
+                { x: 7.0, y: 5.2 },
+            ],
+        };
+    }
+
+    function _drawPolyPath(ctx, pts, cx, cy, scale) {
+        if (!pts || pts.length < 3) return;
+        ctx.beginPath();
+        ctx.moveTo(cx + pts[0].x * scale, cy + pts[0].y * scale);
+        for (let i = 1; i < pts.length; i++) {
+            ctx.lineTo(cx + pts[i].x * scale, cy + pts[i].y * scale);
+        }
+        ctx.closePath();
+    }
+
+    function buildExitTriangleExoShipCanvas(docked = false) {
+        if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+            return null;
+        }
+        const size = 128; // 4x supersampled over 32x32 world space
+        const c = document.createElement('canvas');
+        if (!c || typeof c.getContext !== 'function') return null;
+        c.width = size;
+        c.height = size;
+        const ctx = c.getContext('2d');
+        if (!ctx) return null;
+
+        const scale = 4;
+        const cx = size * 0.5;
+        const cy = size * 0.5;
+        const geom = getExoBoosterGeometry();
+
+        ctx.save();
+        ctx.lineJoin = 'round';
+
+        // 1) Twin auxiliary rear thruster bells (propulsor extra doble)
+        for (let i = 0; i < geom.nozzles.length; i++) {
+            const nz = geom.nozzles[i];
+            const nCx = cx + nz.x * scale;
+            const nTop = cy + nz.topY * scale;
+            const nBot = cy + nz.bottomY * scale;
+            const tW = nz.topHalfW * scale;
+            const bW = nz.bottomHalfW * scale;
+
+            ctx.beginPath();
+            ctx.moveTo(nCx - tW, nTop);
+            ctx.lineTo(nCx + tW, nTop);
+            ctx.lineTo(nCx + bW, nBot);
+            ctx.lineTo(nCx - bW, nBot);
+            ctx.closePath();
+
+            if (typeof ctx.createLinearGradient === 'function') {
+                const nGrad = ctx.createLinearGradient(nCx - bW, nTop, nCx + bW, nTop);
+                nGrad.addColorStop(0, '#0d101b');
+                nGrad.addColorStop(0.25, '#465275');
+                nGrad.addColorStop(0.52, '#798bbd');
+                nGrad.addColorStop(0.8, '#283047');
+                nGrad.addColorStop(1, '#090b12');
+                ctx.fillStyle = nGrad;
+            } else {
+                ctx.fillStyle = '#36415e';
+            }
+            ctx.fill();
+
+            ctx.strokeStyle = 'rgba(176, 198, 248, 0.72)';
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+
+            // Machined cooling rings across booster bell
+            const midY1 = nTop + (nBot - nTop) * 0.36;
+            const midY2 = nTop + (nBot - nTop) * 0.68;
+            ctx.strokeStyle = 'rgba(5, 7, 14, 0.9)';
+            ctx.lineWidth = 2.0;
+            ctx.beginPath();
+            ctx.moveTo(nCx - (tW + bW) * 0.47, midY1);
+            ctx.lineTo(nCx + (tW + bW) * 0.47, midY1);
+            ctx.moveTo(nCx - (tW + bW) * 0.53, midY2);
+            ctx.lineTo(nCx + (tW + bW) * 0.53, midY2);
+            ctx.stroke();
+
+            // Dark exhaust throat + crisp metallic lip
+            ctx.fillStyle = '#04060c';
+            ctx.fillRect(nCx - bW * 0.78, nBot - 2.8, bW * 1.56, 2.8);
+            ctx.fillStyle = 'rgba(175, 202, 255, 0.78)';
+            ctx.fillRect(nCx - bW * 0.92, nBot - 1.2, bW * 1.84, 1.2);
+        }
+
+        // 2) Rear structural cross-bridge tying twin thrusters together
+        _drawPolyPath(ctx, geom.rearBridge, cx, cy, scale);
+        if (typeof ctx.createLinearGradient === 'function') {
+            const bGrad = ctx.createLinearGradient(cx, cy + 7.5 * scale, cx, cy + 11 * scale);
+            bGrad.addColorStop(0, '#36405e');
+            bGrad.addColorStop(0.5, '#1b2133');
+            bGrad.addColorStop(1, '#0a0d16');
+            ctx.fillStyle = bGrad;
+        } else {
+            ctx.fillStyle = '#1d2438';
+        }
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(148, 170, 224, 0.62)';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+
+        // 3) Left & right swept exo-wing clamp pods + forward prow collar
+        const pods = [geom.leftWingPod, geom.rightWingPod, geom.noseCollar];
+        for (let i = 0; i < pods.length; i++) {
+            _drawPolyPath(ctx, pods[i], cx, cy, scale);
+            if (typeof ctx.createLinearGradient === 'function') {
+                const pGrad = ctx.createLinearGradient(cx, cy + EXO_BOOSTER_SPEC.outerTopY * scale, cx, cy + EXO_BOOSTER_SPEC.outerBaseY * scale);
+                pGrad.addColorStop(0, '#5a688f');
+                pGrad.addColorStop(0.32, '#283047');
+                pGrad.addColorStop(0.72, '#121624');
+                pGrad.addColorStop(1, '#07090f');
+                ctx.fillStyle = pGrad;
+            } else {
+                ctx.fillStyle = '#1b2133';
+            }
+            ctx.fill();
+
+            ctx.strokeStyle = 'rgba(176, 198, 248, 0.68)';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+        }
+
+        // Swept specular intake bevel + glowing cooling slits on wing pods
+        for (let side = -1; side <= 1; side += 2) {
+            ctx.strokeStyle = 'rgba(205, 224, 255, 0.5)';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(cx + side * 6.0 * scale, cy - 2.6 * scale);
+            ctx.lineTo(cx + side * 12.1 * scale, cy + 8.0 * scale);
+            ctx.stroke();
+
+            // Vent intake slit + faint indigo coil inside
+            ctx.fillStyle = '#05070d';
+            ctx.beginPath();
+            ctx.moveTo(cx + side * 7.8 * scale, cy + 3.6 * scale);
+            ctx.lineTo(cx + side * 10.6 * scale, cy + 8.2 * scale);
+            ctx.lineTo(cx + side * 9.0 * scale, cy + 8.6 * scale);
+            ctx.lineTo(cx + side * 6.7 * scale, cy + 4.4 * scale);
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.strokeStyle = 'rgba(125, 168, 255, 0.65)';
+            ctx.lineWidth = 1.0;
+            ctx.stroke();
+        }
+
+        // 4) Recessed triangular ship-docking cradle (open when floating on map)
+        if (!docked) {
+            _drawPolyPath(ctx, geom.cradle, cx, cy, scale);
+            if (typeof ctx.createLinearGradient === 'function') {
+                const cGrad = ctx.createLinearGradient(cx, cy + EXO_BOOSTER_SPEC.cradleTopY * scale, cx, cy + EXO_BOOSTER_SPEC.cradleBaseY * scale);
+                cGrad.addColorStop(0, 'rgba(4, 6, 14, 0.94)');
+                cGrad.addColorStop(0.65, 'rgba(9, 13, 24, 0.9)');
+                cGrad.addColorStop(1, 'rgba(16, 22, 38, 0.94)');
+                ctx.fillStyle = cGrad;
+            } else {
+                ctx.fillStyle = 'rgba(7, 10, 18, 0.92)';
+            }
+            ctx.fill();
+
+            // Inner stepped rail walls matching 16x16 ship triangle
+            ctx.strokeStyle = 'rgba(130, 168, 240, 0.68)';
+            ctx.lineWidth = 1.8;
+            ctx.stroke();
+
+            // Magnetic spine docking rail inside the bay
+            ctx.strokeStyle = 'rgba(147, 197, 253, 0.36)';
+            ctx.lineWidth = 2.0;
+            ctx.beginPath();
+            ctx.moveTo(cx, cy - 5.2 * scale);
+            ctx.lineTo(cx, cy + 6.4 * scale);
+            ctx.stroke();
+        }
+
+        // 5) Mechanical locking latches around the docking bay vertices
+        for (let i = 0; i < geom.clamps.length; i++) {
+            const cl = geom.clamps[i];
+            const lx = cx + cl.x * scale;
+            const ly = cy + cl.y * scale;
+            ctx.fillStyle = '#798bbd';
+            ctx.fillRect(lx - 2.3, ly - 2.3, 4.6, 4.6);
+            ctx.fillStyle = '#dbeafe';
+            ctx.fillRect(lx - 1.0, ly - 1.0, 2.0, 2.0);
+        }
+
+        ctx.restore();
+        return c;
+    }
+
+    function pickExoShipLaunchAngle(rng = Math.random) {
+        const sample = typeof rng === 'function' ? Number(rng()) : Math.random();
+        const norm = Number.isFinite(sample) ? (sample - Math.floor(sample)) : 0;
+        return norm * Math.PI * 2 - Math.PI;
+    }
+
+    function resolveExoShipCanvasRotationRad(angle) {
+        return Number.isFinite(angle) ? (angle + Math.PI * 0.5) : 0;
+    }
+
+    function resolveBlackTurboLaunchAngle(params = {}) {
+        if (params && Number.isFinite(params.exoAngle)) {
+            return params.exoAngle;
+        }
+        const px = params && Number.isFinite(params.playerX) ? params.playerX : 0;
+        const py = params && Number.isFinite(params.playerY) ? params.playerY : 0;
+        const mx = params && Number.isFinite(params.mouseWorldX) ? params.mouseWorldX : px;
+        const my = params && Number.isFinite(params.mouseWorldY) ? params.mouseWorldY : py - 1;
+        return Math.atan2(my - py, mx - px);
+    }
+
+    function normalizeAngleDelta(target, current) {
+        let diff = (target - current) % (Math.PI * 2);
+        if (diff > Math.PI) diff -= Math.PI * 2;
+        if (diff < -Math.PI) diff += Math.PI * 2;
+        return diff;
+    }
+
+    function createDetachedExoShipState(x, y, launchAngle) {
+        const px = Number.isFinite(x) ? x : 0;
+        const py = Number.isFinite(y) ? y : 0;
+        const ang = Number.isFinite(launchAngle) ? launchAngle : -Math.PI * 0.5;
+        const backwardSpeed = 85;
+        const duration = EXO_BOOSTER_SPEC.exoTransformDurationSec || 1.8;
+        return {
+            x: px - Math.cos(ang) * 6,
+            y: py - Math.sin(ang) * 6,
+            angle: ang,
+            targetAngle: -Math.PI * 0.5,
+            vx: -Math.cos(ang) * backwardSpeed,
+            vy: -Math.sin(ang) * backwardSpeed,
+            rotVel: 0.45,
+            elapsed: 0,
+            duration,
+            progress: 0,
+            phase: 'braking',
+            podSpread: 0,
+            baseReveal: 0,
+            beaconReveal: 0,
+            shockwaveEmitted: false,
+            life: duration,
+            maxLife: duration,
+        };
+    }
+
+    function stepDetachedExoShipState(state, deltaTime) {
+        if (!state) return null;
+        const dt = Number.isFinite(deltaTime) ? Math.min(0.1, Math.max(0, deltaTime)) : 0;
+        const maxLife = Number.isFinite(state.maxLife) && state.maxLife > 0 ? state.maxLife : (EXO_BOOSTER_SPEC.exoTransformDurationSec || 1.8);
+        const nextLife = (Number.isFinite(state.life) ? state.life : 0) - dt;
+        const prevElapsed = Number.isFinite(state.elapsed) ? state.elapsed : Math.max(0, maxLife - (Number.isFinite(state.life) ? state.life : maxLife));
+        const nextElapsed = Math.min(maxLife, prevElapsed + dt);
+
+        const drag = Math.exp(-4.6 * dt);
+        const vx = (Number.isFinite(state.vx) ? state.vx : 0) * drag;
+        const vy = (Number.isFinite(state.vy) ? state.vy : 0) * drag;
+        const rotVel = (Number.isFinite(state.rotVel) ? state.rotVel : 0) * drag;
+
+        state.vx = vx;
+        state.vy = vy;
+        state.rotVel = rotVel;
+        state.x = (Number.isFinite(state.x) ? state.x : 0) + vx * dt;
+        state.y = (Number.isFinite(state.y) ? state.y : 0) + vy * dt;
+
+        const targetAngle = Number.isFinite(state.targetAngle) ? state.targetAngle : (-Math.PI * 0.5);
+        const currAngle = Number.isFinite(state.angle) ? state.angle : targetAngle;
+        if (nextElapsed < 0.3) {
+            state.angle = currAngle + rotVel * dt;
+        } else {
+            const orientT = clamp(1 - Math.exp(-6.5 * dt), 0, 1);
+            state.angle = currAngle + normalizeAngleDelta(targetAngle, currAngle) * orientT;
+        }
+
+        state.elapsed = nextElapsed;
+        state.progress = clamp(nextElapsed / maxLife, 0, 1);
+        state.podSpread = clamp((nextElapsed - 0.2) / 0.8, 0, 1);
+        state.baseReveal = clamp((nextElapsed - 0.52) / 0.92, 0, 1);
+        state.beaconReveal = clamp((nextElapsed - 1.1) / 0.65, 0, 1);
+        state.phase = nextElapsed < 0.45 ? 'braking' : (state.progress < 1 ? 'morphing' : 'completed');
+        state.life = Math.max(0, nextLife);
+
+        if (nextLife <= 0) {
+            state.angle = targetAngle;
+            state.completed = true;
+            return null;
+        }
+        return state;
+    }
+
     return {
         SHIP_EFFECTS_SPEC,
         SHIP_HULL_SPEC,
+        EXO_BOOSTER_SPEC,
         computeShipLocalMove,
         computeDirectionalTrails,
         computeIdleHoverOffset,
         computeIdleRedGlow,
         getPlayerShipHullGeometry,
         getPlayerShipPalette,
+        getExoBoosterGeometry,
+        buildExitTriangleExoShipCanvas,
+        pickExoShipLaunchAngle,
+        resolveExoShipCanvasRotationRad,
+        resolveBlackTurboLaunchAngle,
+        createDetachedExoShipState,
+        stepDetachedExoShipState,
         resolveShipAudioMode,
     };
 });

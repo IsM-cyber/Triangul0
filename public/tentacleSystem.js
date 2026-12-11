@@ -180,6 +180,19 @@ const TENTACLE_SYSTEM = {
             const cosPerp = Math.cos(perpAngle);
             const sinPerp = Math.sin(perpAngle);
 
+            const invulnerable = this.isPlayerInvulnerable();
+            if (invulnerable && enemy.tentacleSlowApplied) {
+                enemy.tentacleSlowApplied = false;
+                gameState.playerSpeed = (gameState.playerSpeed || 3.75) / this.GRAB_SLOW_FACTOR;
+                if (!Number.isFinite(gameState.playerSpeed) || gameState.playerSpeed <= 0) {
+                    gameState.playerSpeed = 3.75;
+                }
+            }
+            if (invulnerable && tentacle.isGrabbing) {
+                tentacle.isGrabbing = false;
+                tentacle.grabTarget = null;
+            }
+
             for (let i = 0; i < segCount; i++) {
                 const segment = tentacle.segments[i];
                 if (!segment) continue;
@@ -203,11 +216,11 @@ const TENTACLE_SYSTEM = {
                     segment.element.style.top = `${segment.y - segment.size / 2}px`;
                 }
                 
-                if (!tentacle.isGrabbing) {
+                if (!invulnerable && !tentacle.isGrabbing) {
                     this.checkPlayerGrab(segment, enemy, tentacle);
                 }
                 
-                if (tentacle.isGrabbing) {
+                if (!invulnerable && tentacle.isGrabbing) {
                     this.updateGrabEffect(tentacle, segment, i, deltaTime);
                 } else if (segment.element) {
                     segment.element.classList.remove('grabbing');
@@ -222,7 +235,7 @@ const TENTACLE_SYSTEM = {
                 this.checkProjectileCollision(segment, enemy, tentacle, i);
             }
             
-            if (tentacle.isGrabbing && tentacle.grabTarget === 'player' && tentacle.segments.length > 0) {
+            if (!invulnerable && tentacle.isGrabbing && tentacle.grabTarget === 'player' && tentacle.segments.length > 0) {
                 this.applyGrabDamage(enemy, tentacle);
             }
         }
@@ -230,9 +243,49 @@ const TENTACLE_SYSTEM = {
         if (!enemy.tentacleWavePhase) enemy.tentacleWavePhase = 0;
         enemy.tentacleWavePhase += (enemy.type === 'blue' ? 1.9 : 1.4) * deltaTime;
     },
+
+    isPlayerInvulnerable() {
+        if (typeof gameState === 'undefined' || !gameState || !gameState.gameActive || gameState.playerLives <= 0) {
+            return true;
+        }
+        if (gameState.blackTurboActive) return true;
+        if (gameState.spawnInvulnerableUntil && Date.now() < gameState.spawnInvulnerableUntil) {
+            return true;
+        }
+        return false;
+    },
+
+    releaseAllPlayerGrabs() {
+        this.activeTentacles.forEach((tentacles) => {
+            if (!Array.isArray(tentacles)) return;
+            for (let i = 0; i < tentacles.length; i++) {
+                const t = tentacles[i];
+                if (!t) continue;
+                t.isGrabbing = false;
+                t.grabTarget = null;
+                if (Array.isArray(t.segments)) {
+                    for (let j = 0; j < t.segments.length; j++) {
+                        const seg = t.segments[j];
+                        if (seg && seg.element) seg.element.classList.remove('grabbing');
+                    }
+                }
+            }
+        });
+        if (typeof gameState !== 'undefined' && gameState) {
+            if (Array.isArray(gameState.enemies)) {
+                for (let i = 0; i < gameState.enemies.length; i++) {
+                    const enemy = gameState.enemies[i];
+                    if (enemy && enemy.tentacleSlowApplied) {
+                        enemy.tentacleSlowApplied = false;
+                    }
+                }
+            }
+            gameState.playerSpeed = 3.75;
+        }
+    },
     
     checkPlayerGrab(segment, enemy, tentacle) {
-        if (!gameState.gameActive || gameState.playerLives <= 0) return;
+        if (this.isPlayerInvulnerable()) return;
         
         const dx = gameState.playerX - segment.x;
         const dy = gameState.playerY - segment.y;
@@ -272,6 +325,7 @@ const TENTACLE_SYSTEM = {
     },
     
     applyGrabDamage(enemy, tentacle) {
+        if (this.isPlayerInvulnerable()) return;
         const now = Date.now();
         if (now - tentacle.lastGrabDamage >= this.GRAB_DAMAGE_INTERVAL) {
             gameState.playerLives -= this.GRAB_DAMAGE;
@@ -382,6 +436,8 @@ const TENTACLE_SYSTEM = {
                     vy: Math.sin(ang) * spd,
                     life: 0.35,
                     size: Math.random() * 2 + 1,
+                    drag: 2.4,
+                    shape: 'droplet',
                     color
                 });
             }
@@ -463,8 +519,10 @@ const TENTACLE_SYSTEM = {
                     x, y,
                     vx: Math.cos(angle) * speed,
                     vy: Math.sin(angle) * speed,
-                    life: 0.7,
-                    size: Math.random() * 3 + 2,
+                    life: 0.68,
+                    size: Math.random() * 2.8 + 1.8,
+                    drag: 2.0,
+                    shape: 'droplet',
                     color: expColor
                 });
             }

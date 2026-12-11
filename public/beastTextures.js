@@ -4,11 +4,12 @@
 // - Bestia Fucsia (r=20): tejido nodular magenta con úlceras purulentas y pústulas
 // - Bestia Verde (r=80) + Tentáculos Verdes: cuero verrugoso verde tóxico con úlceras y segmentos nodulares en sintonía
 // - Bestia Violeta (núcleo r=40 + aureola 160): núcleo ulceroso violeta + patrón viscoso traslúcido toroidal para la aureola
+// - bestiAzul (núcleo r=24 + aureola 45) + Tentáculos Azules (145 px): núcleo ulceroso azul cobalto, aureola viscosa celeste y tentáculos nodulares en sintonía
 
 (function (root) {
   const BEAST_SKIN_SPEC = Object.freeze({
     variantsPerType: 4,
-    supportedTypes: ['orange', 'fuchsia', 'green', 'violet'],
+    supportedTypes: ['orange', 'fuchsia', 'green', 'violet', 'blue'],
     orange: Object.freeze({
       radius: 10,
       spread: 5,
@@ -113,6 +114,32 @@
       bruiseRgb: [58, 6, 86],
       specColorRgb: [245, 208, 255],
     }),
+    blue: Object.freeze({
+      radius: 24,
+      spread: 11,
+      dpr: 2,
+      rgb: '30,108,255',
+      fallbackColor: '#0c43b8',
+      ridgeFreqA: 3.3,
+      ridgeFreqB: 7.0,
+      poreFreq: 14.5,
+      bumpStrength: 2.85,
+      edgeRippleAmp: 0.50,
+      ulcerCountMin: 5,
+      ulcerCountMax: 7,
+      ulcerMinR: 2.7,
+      ulcerMaxR: 5.8,
+      satelliteCount: 3,
+      creviceRgb: [4, 24, 88],
+      midRgb: [14, 72, 194],
+      highlightRgb: [64, 168, 255],
+      rimBounceRgb: [72, 198, 255],
+      pitRgb: [3, 14, 52],
+      oozeRgb: [86, 232, 255],
+      weltRgb: [46, 144, 255],
+      bruiseRgb: [8, 36, 118],
+      specColorRgb: [204, 244, 255],
+    }),
   });
 
   const GREEN_TENTACLE_SKIN_SPEC = Object.freeze({
@@ -172,8 +199,65 @@
     }),
   });
 
+  const BLUE_TENTACLE_SKIN_SPEC = Object.freeze({
+    variantsPerState: 4,
+    slimeTileSize: 128,
+    normal: Object.freeze({
+      radius: 8,
+      spread: 2,
+      dpr: 3,
+      rgb: '0,191,255',
+      fallbackColor: '#0099ff',
+      ridgeFreqA: 2.5,
+      ridgeFreqB: 5.2,
+      poreFreq: 10.5,
+      bumpStrength: 1.45,
+      edgeRippleAmp: 0.28,
+      ulcerCountMin: 2,
+      ulcerCountMax: 3,
+      ulcerMinR: 1.45,
+      ulcerMaxR: 2.4,
+      satelliteCount: 1,
+      creviceRgb: [4, 48, 148],
+      midRgb: [0, 148, 245],
+      highlightRgb: [96, 224, 255],
+      rimBounceRgb: [120, 232, 255],
+      pitRgb: [2, 24, 82],
+      oozeRgb: [138, 244, 255],
+      weltRgb: [36, 178, 255],
+      bruiseRgb: [6, 62, 168],
+      specColorRgb: [215, 250, 255],
+    }),
+    grabbing: Object.freeze({
+      radius: 8,
+      spread: 3,
+      dpr: 3,
+      rgb: '255,140,20',
+      fallbackColor: '#ff9900',
+      ridgeFreqA: 2.5,
+      ridgeFreqB: 5.2,
+      poreFreq: 10.5,
+      bumpStrength: 1.5,
+      edgeRippleAmp: 0.30,
+      ulcerCountMin: 2,
+      ulcerCountMax: 3,
+      ulcerMinR: 1.5,
+      ulcerMaxR: 2.5,
+      satelliteCount: 1,
+      creviceRgb: [78, 18, 2],
+      midRgb: [224, 96, 10],
+      highlightRgb: [255, 196, 62],
+      rimBounceRgb: [195, 72, 12],
+      pitRgb: [52, 6, 4],
+      oozeRgb: [255, 138, 36],
+      weltRgb: [255, 62, 18],
+      bruiseRgb: [118, 22, 6],
+      specColorRgb: [255, 228, 162],
+    }),
+  });
+
   function isSupportedTexturedBeast(type) {
-    return type === 'orange' || type === 'fuchsia' || type === 'green' || type === 'violet';
+    return type === 'orange' || type === 'fuchsia' || type === 'green' || type === 'violet' || type === 'blue';
   }
 
   function hash2D(x, y, salt) {
@@ -260,12 +344,17 @@
     if (type === 'violet') return 6100;
     if (type === 'green_tentacle') return 8300;
     if (type === 'green_tentacle_grab') return 9500;
+    if (type === 'blue') return 11200;
+    if (type === 'blue_tentacle') return 13400;
+    if (type === 'blue_tentacle_grab') return 14600;
     return 500;
   }
 
   function resolveSkinSpec(type) {
     if (type === 'green_tentacle') return GREEN_TENTACLE_SKIN_SPEC.normal;
     if (type === 'green_tentacle_grab') return GREEN_TENTACLE_SKIN_SPEC.grabbing;
+    if (type === 'blue_tentacle') return BLUE_TENTACLE_SKIN_SPEC.normal;
+    if (type === 'blue_tentacle_grab') return BLUE_TENTACLE_SKIN_SPEC.grabbing;
     return BEAST_SKIN_SPEC[type] || BEAST_SKIN_SPEC.orange;
   }
 
@@ -709,15 +798,46 @@
     return buildBeastSpriteCanvas(key, variantIndex, createCanvasFn);
   }
 
-  // Evalúa un píxel toroidal [0..1]×[0..1] para el patrón viscoso transparente de la Bestia Violeta
-  function evaluateVioletSlimePixel(nx, ny) {
+  function buildBlueTentacleSegmentSprite(variantIndex, isGrabbing, createCanvasFn) {
+    const key = isGrabbing ? 'blue_tentacle_grab' : 'blue_tentacle';
+    return buildBeastSpriteCanvas(key, variantIndex, createCanvasFn);
+  }
+
+  const SLIME_PALETTE_VIOLET = Object.freeze({
+    seedShift: 0,
+    strandBaseR: 188,
+    strandDeltaR: 44,
+    strandBaseG: 98,
+    strandDeltaG: 76,
+    strandBaseB: 245,
+    strandDeltaB: 10,
+    pocketRgb: [42, 6, 84],
+    ambientRgb: [132, 46, 210],
+  });
+
+  const SLIME_PALETTE_BLUE = Object.freeze({
+    seedShift: 4100,
+    strandBaseR: 110,
+    strandDeltaR: 84,
+    strandBaseG: 212,
+    strandDeltaG: 40,
+    strandBaseB: 250,
+    strandDeltaB: 5,
+    pocketRgb: [8, 66, 152],
+    ambientRgb: [48, 178, 245],
+  });
+
+  // Evalúa un píxel toroidal [0..1]×[0..1] para el patrón viscoso transparente de aureola
+  function evaluateSlimePixel(nx, ny, palette) {
+    const pal = palette || SLIME_PALETTE_VIOLET;
+    const shift = pal.seedShift || 0;
     const twoPi = Math.PI * 2;
     const warpX =
-      (tileableValueNoise(nx, ny, 3, 7103) - 0.5) * 0.28 +
-      (tileableValueNoise((nx + 0.41) % 1, (ny + 0.17) % 1, 6, 7309) - 0.5) * 0.14;
+      (tileableValueNoise(nx, ny, 3, 7103 + shift) - 0.5) * 0.28 +
+      (tileableValueNoise((nx + 0.41) % 1, (ny + 0.17) % 1, 6, 7309 + shift) - 0.5) * 0.14;
     const warpY =
-      (tileableValueNoise((nx + 0.23) % 1, (ny + 0.67) % 1, 3, 7523) - 0.5) * 0.28 +
-      (tileableValueNoise((nx + 0.71) % 1, (ny + 0.37) % 1, 6, 7717) - 0.5) * 0.14;
+      (tileableValueNoise((nx + 0.23) % 1, (ny + 0.67) % 1, 3, 7523 + shift) - 0.5) * 0.28 +
+      (tileableValueNoise((nx + 0.71) % 1, (ny + 0.37) % 1, 6, 7717 + shift) - 0.5) * 0.14;
 
     const wx = ((nx + warpX) % 1 + 1) % 1;
     const wy = ((ny + warpY) % 1 + 1) % 1;
@@ -725,21 +845,21 @@
     const v = wy * twoPi;
 
     // Hebras mucosas elásticas toroidales sin líneas rígidas
-    const strandA = 1 - Math.abs(Math.sin(u * 2 + v * 1 + (tileableValueNoise(wx, wy, 4, 7901) - 0.5) * 2.4));
-    const strandB = 1 - Math.abs(Math.cos(u * 1 - v * 3 + (tileableValueNoise(wx, wy, 5, 8111) - 0.5) * 2.1));
+    const strandA = 1 - Math.abs(Math.sin(u * 2 + v * 1 + (tileableValueNoise(wx, wy, 4, 7901 + shift) - 0.5) * 2.4));
+    const strandB = 1 - Math.abs(Math.cos(u * 1 - v * 3 + (tileableValueNoise(wx, wy, 5, 8111 + shift) - 0.5) * 2.1));
     const ridge = Math.max(strandA * strandA, strandB * strandB * 0.88);
-    const vacuole = tileableValueNoise(wx, wy, 8, 8353);
-    const fine = tileableValueNoise(wx, wy, 14, 8597);
+    const vacuole = tileableValueNoise(wx, wy, 8, 8353 + shift);
+    const fine = tileableValueNoise(wx, wy, 14, 8597 + shift);
 
-    // Transparencia obligatoria (alpha máx ~ 78/255 ≈ 30%) para ver suelo, bestias absorbidas y obstáculos
+    // Transparencia obligatoria (alpha máx ~ 88/255 ≈ 34%) para ver suelo, bestias absorbidas y obstáculos
     if (ridge > 0.54) {
       const k = Math.min(1, (ridge - 0.54) / 0.46);
       const sk = k * k * (3 - 2 * k);
       const specGlint = vacuole > 0.72 && fine > 0.58 ? 0.28 : 0;
       return {
-        r: Math.round(188 + (sk + specGlint) * 44),
-        g: Math.round(98 + (sk + specGlint) * 76),
-        b: Math.round(245 + (sk + specGlint) * 10),
+        r: Math.round(pal.strandBaseR + (sk + specGlint) * pal.strandDeltaR),
+        g: Math.round(pal.strandBaseG + (sk + specGlint) * pal.strandDeltaG),
+        b: Math.round(pal.strandBaseB + (sk + specGlint) * pal.strandDeltaB),
         a: Math.round(14 + sk * 46 + specGlint * 28),
       };
     }
@@ -747,22 +867,30 @@
     if (vacuole < 0.34) {
       const k = (0.34 - vacuole) / 0.34;
       return {
-        r: 42,
-        g: 6,
-        b: 84,
+        r: pal.pocketRgb[0],
+        g: pal.pocketRgb[1],
+        b: pal.pocketRgb[2],
         a: Math.round(k * k * 34),
       };
     }
 
     return {
-      r: 132,
-      g: 46,
-      b: 210,
+      r: pal.ambientRgb[0],
+      g: pal.ambientRgb[1],
+      b: pal.ambientRgb[2],
       a: Math.round(Math.max(0, (fine - 0.45) * 26)),
     };
   }
 
-  function buildVioletSlimeCanvas(createCanvasFn) {
+  function evaluateVioletSlimePixel(nx, ny) {
+    return evaluateSlimePixel(nx, ny, SLIME_PALETTE_VIOLET);
+  }
+
+  function evaluateBlueSlimePixel(nx, ny) {
+    return evaluateSlimePixel(nx, ny, SLIME_PALETTE_BLUE);
+  }
+
+  function buildSlimeCanvasWithEvaluator(evalFn, fallbackFill, createCanvasFn) {
     const size = GREEN_TENTACLE_SKIN_SPEC.slimeTileSize;
     const makeCanvas = typeof createCanvasFn === 'function' ? createCanvasFn : defaultMakeCanvas;
     const c = makeCanvas(size, size);
@@ -777,7 +905,7 @@
         const ny = y / size;
         for (let x = 0; x < size; x++) {
           const nx = x / size;
-          const px = evaluateVioletSlimePixel(nx, ny);
+          const px = evalFn(nx, ny);
           const idx = (y * size + x) * 4;
           data[idx] = px.r;
           data[idx + 1] = px.g;
@@ -789,9 +917,17 @@
       return c;
     }
 
-    ctx.fillStyle = 'rgba(157, 78, 221, 0.16)';
+    ctx.fillStyle = fallbackFill;
     ctx.fillRect(0, 0, size, size);
     return c;
+  }
+
+  function buildVioletSlimeCanvas(createCanvasFn) {
+    return buildSlimeCanvasWithEvaluator(evaluateVioletSlimePixel, 'rgba(157, 78, 221, 0.16)', createCanvasFn);
+  }
+
+  function buildBlueSlimeCanvas(createCanvasFn) {
+    return buildSlimeCanvasWithEvaluator(evaluateBlueSlimePixel, 'rgba(56, 189, 255, 0.16)', createCanvasFn);
   }
 
   function createVioletSlimePattern(ctx, createCanvasFn) {
@@ -801,23 +937,498 @@
     return ctx.createPattern(slimeCanvas, 'repeat');
   }
 
+  function createBlueSlimePattern(ctx, createCanvasFn) {
+    if (!ctx || typeof ctx.createPattern !== 'function') return null;
+    const slimeCanvas = buildBlueSlimeCanvas(createCanvasFn);
+    if (!slimeCanvas) return null;
+    return ctx.createPattern(slimeCanvas, 'repeat');
+  }
+
+  // ========== CADÁVERES COLAPSADOS TEXTURIZADOS (TODAS LAS ESPECIES) ==========
+  const CORPSE_SKIN_SPEC = Object.freeze({
+    variantsPerType: 4,
+    supportedTypes: ['orange', 'fuchsia', 'green', 'violet', 'blue'],
+    orange: Object.freeze({
+      bodyRadius: 11,
+      outerMembraneRadius: 15,
+      spread: 5,
+      dpr: 3,
+      rgb: '255,120,16',
+      fallbackColor: '#c84a06',
+      foldFreq: 5,
+      tearLength: 0.62,
+      tearWidth: 0.28,
+      visceraRgb: [255, 114, 24],
+      innerBileRgb: [255, 212, 82],
+      cavityRgb: [46, 8, 2],
+      membraneRgb: [212, 72, 10],
+      membraneAlpha: 0.48,
+    }),
+    fuchsia: Object.freeze({
+      bodyRadius: 21,
+      outerMembraneRadius: 27,
+      spread: 8,
+      dpr: 2,
+      rgb: '235,0,175',
+      fallbackColor: '#a80080',
+      foldFreq: 6,
+      tearLength: 0.66,
+      tearWidth: 0.27,
+      visceraRgb: [255, 58, 138],
+      innerBileRgb: [255, 168, 92],
+      cavityRgb: [36, 0, 34],
+      membraneRgb: [195, 22, 138],
+      membraneAlpha: 0.46,
+    }),
+    green: Object.freeze({
+      bodyRadius: 80,
+      outerMembraneRadius: 92,
+      spread: 14,
+      dpr: 2,
+      rgb: '0,215,35',
+      fallbackColor: '#127a18',
+      foldFreq: 9,
+      tearLength: 0.72,
+      tearWidth: 0.27,
+      visceraRgb: [148, 245, 36],
+      innerBileRgb: [216, 255, 98],
+      cavityRgb: [10, 24, 4],
+      membraneRgb: [42, 188, 32],
+      membraneAlpha: 0.42,
+    }),
+    violet: Object.freeze({
+      bodyRadius: 41,
+      outerMembraneRadius: 56,
+      spread: 12,
+      dpr: 2,
+      rgb: '157,78,221',
+      fallbackColor: '#48107a',
+      foldFreq: 8,
+      tearLength: 0.70,
+      tearWidth: 0.27,
+      visceraRgb: [214, 96, 255],
+      innerBileRgb: [244, 182, 255],
+      cavityRgb: [14, 0, 28],
+      membraneRgb: [152, 68, 224],
+      membraneAlpha: 0.44,
+    }),
+    blue: Object.freeze({
+      bodyRadius: 26,
+      outerMembraneRadius: 43,
+      spread: 10,
+      dpr: 2,
+      rgb: '30,152,255',
+      fallbackColor: '#0b3896',
+      foldFreq: 7,
+      tearLength: 0.68,
+      tearWidth: 0.28,
+      visceraRgb: [86, 228, 204],
+      innerBileRgb: [176, 255, 96],
+      cavityRgb: [3, 14, 52],
+      membraneRgb: [86, 214, 255],
+      membraneAlpha: 0.46,
+    }),
+  });
+
+  function isSupportedTexturedCorpse(type) {
+    return type === 'orange' || type === 'fuchsia' || type === 'green' || type === 'violet' || type === 'blue';
+  }
+
+  function resolveCorpseType(rawType) {
+    if (rawType === 'fuxia') return 'fuchsia';
+    return isSupportedTexturedCorpse(rawType) ? rawType : 'fuchsia';
+  }
+
+  function getCorpseVariantIndex(corpse) {
+    const count = CORPSE_SKIN_SPEC.variantsPerType;
+    if (!corpse) return 0;
+    if (Number.isFinite(corpse.visualVariant)) {
+      return ((Math.floor(corpse.visualVariant) % count) + count) % count;
+    }
+    return getEnemyVariantIndex(corpse);
+  }
+
+  function pointSegDist2D(px, py, ax, ay, bx, by) {
+    const abx = bx - ax;
+    const aby = by - ay;
+    const apx = px - ax;
+    const apy = py - ay;
+    const abLenSq = abx * abx + aby * aby;
+    if (abLenSq <= 1e-8) return Math.hypot(apx, apy);
+    const t = Math.max(0, Math.min(1, (apx * abx + apy * aby) / abLenSq));
+    return Math.hypot(px - (ax + abx * t), py - (ay + aby * t));
+  }
+
+  function renderBeastCorpsePixels(rawType, variantIndex) {
+    const type = resolveCorpseType(rawType);
+    const liveSpec = resolveSkinSpec(type);
+    const cSpec = CORPSE_SKIN_SPEC[type] || CORPSE_SKIN_SPEC.fuchsia;
+    const variant = ((Math.floor(variantIndex) || 0) % CORPSE_SKIN_SPEC.variantsPerType + CORPSE_SKIN_SPEC.variantsPerType) % CORPSE_SKIN_SPEC.variantsPerType;
+
+    const bodyR = cSpec.bodyRadius;
+    const memR = cSpec.outerMembraneRadius;
+    const dpr = cSpec.dpr || 2;
+    const pad = cSpec.spread + 3;
+    const logicalSpan = (memR + pad) * 2;
+    const sizePx = Math.ceil(logicalSpan * dpr);
+    const centerPx = sizePx * 0.5;
+    const len = sizePx * sizePx;
+
+    const heightBuf = new Float32Array(len);
+    const tearCavBuf = new Float32Array(len);
+    const tearLipBuf = new Float32Array(len);
+    const pitBuf = new Float32Array(len);
+    const rimBuf = new Float32Array(len);
+    const oozeBuf = new Float32Array(len);
+    const bodyRadiusBuf = new Float32Array(len);
+    const memRadiusBuf = new Float32Array(len);
+    const foldBuf = new Float32Array(len);
+
+    const ulcers = generateBeastUlcers(type, bodyR * 0.94, variant);
+    const salt = getSpecSeedOffset(type) + 41000 + variant * 271;
+    const tearSkew = (variant - 1.5) * 0.28;
+    const armUpAng = 0.52 + (variant % 2 === 0 ? 0.14 : -0.08);
+    const armDnAng = -0.58 + (variant % 2 === 1 ? -0.14 : 0.08);
+    const mainLenN = Math.max(0.38, Math.min(0.76, cSpec.tearLength));
+    const tearHalfN = Math.max(0.14, Math.min(0.26, cSpec.tearWidth * 0.72));
+    const rotCos = Math.cos(tearSkew);
+    const rotSin = Math.sin(tearSkew);
+
+    for (let py = 0; py < sizePx; py++) {
+      const ly = (py + 0.5 - centerPx) / dpr;
+      for (let px = 0; px < sizePx; px++) {
+        const lx = (px + 0.5 - centerPx) / dpr;
+        const idx = py * sizePx + px;
+        const dist = Math.hypot(lx, ly);
+        if (dist > memR + pad) continue;
+
+        const ang = Math.atan2(ly, lx);
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+
+        // Silueta colapsada irregular con sesgo direccional hacia +X (dirección de reventón)
+        const lobeLow = valueNoise2D(ca * 2.2 + 4.1, sa * 2.2 + 7.3, salt + 13) - 0.5;
+        const lobeFine = valueNoise2D(ca * 4.6 + 9.4, sa * 4.6 + 2.8, salt + 29) - 0.5;
+        const blowoutStretch = 1 + 0.14 * ca - 0.05 * (1 - ca * ca);
+        const effBodyR = bodyR * Math.max(0.75, blowoutStretch + lobeLow * 0.25 + lobeFine * 0.10);
+
+        // Faldón de membrana rota / bilis exterior alrededor del cadáver colapsado
+        const strandWave =
+          Math.sin(ang * (cSpec.foldFreq + 1) + variant * 1.4 + lobeLow * 2.6) * 0.13 +
+          (valueNoise2D(ca * 4.1 + 1.9, sa * 4.1 + 6.7, salt + 47) - 0.5) * 0.30;
+        const effMemR = Math.max(effBodyR + 1.5, memR * (1 + 0.16 * Math.max(0, ca) + strandWave));
+
+        bodyRadiusBuf[idx] = effBodyR;
+        memRadiusBuf[idx] = effMemR;
+
+        if (dist > effMemR + 1.2) continue;
+
+        const invR = 1 / Math.max(2, bodyR);
+        const nx = lx * invR;
+        const ny = ly * invR;
+        const dNorm = effBodyR > 0 ? dist / effBodyR : 1;
+
+        const wrinkleNoise = valueNoise2D(nx * 3.0 + 5.2, ny * 3.0 + 1.4, salt + 71);
+        const pinch = Math.sin(ang * cSpec.foldFreq + wrinkleNoise * 3.2 + (1 - Math.min(1, dNorm)) * 2.0);
+        foldBuf[idx] = pinch;
+
+        // Perfil desinflado y hundido hacia el centro en lugar de domo tenso vivo
+        const collapsedDome =
+          dNorm < 1
+            ? Math.sin(dNorm * Math.PI) * 0.24 - (1 - dNorm) * (1 - dNorm) * 0.32 + pinch * 0.085 * (1 - dNorm * 0.45)
+            : -0.14;
+
+        const skinH = sampleRugoseSkinHeight(nx, ny, type, variant);
+        const ulc = evaluateUlcerField(lx, ly, ulcers);
+
+        // Herida central orgánica ramificada en Y (con warp suave 2D normalizado, sin dientes de sierra)
+        const tx = nx * rotCos + ny * rotSin;
+        const ty = -nx * rotSin + ny * rotCos;
+        const warpU = (valueNoise2D(tx * 2.3 + 4.1, ty * 2.3 + 8.7, salt + 109) - 0.5) * 0.24;
+        const warpV = (valueNoise2D(tx * 2.6 + 11.3, ty * 2.6 + 2.9, salt + 131) - 0.5) * 0.24;
+        const wx = tx + warpU;
+        const wy = ty + warpV;
+
+        const dStem = pointSegDist2D(wx, wy, -mainLenN * 0.62, 0.02, mainLenN * 0.28, -0.02);
+        const dArmA = pointSegDist2D(
+          wx,
+          wy,
+          mainLenN * 0.16,
+          0.0,
+          mainLenN * 0.16 + Math.cos(armUpAng) * mainLenN * 0.66,
+          Math.sin(armUpAng) * mainLenN * 0.66
+        );
+        const dArmB = pointSegDist2D(
+          wx,
+          wy,
+          mainLenN * 0.14,
+          0.0,
+          mainLenN * 0.14 + Math.cos(armDnAng) * mainLenN * 0.62,
+          Math.sin(armDnAng) * mainLenN * 0.62
+        );
+        const rawWoundDist = Math.min(dStem, Math.min(dArmA * 1.12, dArmB * 1.12));
+        const blowoutWiden = 1 + 0.22 * Math.max(-0.35, Math.min(0.9, wx));
+        const woundMod = 0.88 + 0.26 * valueNoise2D(wx * 3.8 + 6.4, wy * 3.8 + 1.8, salt + 163);
+        const tearU = rawWoundDist / Math.max(0.08, tearHalfN * blowoutWiden * woundMod);
+
+        let tearH = 0;
+        if (tearU < 0.96) {
+          const bowl = 1 - (tearU / 0.96) * (tearU / 0.96);
+          const smoothBowl = bowl * bowl * (3 - 2 * bowl);
+          tearCavBuf[idx] = Math.min(1, smoothBowl * 1.18);
+          tearH -= 0.36 * smoothBowl;
+        }
+        if (tearU >= 0.72 && tearU <= 1.52) {
+          const lipNorm = (tearU - 1.06) / 0.40;
+          const lipBell = Math.max(0, 1 - lipNorm * lipNorm);
+          tearLipBuf[idx] = lipBell * lipBell;
+          tearH += 0.15 * lipBell * lipBell;
+        }
+
+        // Atenuar altura de úlceras dentro de la cavidad reventada para fundirlas naturalmente
+        const ulcDamp = Math.max(0.25, 1 - tearCavBuf[idx] * 0.75);
+        heightBuf[idx] = collapsedDome + skinH * 0.36 + ulc.heightDelta * 0.68 * ulcDamp + tearH;
+        pitBuf[idx] = ulc.pitMask * ulcDamp;
+        rimBuf[idx] = ulc.rimMask * ulcDamp;
+        oozeBuf[idx] = Math.max(ulc.oozeMask, tearCavBuf[idx] * 0.42);
+      }
+    }
+
+    const lxDir = -0.55;
+    const lyDir = -0.62;
+    const lzDir = 0.56;
+    const hx = -0.31;
+    const hy = -0.35;
+    const hz = 0.88;
+
+    const rgba = new Uint8ClampedArray(len * 4);
+    const aaBand = 1.0 / dpr;
+    const corpseBump = Math.min(2.15, liveSpec.bumpStrength * 0.48);
+
+    for (let py = 0; py < sizePx; py++) {
+      const ly = (py + 0.5 - centerPx) / dpr;
+      for (let px = 0; px < sizePx; px++) {
+        const lx = (px + 0.5 - centerPx) / dpr;
+        const idx = py * sizePx + px;
+        const effBodyR = bodyRadiusBuf[idx];
+        const effMemR = memRadiusBuf[idx];
+        if (!effMemR) continue;
+
+        const dist = Math.hypot(lx, ly);
+        if (dist > effMemR + aaBand) continue;
+
+        const outIdx = idx * 4;
+        const vein = valueNoise2D(lx * 0.22 + 3.7, ly * 0.22 + 8.9, salt + 151);
+        const strandMask = 0.45 + 0.55 * (1 - Math.abs(vein * 2 - 1));
+
+        // Zona exterior del cadáver: faldón traslúcido de membrana reventada e icor
+        if (dist > effBodyR) {
+          const memSpan = Math.max(0.5, effMemR - effBodyR);
+          const memT = Math.max(0, Math.min(1, (dist - effBodyR) / memSpan));
+          const edgeFade = dist <= effMemR - aaBand
+            ? 1
+            : Math.max(0, Math.min(1, (effMemR + aaBand - dist) / (aaBand * 2)));
+          const mCol = mixRgb(cSpec.membraneRgb, cSpec.visceraRgb, Math.max(0, (1 - memT) * 0.55));
+          const alpha = edgeFade * Math.pow(1 - memT, 0.9) * strandMask * cSpec.membraneAlpha;
+
+          rgba[outIdx] = Math.max(0, Math.min(255, Math.round(mCol[0])));
+          rgba[outIdx + 1] = Math.max(0, Math.min(255, Math.round(mCol[1])));
+          rgba[outIdx + 2] = Math.max(0, Math.min(255, Math.round(mCol[2])));
+          rgba[outIdx + 3] = Math.max(0, Math.min(255, Math.round(alpha * 255)));
+          continue;
+        }
+
+        const rimFeatherStart = Math.max(0, effBodyR - Math.max(1.4, effBodyR * 0.08));
+        const rimBlend = dist <= rimFeatherStart
+          ? 1
+          : Math.max(0, Math.min(1, (effBodyR - dist) / Math.max(0.6, effBodyR - rimFeatherStart)));
+
+        const hL = px > 0 ? heightBuf[idx - 1] : heightBuf[idx];
+        const hR = px + 1 < sizePx ? heightBuf[idx + 1] : heightBuf[idx];
+        const hU = py > 0 ? heightBuf[idx - sizePx] : heightBuf[idx];
+        const hD = py + 1 < sizePx ? heightBuf[idx + sizePx] : heightBuf[idx];
+
+        const dHdx = (hR - hL) * 0.5 * dpr;
+        const dHdy = (hD - hU) * 0.5 * dpr;
+
+        const dNorm = Math.min(0.99, dist / Math.max(1, effBodyR));
+        const bnx = (lx / effBodyR) * 0.34 - dHdx * corpseBump;
+        const bny = (ly / effBodyR) * 0.34 - dHdy * corpseBump;
+        const bnz = 0.72 + (1 - dNorm) * 0.32;
+        const nLen = Math.hypot(bnx, bny, bnz) || 1;
+        const ux = bnx / nLen;
+        const uy = bny / nLen;
+        const uz = bnz / nLen;
+
+        const diffuse = Math.max(0, ux * lxDir + uy * lyDir + uz * lzDir);
+        const foldVal = Math.max(0, Math.min(1, 0.5 + foldBuf[idx] * 0.45));
+        const skinRaw = Math.max(0, Math.min(1, (heightBuf[idx] + 0.16) * 0.92));
+
+        // Base apagada/necrotizada del cuero desinflado de la especie
+        let col = skinRaw < 0.5
+          ? mixRgb(liveSpec.creviceRgb, liveSpec.midRgb, skinRaw * 1.65)
+          : mixRgb(liveSpec.midRgb, liveSpec.highlightRgb, (skinRaw - 0.5) * 1.15);
+        col = mixRgb(col, liveSpec.bruiseRgb, 0.34 + (1 - foldVal) * 0.24);
+
+        // Labio rasgado de la herida abierta
+        const lip = tearLipBuf[idx];
+        if (lip > 0.02) {
+          col = mixRgb(col, liveSpec.weltRgb, lip * 0.68);
+        }
+
+        // Úlceras colapsadas
+        const rim = rimBuf[idx];
+        if (rim > 0.02) {
+          col = mixRgb(col, liveSpec.weltRgb, rim * 0.55);
+        }
+        const pit = pitBuf[idx];
+        if (pit > 0.02) {
+          col = mixRgb(col, cSpec.cavityRgb, Math.min(1, pit * 0.92));
+          const uOoze = oozeBuf[idx];
+          if (uOoze > 0.02) {
+            col = mixRgb(col, liveSpec.oozeRgb, uOoze * 0.68);
+          }
+        }
+
+        // Cavidad central reventada exponiendo vísceras oscuras y bilis húmeda orgánica
+        const cav = tearCavBuf[idx];
+        if (cav > 0.02) {
+          const viscPattern = valueNoise2D(lx * 0.34 + 7.1, ly * 0.34 + 2.9, salt + 193);
+          const bileBlend = mixRgb(cSpec.visceraRgb, cSpec.innerBileRgb, Math.max(0, (viscPattern - 0.42) * 1.65));
+          const innerCol = mixRgb(cSpec.cavityRgb, bileBlend, 0.22 + 0.48 * (1 - cav * 0.55));
+          col = mixRgb(col, innerCol, Math.min(1, cav * 0.95));
+        }
+
+        const ao = (0.56 + 0.44 * (1 - dNorm * 0.55)) * (1 - pit * 0.34 - cav * 0.38);
+        const light = ao * (0.46 + diffuse * 0.72);
+        col[0] *= light;
+        col[1] *= light;
+        col[2] *= light;
+
+        // Brillo húmedo localizado en bilis/úlceras (sin efecto metalizado)
+        const specDot = Math.max(0, ux * hx + uy * hy + uz * hz);
+        const wetness = 0.08 + lip * 0.20 + cav * 0.34 + oozeBuf[idx] * 0.32;
+        const specAmt = Math.pow(specDot, 14) * wetness;
+        col[0] += liveSpec.specColorRgb[0] * specAmt;
+        col[1] += liveSpec.specColorRgb[1] * specAmt;
+        col[2] += liveSpec.specColorRgb[2] * specAmt;
+
+        // Transición suave entre borde del cadáver y el faldón de membrana traslúcida
+        const outerMemAlpha = strandMask * cSpec.membraneAlpha;
+        const finalAlpha = outerMemAlpha + (0.95 - outerMemAlpha) * rimBlend;
+        rgba[outIdx] = Math.max(0, Math.min(255, Math.round(col[0])));
+        rgba[outIdx + 1] = Math.max(0, Math.min(255, Math.round(col[1])));
+        rgba[outIdx + 2] = Math.max(0, Math.min(255, Math.round(col[2])));
+        rgba[outIdx + 3] = Math.round(finalAlpha * 255);
+      }
+    }
+
+    return {
+      sizePx,
+      logicalSpan,
+      dpr,
+      ulcerCount: ulcers.length,
+      bodyRadius: bodyR,
+      outerRadius: memR,
+      rgba,
+    };
+  }
+
+  function buildBeastCorpseSpriteCanvas(rawType, variantIndex, createCanvasFn) {
+    const type = resolveCorpseType(rawType);
+    const cSpec = CORPSE_SKIN_SPEC[type] || CORPSE_SKIN_SPEC.fuchsia;
+    const makeCanvas = typeof createCanvasFn === 'function' ? createCanvasFn : defaultMakeCanvas;
+
+    const memR = cSpec.outerMembraneRadius;
+    const spread = cSpec.spread;
+    const dpr = cSpec.dpr || 2;
+    const pad = spread + 3;
+    const logicalSize = (memR + pad) * 2;
+    const cx = memR + pad;
+    const cy = memR + pad;
+
+    const off = makeCanvas(Math.ceil(logicalSize * dpr), Math.ceil(logicalSize * dpr));
+    if (!off || typeof off.getContext !== 'function') return null;
+    const octx = off.getContext('2d');
+    if (!octx) return null;
+
+    if (typeof octx.setTransform === 'function') {
+      octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    // 1) Halo tóxico húmedo filtrándose alrededor del cadáver colapsado
+    if (typeof octx.createRadialGradient === 'function') {
+      const grad = octx.createRadialGradient(cx, cy, Math.max(1, cSpec.bodyRadius * 0.45), cx, cy, memR + spread);
+      grad.addColorStop(0, `rgba(${cSpec.rgb},0.22)`);
+      grad.addColorStop(0.55, `rgba(${cSpec.rgb},0.08)`);
+      grad.addColorStop(1, `rgba(${cSpec.rgb},0)`);
+      octx.fillStyle = grad;
+      octx.beginPath();
+      octx.arc(cx, cy, memR + spread, 0, Math.PI * 2);
+      octx.fill();
+    }
+
+    // 2) Cadáver colapsado procedural con pliegues desinflados, fisura reventada y úlceras rotas
+    const corpsePix = renderBeastCorpsePixels(type, variantIndex);
+    const skinCanvas = makeCanvas(corpsePix.sizePx, corpsePix.sizePx);
+    const skinCtx = skinCanvas && typeof skinCanvas.getContext === 'function' ? skinCanvas.getContext('2d') : null;
+
+    if (
+      skinCtx &&
+      typeof skinCtx.createImageData === 'function' &&
+      typeof skinCtx.putImageData === 'function' &&
+      typeof octx.drawImage === 'function'
+    ) {
+      const img = skinCtx.createImageData(corpsePix.sizePx, corpsePix.sizePx);
+      img.data.set(corpsePix.rgba);
+      skinCtx.putImageData(img, 0, 0);
+
+      const halfSpan = corpsePix.logicalSpan * 0.5;
+      octx.drawImage(skinCanvas, cx - halfSpan, cy - halfSpan, corpsePix.logicalSpan, corpsePix.logicalSpan);
+    } else {
+      octx.fillStyle = cSpec.fallbackColor;
+      octx.beginPath();
+      octx.arc(cx, cy, cSpec.bodyRadius, 0, Math.PI * 2);
+      octx.fill();
+    }
+
+    return {
+      canvas: off,
+      half: memR + pad,
+      radius: cSpec.bodyRadius,
+      outerRadius: memR,
+      variant: ((Math.floor(variantIndex) || 0) % CORPSE_SKIN_SPEC.variantsPerType + CORPSE_SKIN_SPEC.variantsPerType) % CORPSE_SKIN_SPEC.variantsPerType,
+      ulcerCount: corpsePix.ulcerCount,
+    };
+  }
+
   const exported = {
     BEAST_SKIN_SPEC,
+    CORPSE_SKIN_SPEC,
     GREEN_TENTACLE_SKIN_SPEC,
+    BLUE_TENTACLE_SKIN_SPEC,
     isSupportedTexturedBeast,
+    isSupportedTexturedCorpse,
     hash2D,
     tileableValueNoise,
     valueNoise2D,
     getEnemyVariantIndex,
+    getCorpseVariantIndex,
     sampleRugoseSkinHeight,
     generateBeastUlcers,
     evaluateUlcerField,
     renderBeastDiskPixels,
+    renderBeastCorpsePixels,
     buildBeastSpriteCanvas,
+    buildBeastCorpseSpriteCanvas,
     buildGreenTentacleSegmentSprite,
+    buildBlueTentacleSegmentSprite,
     evaluateVioletSlimePixel,
+    evaluateBlueSlimePixel,
     buildVioletSlimeCanvas,
+    buildBlueSlimeCanvas,
     createVioletSlimePattern,
+    createBlueSlimePattern,
   };
 
   root.BEAST_TEXTURES = exported;
