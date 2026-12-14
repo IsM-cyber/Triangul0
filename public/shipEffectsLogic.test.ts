@@ -11,6 +11,10 @@ function loadShipEffects() {
   const sandbox: Record<string, unknown> = {
     Math,
     Number,
+    Set,
+    Map,
+    Array,
+    Object,
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
@@ -133,6 +137,38 @@ function loadShipEffects() {
       deltaTime: number
     ) => unknown;
     resolveShipAudioMode: (state: Record<string, unknown>) => 'idle' | 'move' | 'none';
+    EXO_SPAWN_SPEC: {
+      exoClearancePx: number;
+      playerPathRadiusPx: number;
+      bfsStepPx: number;
+      dockTriggerRadiusPx: number;
+    };
+    isPointClearForExoShip: (
+      x: number,
+      y: number,
+      obstacles: Array<Record<string, unknown>>,
+      clearance?: number,
+      options?: { includeBlack?: boolean; includeDestructible?: boolean; includeSlow?: boolean }
+    ) => boolean;
+    isSegmentClearForExoPath: (
+      ax: number,
+      ay: number,
+      bx: number,
+      by: number,
+      obstacles: Array<Record<string, unknown>>,
+      pad?: number,
+      options?: { includeBlack?: boolean; includeDestructible?: boolean; includeSlow?: boolean }
+    ) => boolean;
+    findAccessibleExoSpawnPoint: (params: {
+      playerX: number;
+      playerY: number;
+      targetPoint?: { x: number; y: number };
+      obstacles: Array<Record<string, unknown>>;
+      bounds?: { minX: number; maxX: number; minY: number; maxY: number };
+      clearance?: number;
+      playerRadius?: number;
+      stepPx?: number;
+    }) => { x: number; y: number; pass: string } | null;
   };
 }
 
@@ -1107,4 +1143,200 @@ test('Black Turbo syncs duration with turbo_on audio, ignores manual pause stops
   assert.equal(played.some((p) => p.name === 'energy_recharge'), true);
   assert.ok(particles.length > 0);
 });
+
+test('findAccessibleExoSpawnPoint never lands on giant black blocks or crosses thin black walls and handles slow zones', () => {
+  const logic = loadShipEffects();
+
+  // Case 1: Target sits inside a giant 220x220 scaled black block; must pick reachable clear spot outside it
+  const giantBlack = {
+    x: 980,
+    y: 900,
+    width: 220,
+    height: 220,
+    left: 870,
+    right: 1090,
+    top: 790,
+    bottom: 1010,
+    isBlack: true,
+    isDestructible: false,
+  };
+  const chosen1 = logic.findAccessibleExoSpawnPoint({
+    playerX: 780,
+    playerY: 900,
+    targetPoint: { x: 980, y: 900 },
+    obstacles: [giantBlack],
+    bounds: { minX: 600, maxX: 1200, minY: 600, maxY: 1200 },
+  });
+  assert.ok(chosen1, 'expected reachable spawn point outside giant black block');
+  assert.equal(
+    logic.isPointClearForExoShip(chosen1!.x, chosen1!.y, [giantBlack], 14, { includeBlack: true }),
+    true,
+    'spawn must remain >= 14px clear of giant black block'
+  );
+  assert.ok(
+    Math.hypot(chosen1!.x - 980, chosen1!.y - 900) > 100,
+    'spawn sits cleanly outside the 220x220 black block rather than near its blocked center'
+  );
+
+  // Case 2: Thin 14px black wall sealing an enclosed chamber (a 40px jump would tunnel across it!)
+  const sealedRoomWalls = [
+    { x: 900, y: 780, width: 220, height: 14, left: 790, right: 1010, top: 773, bottom: 787, isBlack: true },
+    { x: 900, y: 1020, width: 220, height: 14, left: 790, right: 1010, top: 1013, bottom: 1027, isBlack: true },
+    { x: 790, y: 900, width: 14, height: 240, left: 783, right: 797, top: 780, bottom: 1020, isBlack: true },
+    { x: 1010, y: 900, width: 14, height: 240, left: 1003, right: 1017, top: 780, bottom: 1020, isBlack: true },
+  ];
+  // Target is on the far side of the eastern 14px black wall (x=1080)
+  const chosen2 = logic.findAccessibleExoSpawnPoint({
+    playerX: 880,
+    playerY: 900,
+    targetPoint: { x: 1080, y: 900 },
+    obstacles: sealedRoomWalls,
+    bounds: { minX: 600, maxX: 1200, minY: 600, maxY: 1200 },
+  });
+  assert.ok(chosen2);
+  assert.ok(
+    chosen2!.x > 797 + 8 && chosen2!.x < 1003 - 8 && chosen2!.y > 787 + 8 && chosen2!.y < 1013 - 8,
+    `exo-ship must stay inside player chamber instead of jumping 14px black wall (got ${chosen2!.x},${chosen2!.y})`
+  );
+
+  // Case 3: Huge slow zone bordering a black block — never fall back onto the black block!
+  const blackAndSlow = [
+    { x: 960, y: 900, width: 60, height: 120, left: 930, right: 990, top: 840, bottom: 960, isBlack: true },
+    { x: 860, y: 900, width: 140, height: 200, left: 790, right: 930, top: 800, bottom: 1000, isSlow: true },
+  ];
+  const chosen3 = logic.findAccessibleExoSpawnPoint({
+    playerX: 860,
+    playerY: 900,
+    targetPoint: { x: 950, y: 900 },
+    obstacles: blackAndSlow,
+    bounds: { minX: 600, maxX: 1200, minY: 600, maxY: 1200 },
+  });
+  assert.ok(chosen3);
+  assert.equal(
+    logic.isPointClearForExoShip(chosen3!.x, chosen3!.y, blackAndSlow, 14, { includeBlack: true, includeDestructible: false }),
+    true,
+    'slow zone adjacency never pushes exo-ship into neighboring black block'
+  );
+
+  // Case 4: Entire space inside player hull is covered by black block -> returns null rather than spawning inside black block
+  const crushed = [{ x: 900, y: 900, width: 400, height: 400, left: 700, right: 1100, top: 700, bottom: 1100, isBlack: true }];
+  assert.equal(
+    logic.findAccessibleExoSpawnPoint({
+      playerX: 900,
+      playerY: 900,
+      targetPoint: { x: 900, y: 900 },
+      obstacles: crushed,
+      bounds: { minX: 600, maxX: 1200, minY: 600, maxY: 1200 },
+    }),
+    null
+  );
+});
+
+test('detectIsolation, triggerBubbleEvent, and ensureActiveExitTriangleAccessible keep exitTriangle clear of black blocks in VM', () => {
+  const homeBaseCode = fs.readFileSync(path.resolve(process.cwd(), 'public/homeBaseLogic.js'), 'utf8');
+  const collisionCode = fs.readFileSync(path.resolve(process.cwd(), 'public/collisionSystem.js'), 'utf8');
+  const obstacleGridCode = fs.readFileSync(path.resolve(process.cwd(), 'public/obstacleGrid.js'), 'utf8');
+  const gameFunctionsCode = fs.readFileSync(path.resolve(process.cwd(), 'public/gameFunctions.js'), 'utf8');
+
+  const regionMap = new Map<string, { x: number; y: number }>([['1,1', { x: 1, y: 1 }]]);
+  const gameState: Record<string, unknown> = {
+    gameStarted: true,
+    gameActive: true,
+    blackTurboActive: false,
+    exitTriangle: null,
+    playerX: 840,
+    playerY: 900,
+    obstacles: [] as Array<Record<string, unknown>>,
+    enemies: [],
+    destroyedBricks: new Set(),
+    restoredRubbleBricks: new Set(),
+  };
+
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Set,
+    Map,
+    Array,
+    Object,
+    console,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    REGION_WIDTH: 600,
+    REGION_HEIGHT: 600,
+    MAX_LIVES: 99,
+    USE_CANVAS_RENDER: true,
+    regionState: { loadedRegions: regionMap },
+    worldContainer: { appendChild: () => {}, contains: () => false },
+    SOUND_SYSTEM: { play: () => null, stop: () => {}, stopSource: () => {} },
+    CANVAS_RENDER: { canvas: {} },
+    WEAPON_SYSTEM: { RIFLE: {}, SHOTGUN: {}, MACHINEGUN: {}, SNIPER: {}, BAZOOKA: {}, MINIGUN: {} },
+    COLOR_SYSTEM: { MAX_LEVEL: 10 },
+    gameState,
+    document: {
+      createElement: () => ({ className: '', style: { cssText: '', left: '', top: '', display: '' }, remove: () => {} }),
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${logicCode};\n${homeBaseCode};\n${collisionCode};\n${obstacleGridCode};\n${gameFunctionsCode};\nthis.__GRID = obstacleGrid;`,
+    sandbox
+  );
+
+  const addObs = (obs: Record<string, unknown>) => {
+    (gameState.obstacles as Array<Record<string, unknown>>).push(obs);
+    (sandbox.__GRID as { addObstacle: (o: Record<string, unknown>) => void }).addObstacle(obs);
+  };
+
+  // Enclose an accessible compartment inside region 1,1 (x in [760..1040], y in [780..1020])
+  // with thin 16px black walls AND a central 120x120 black pillar inside the eastern side
+  addObs({ x: 900, y: 780, width: 320, height: 16, left: 740, right: 1060, top: 772, bottom: 788, isBlack: true });
+  addObs({ x: 900, y: 1020, width: 320, height: 16, left: 740, right: 1060, top: 1012, bottom: 1028, isBlack: true });
+  addObs({ x: 750, y: 900, width: 16, height: 260, left: 742, right: 758, top: 770, bottom: 1030, isBlack: true });
+  addObs({ x: 1050, y: 900, width: 16, height: 260, left: 1042, right: 1058, top: 770, bottom: 1030, isBlack: true });
+  addObs({ x: 960, y: 900, width: 120, height: 120, left: 900, right: 1020, top: 840, bottom: 960, isBlack: true });
+
+  const fnDetectIsolation = sandbox.detectIsolation as () => void;
+  const fnEnsureActive = sandbox.ensureActiveExitTriangleAccessible as () => void;
+  const fnTrigger = sandbox.triggerBubbleEvent as (p: { x: number; y: number }) => void;
+  const exoLogic = sandbox.SHIP_EFFECTS_LOGIC as ReturnType<typeof loadShipEffects>;
+
+  fnDetectIsolation();
+  const et = gameState.exitTriangle as { x: number; y: number } | null;
+  assert.ok(et, 'detectIsolation spawned accessible exitTriangle');
+  assert.equal(
+    exoLogic.isPointClearForExoShip(et!.x, et!.y, gameState.obstacles as Array<Record<string, unknown>>, 14, { includeBlack: true }),
+    true,
+    'spawned exitTriangle must have >= 14px clearance from every black block'
+  );
+  assert.ok(
+    et!.x > 758 && et!.x < 1042 && et!.y > 788 && et!.y < 1012,
+    'spawned exitTriangle stays inside enclosed reachable compartment'
+  );
+
+  // Now drop a new black block directly on top of the spawned exitTriangle -> safeguard must relocate it safely!
+  addObs({ x: et!.x, y: et!.y, width: 44, height: 44, left: et!.x - 22, right: et!.x + 22, top: et!.y - 22, bottom: et!.y + 22, isBlack: true });
+  fnEnsureActive();
+  const relocated = gameState.exitTriangle as { x: number; y: number } | null;
+  assert.ok(relocated, 'exitTriangle relocated instead of remaining trapped under black block');
+  assert.equal(
+    exoLogic.isPointClearForExoShip(relocated!.x, relocated!.y, gameState.obstacles as Array<Record<string, unknown>>, 8, { includeBlack: true }),
+    true,
+    'relocated exitTriangle is completely clear of the new black block'
+  );
+
+  // Verify direct triggerBubbleEvent refuses to spawn ON a huge black block even when targeted right at its center
+  gameState.exitTriangle = null;
+  fnTrigger({ x: 960, y: 900 });
+  const etDirect = gameState.exitTriangle as { x: number; y: number } | null;
+  assert.ok(etDirect);
+  assert.equal(
+    exoLogic.isPointClearForExoShip(etDirect!.x, etDirect!.y, gameState.obstacles as Array<Record<string, unknown>>, 14, { includeBlack: true }),
+    true,
+    'direct triggerBubbleEvent targeting black block center moves spawn to nearest reachable open spot'
+  );
+});
+
 

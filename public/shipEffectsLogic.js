@@ -718,10 +718,413 @@
         return state;
     }
 
+    const EXO_SPAWN_SPEC = Object.freeze({
+        exoClearancePx: 14,
+        playerPathRadiusPx: 8,
+        bfsStepPx: 20,
+        dockTriggerRadiusPx: 30,
+        maxSearchNodes: 6500,
+    });
+
+    function resolveObstacleBounds(obstacle) {
+        if (!obstacle) return null;
+        if (
+            Number.isFinite(obstacle.left) &&
+            Number.isFinite(obstacle.top) &&
+            Number.isFinite(obstacle.right) &&
+            Number.isFinite(obstacle.bottom)
+        ) {
+            return {
+                left: obstacle.left,
+                top: obstacle.top,
+                right: obstacle.right,
+                bottom: obstacle.bottom,
+            };
+        }
+        if (
+            Number.isFinite(obstacle.x) &&
+            Number.isFinite(obstacle.y) &&
+            Number.isFinite(obstacle.width) &&
+            Number.isFinite(obstacle.height)
+        ) {
+            const hw = obstacle.width * 0.5;
+            const hh = obstacle.height * 0.5;
+            return {
+                left: obstacle.x - hw,
+                top: obstacle.y - hh,
+                right: obstacle.x + hw,
+                bottom: obstacle.y + hh,
+            };
+        }
+        return null;
+    }
+
+    function matchesObstacleFilter(obstacle, options = {}) {
+        if (!obstacle) return false;
+        const includeBlack = options.includeBlack !== false;
+        const includeDestructible = options.includeDestructible !== false;
+        const includeSlow = options.includeSlow === true;
+        if (includeBlack && obstacle.isBlack) return true;
+        if (includeDestructible && (obstacle.isDestructible || obstacle.isBrick)) return true;
+        if (includeSlow && obstacle.isSlow) return true;
+        return false;
+    }
+
+    function isPointClearForExoShip(x, y, obstacles, clearance = EXO_SPAWN_SPEC.exoClearancePx, options = {}) {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+        if (!Array.isArray(obstacles) || obstacles.length === 0) return true;
+        const pad = Number.isFinite(clearance) && clearance >= 0 ? clearance : EXO_SPAWN_SPEC.exoClearancePx;
+        for (let i = 0; i < obstacles.length; i++) {
+            const obs = obstacles[i];
+            if (!matchesObstacleFilter(obs, options)) continue;
+            const b = resolveObstacleBounds(obs);
+            if (!b) continue;
+            if (x + pad >= b.left && x - pad <= b.right && y + pad >= b.top && y - pad <= b.bottom) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    function segmentIntersectsExpandedBounds(ax, ay, bx, by, bounds, pad = 0) {
+        if (!bounds) return false;
+        const minX = bounds.left - pad;
+        const maxX = bounds.right + pad;
+        const minY = bounds.top - pad;
+        const maxY = bounds.bottom + pad;
+        const dx = bx - ax;
+        const dy = by - ay;
+        let tEnter = 0;
+        let tExit = 1;
+
+        if (dx === 0) {
+            if (ax < minX || ax > maxX) return false;
+        } else {
+            let t1 = (minX - ax) / dx;
+            let t2 = (maxX - ax) / dx;
+            if (t1 > t2) {
+                const tmp = t1;
+                t1 = t2;
+                t2 = tmp;
+            }
+            if (t1 > tEnter) tEnter = t1;
+            if (t2 < tExit) tExit = t2;
+            if (tEnter > tExit) return false;
+        }
+
+        if (dy === 0) {
+            if (ay < minY || ay > maxY) return false;
+        } else {
+            let t1 = (minY - ay) / dy;
+            let t2 = (maxY - ay) / dy;
+            if (t1 > t2) {
+                const tmp = t1;
+                t1 = t2;
+                t2 = tmp;
+            }
+            if (t1 > tEnter) tEnter = t1;
+            if (t2 < tExit) tExit = t2;
+            if (tEnter > tExit) return false;
+        }
+
+        return tExit >= 0 && tEnter <= 1;
+    }
+
+    function isSegmentClearForExoPath(ax, ay, bx, by, obstacles, pad = EXO_SPAWN_SPEC.playerPathRadiusPx, options = {}) {
+        if (![ax, ay, bx, by].every(Number.isFinite)) return false;
+        if (!Array.isArray(obstacles) || obstacles.length === 0) return true;
+        const p = Number.isFinite(pad) && pad >= 0 ? pad : EXO_SPAWN_SPEC.playerPathRadiusPx;
+        for (let i = 0; i < obstacles.length; i++) {
+            const obs = obstacles[i];
+            if (!matchesObstacleFilter(obs, options)) continue;
+            const b = resolveObstacleBounds(obs);
+            if (!b) continue;
+            if (segmentIntersectsExpandedBounds(ax, ay, bx, by, b, p)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    function buildLocalObstacleSpatialIndex(obstacles, cellSize = 60) {
+        const grid = new Map();
+        const boundsList = [];
+        const len = Array.isArray(obstacles) ? obstacles.length : 0;
+        for (let i = 0; i < len; i++) {
+            const obs = obstacles[i];
+            if (!obs || (!obs.isBlack && !obs.isDestructible && !obs.isBrick && !obs.isSlow)) continue;
+            const b = resolveObstacleBounds(obs);
+            if (!b) continue;
+            const entry = { obs, b, mark: 0 };
+            boundsList.push(entry);
+            const cMinX = Math.floor(b.left / cellSize);
+            const cMaxX = Math.floor(b.right / cellSize);
+            const cMinY = Math.floor(b.top / cellSize);
+            const cMaxY = Math.floor(b.bottom / cellSize);
+            for (let cx = cMinX; cx <= cMaxX; cx++) {
+                for (let cy = cMinY; cy <= cMaxY; cy++) {
+                    const key = `${cx},${cy}`;
+                    let arr = grid.get(key);
+                    if (!arr) {
+                        arr = [];
+                        grid.set(key, arr);
+                    }
+                    arr.push(entry);
+                }
+            }
+        }
+        let stamp = 0;
+        const out = [];
+        return {
+            queryRect(minX, minY, maxX, maxY) {
+                stamp++;
+                out.length = 0;
+                const cMinX = Math.floor(minX / cellSize);
+                const cMaxX = Math.floor(maxX / cellSize);
+                const cMinY = Math.floor(minY / cellSize);
+                const cMaxY = Math.floor(maxY / cellSize);
+                for (let cx = cMinX; cx <= cMaxX; cx++) {
+                    for (let cy = cMinY; cy <= cMaxY; cy++) {
+                        const arr = grid.get(`${cx},${cy}`);
+                        if (!arr) continue;
+                        for (let i = 0; i < arr.length; i++) {
+                            const entry = arr[i];
+                            if (entry.mark !== stamp) {
+                                entry.mark = stamp;
+                                out.push(entry);
+                            }
+                        }
+                    }
+                }
+                return out;
+            },
+        };
+    }
+
+    function runExoReachabilitySearch(startX, startY, targetX, targetY, spatialIndex, config) {
+        const {
+            stepPx,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            maxNodes,
+            includeDestructibleInPath,
+            playerRadius,
+            exoClearance,
+        } = config;
+
+        const visited = new Set();
+        const queue = [];
+
+        const pushSeed = (sx, sy) => {
+            if (sx < minX || sx > maxX || sy < minY || sy > maxY) return;
+            const key = `${Math.round(sx / stepPx)},${Math.round(sy / stepPx)}`;
+            if (visited.has(key)) return;
+            visited.add(key);
+            queue.push([sx, sy]);
+        };
+
+        pushSeed(startX, startY);
+        // If player stands tight against a wall, also seed nearest half-step offsets that don't cross walls
+        const seedOffsets = [
+            [stepPx * 0.5, 0], [-stepPx * 0.5, 0],
+            [0, stepPx * 0.5], [0, -stepPx * 0.5],
+        ];
+        for (let i = 0; i < seedOffsets.length; i++) {
+            const ox = startX + seedOffsets[i][0];
+            const oy = startY + seedOffsets[i][1];
+            if (ox < minX || ox > maxX || oy < minY || oy > maxY) continue;
+            const nearby = spatialIndex.queryRect(
+                Math.min(startX, ox) - playerRadius,
+                Math.min(startY, oy) - playerRadius,
+                Math.max(startX, ox) + playerRadius,
+                Math.max(startY, oy) + playerRadius
+            );
+            let blocked = false;
+            for (let j = 0; j < nearby.length; j++) {
+                const { obs, b } = nearby[j];
+                if (!obs.isBlack && !(includeDestructibleInPath && (obs.isDestructible || obs.isBrick))) continue;
+                if (segmentIntersectsExpandedBounds(startX, startY, ox, oy, b, playerRadius)) {
+                    blocked = true;
+                    break;
+                }
+            }
+            if (!blocked) pushSeed(ox, oy);
+        }
+
+        let bestTier1 = null; // Clear of black + destructible (exoClearance) AND clear of slow
+        let bestTier2 = null; // Clear of black + destructible (exoClearance), may touch slow
+        let bestTier3 = null; // Clear of black (exoClearance) + brick tight (playerRadius)
+        let bestTier4 = null; // Clear of black (exoClearance) if brick clearance isn't available
+        let bestTier5 = null; // Narrow corridor fallback: clear of black at playerRadius (never overlaps black)
+
+        const evaluateCandidate = (cx, cy) => {
+            const pad = exoClearance;
+            const nearby = spatialIndex.queryRect(cx - pad, cy - pad, cx + pad, cy + pad);
+            let hitBlackTight = false;
+            let hitBlackWide = false;
+            let hitBrickTight = false;
+            let hitBrickWide = false;
+            let hitSlow = false;
+
+            for (let i = 0; i < nearby.length; i++) {
+                const { obs, b } = nearby[i];
+                const overlapsWide = cx + pad >= b.left && cx - pad <= b.right && cy + pad >= b.top && cy - pad <= b.bottom;
+                if (!overlapsWide) continue;
+                const overlapsTight =
+                    cx + playerRadius >= b.left &&
+                    cx - playerRadius <= b.right &&
+                    cy + playerRadius >= b.top &&
+                    cy - playerRadius <= b.bottom;
+
+                if (obs.isBlack) {
+                    hitBlackWide = true;
+                    if (overlapsTight) hitBlackTight = true;
+                } else if (obs.isDestructible || obs.isBrick) {
+                    hitBrickWide = true;
+                    if (overlapsTight) hitBrickTight = true;
+                } else if (obs.isSlow) {
+                    hitSlow = true;
+                }
+            }
+
+            if (hitBlackTight) return; // Never place exo-ship where its center or player hull touches a black block
+
+            const dTargetSq = (cx - targetX) * (cx - targetX) + (cy - targetY) * (cy - targetY);
+            const dPlayerSq = (cx - startX) * (cx - startX) + (cy - startY) * (cy - startY);
+
+            if (!hitBlackWide && !hitBrickWide && !hitSlow) {
+                if (!bestTier1 || dTargetSq < bestTier1.dTargetSq || (dTargetSq === bestTier1.dTargetSq && dPlayerSq > bestTier1.dPlayerSq)) {
+                    bestTier1 = { x: cx, y: cy, dTargetSq, dPlayerSq };
+                }
+            } else if (!hitBlackWide && !hitBrickWide) {
+                if (!bestTier2 || dTargetSq < bestTier2.dTargetSq || (dTargetSq === bestTier2.dTargetSq && dPlayerSq > bestTier2.dPlayerSq)) {
+                    bestTier2 = { x: cx, y: cy, dTargetSq, dPlayerSq };
+                }
+            } else if (!hitBlackWide && !hitBrickTight) {
+                if (!bestTier3 || dTargetSq < bestTier3.dTargetSq) {
+                    bestTier3 = { x: cx, y: cy, dTargetSq, dPlayerSq };
+                }
+            } else if (!hitBlackWide) {
+                if (!bestTier4 || dTargetSq < bestTier4.dTargetSq) {
+                    bestTier4 = { x: cx, y: cy, dTargetSq, dPlayerSq };
+                }
+            } else if (!hitBrickTight) {
+                if (!bestTier5 || dTargetSq < bestTier5.dTargetSq || (dTargetSq === bestTier5.dTargetSq && dPlayerSq > bestTier5.dPlayerSq)) {
+                    bestTier5 = { x: cx, y: cy, dTargetSq, dPlayerSq };
+                }
+            }
+        };
+
+        let head = 0;
+        const dirs = [
+            [stepPx, 0], [-stepPx, 0],
+            [0, stepPx], [0, -stepPx],
+        ];
+
+        while (head < queue.length && head < maxNodes) {
+            const [cx, cy] = queue[head++];
+            evaluateCandidate(cx, cy);
+
+            for (let d = 0; d < dirs.length; d++) {
+                const nx = cx + dirs[d][0];
+                const ny = cy + dirs[d][1];
+                if (nx < minX || nx > maxX || ny < minY || ny > maxY) continue;
+                const key = `${Math.round(nx / stepPx)},${Math.round(ny / stepPx)}`;
+                if (visited.has(key)) continue;
+
+                const nearby = spatialIndex.queryRect(
+                    Math.min(cx, nx) - playerRadius,
+                    Math.min(cy, ny) - playerRadius,
+                    Math.max(cx, nx) + playerRadius,
+                    Math.max(cy, ny) + playerRadius
+                );
+                let edgeBlocked = false;
+                for (let i = 0; i < nearby.length; i++) {
+                    const { obs, b } = nearby[i];
+                    if (!obs.isBlack && !(includeDestructibleInPath && (obs.isDestructible || obs.isBrick))) continue;
+                    if (segmentIntersectsExpandedBounds(cx, cy, nx, ny, b, playerRadius)) {
+                        edgeBlocked = true;
+                        break;
+                    }
+                }
+                if (!edgeBlocked) {
+                    visited.add(key);
+                    queue.push([nx, ny]);
+                }
+            }
+        }
+
+        return bestTier1 || bestTier2 || bestTier3 || bestTier4 || bestTier5 || null;
+    }
+
+    function findAccessibleExoSpawnPoint(params = {}) {
+        const playerX = Number.isFinite(params.playerX) ? params.playerX : 0;
+        const playerY = Number.isFinite(params.playerY) ? params.playerY : 0;
+        const target = params.targetPoint || { x: playerX, y: playerY };
+        const targetX = Number.isFinite(target.x) ? target.x : playerX;
+        const targetY = Number.isFinite(target.y) ? target.y : playerY;
+        const obstacles = Array.isArray(params.obstacles) ? params.obstacles : [];
+        const stepPx = Number.isFinite(params.stepPx) && params.stepPx >= 8 ? params.stepPx : EXO_SPAWN_SPEC.bfsStepPx;
+        const playerRadius = Number.isFinite(params.playerRadius) && params.playerRadius >= 1
+            ? params.playerRadius
+            : EXO_SPAWN_SPEC.playerPathRadiusPx;
+        const exoClearance = Number.isFinite(params.clearance) && params.clearance >= 1
+            ? params.clearance
+            : EXO_SPAWN_SPEC.exoClearancePx;
+        const maxNodes = Number.isFinite(params.maxNodes) && params.maxNodes > 0
+            ? params.maxNodes
+            : EXO_SPAWN_SPEC.maxSearchNodes;
+
+        const bounds = params.bounds || {};
+        const minX = Number.isFinite(bounds.minX) ? bounds.minX : Math.min(playerX, targetX) - 1800;
+        const maxX = Number.isFinite(bounds.maxX) ? bounds.maxX : Math.max(playerX, targetX) + 1800;
+        const minY = Number.isFinite(bounds.minY) ? bounds.minY : Math.min(playerY, targetY) - 1800;
+        const maxY = Number.isFinite(bounds.maxY) ? bounds.maxY : Math.max(playerY, targetY) + 1800;
+
+        const spatialIndex = buildLocalObstacleSpatialIndex(obstacles, 60);
+
+        // Pass 1: strictly reachable without crossing either black blocks or destructible brick walls
+        const passStrict = runExoReachabilitySearch(playerX, playerY, targetX, targetY, spatialIndex, {
+            stepPx,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            maxNodes,
+            includeDestructibleInPath: true,
+            playerRadius,
+            exoClearance,
+        });
+        if (passStrict) {
+            return { x: passStrict.x, y: passStrict.y, pass: 'strict' };
+        }
+
+        // Pass 2: if breakable bricks surround the player, allow crossing bricks while STILL strictly blocking isBlack
+        const passBlackOnly = runExoReachabilitySearch(playerX, playerY, targetX, targetY, spatialIndex, {
+            stepPx,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            maxNodes,
+            includeDestructibleInPath: false,
+            playerRadius,
+            exoClearance,
+        });
+        if (passBlackOnly) {
+            return { x: passBlackOnly.x, y: passBlackOnly.y, pass: 'blackOnly' };
+        }
+
+        return null;
+    }
+
     return {
         SHIP_EFFECTS_SPEC,
         SHIP_HULL_SPEC,
         EXO_BOOSTER_SPEC,
+        EXO_SPAWN_SPEC,
         computeShipLocalMove,
         computeDirectionalTrails,
         computeIdleHoverOffset,
@@ -736,5 +1139,10 @@
         createDetachedExoShipState,
         stepDetachedExoShipState,
         resolveShipAudioMode,
+        resolveObstacleBounds,
+        isPointClearForExoShip,
+        segmentIntersectsExpandedBounds,
+        isSegmentClearForExoPath,
+        findAccessibleExoSpawnPoint,
     };
 });

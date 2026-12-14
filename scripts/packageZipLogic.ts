@@ -10,6 +10,7 @@ export const ZIP_EXCLUDED_DIRS = new Set([
   '.git',
   'build',
   'coverage',
+  'marine-preview',
 ]);
 
 export const REQUIRED_ZIP_ENTRIES = [
@@ -20,6 +21,7 @@ export const REQUIRED_ZIP_ENTRIES = [
   'src/App.tsx',
   'tabla-maestra/index.html',
   'mapa-codigo/index.html',
+  'multijugador/index.html',
 ] as const;
 
 export function normalizeZipEntryPath(relativePath: string): string {

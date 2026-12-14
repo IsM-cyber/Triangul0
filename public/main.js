@@ -584,6 +584,9 @@
                             if (typeof detectIsolation === 'function') {
                                 detectIsolation();
                             }
+                            if (typeof ensureActiveExitTriangleAccessible === 'function') {
+                                ensureActiveExitTriangleAccessible();
+                            }
                         }
 
                         if (shouldCreateGreenEnemy() && gameState.greenEnemiesCount === 0) {

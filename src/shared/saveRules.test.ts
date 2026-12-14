@@ -1904,28 +1904,35 @@ test('orange (-3) and fuchsia (-7) player collisions deal exact damage and activ
     activeCorpses: Array<{ variant: string; impactAngle: number; transformedEnemy: { className: string; removed?: boolean } }>;
   };
 
-  // 1) Collide with orange beast: -3 HP + organic explosion/stains + sound + removal
+  // 1) Collide with orange beast: -3 HP + organic explosion/stains + orange corpse & splash particles + sound + removal
   updateEnemies(0.016);
   assert.equal(gameState.playerLives, 96);
   assert.equal(gameState.enemies.includes(orange), false);
+  assert.equal(orange.deadClass, 'orange');
+  assert.equal(DIRECTED_CORPSE_SYSTEM.activeCorpses.length, 1);
+  assert.equal(DIRECTED_CORPSE_SYSTEM.activeCorpses[0].variant, 'orange');
+  assert.equal(DIRECTED_CORPSE_SYSTEM.activeCorpses[0].transformedEnemy.className, 'enemy dead-orange');
+  assert.equal(Boolean(DIRECTED_CORPSE_SYSTEM.activeCorpses[0].transformedEnemy.removed), false);
+  assert.ok(spawnedParticles.length > 0, 'orange collision must emit directed splash particles');
   assert.equal(playedSounds.includes('organic_explosion'), true);
   assert.equal(worldChildren.some((n) => n.className === 'organic-shockwave'), true);
   assert.ok(gameState.stains.some((s) => s.type === 'orange'));
 
   // 2) Move player to collide with fuchsia beast: -7 HP (96 -> 89) + directed corpse activated (NOT removed!)
   playedSounds.length = 0;
+  const particlesBeforeFuchsia = spawnedParticles.length;
   gameState.playerX = 1190;
   gameState.playerY = 900;
   updateEnemies(0.016);
   assert.equal(gameState.playerLives, 89);
   assert.equal(gameState.enemies.includes(fuchsia), false);
   assert.equal(fuchsia.deadClass, 'fuxia');
-  assert.equal(DIRECTED_CORPSE_SYSTEM.activeCorpses.length, 1);
-  assert.equal(DIRECTED_CORPSE_SYSTEM.activeCorpses[0].variant, 'fuchsia');
-  assert.equal(DIRECTED_CORPSE_SYSTEM.activeCorpses[0].transformedEnemy.className, 'enemy dead-fuxia');
-  assert.equal(Boolean(DIRECTED_CORPSE_SYSTEM.activeCorpses[0].transformedEnemy.removed), false);
+  assert.equal(DIRECTED_CORPSE_SYSTEM.activeCorpses.length, 2);
+  assert.equal(DIRECTED_CORPSE_SYSTEM.activeCorpses[1].variant, 'fuchsia');
+  assert.equal(DIRECTED_CORPSE_SYSTEM.activeCorpses[1].transformedEnemy.className, 'enemy dead-fuxia');
+  assert.equal(Boolean(DIRECTED_CORPSE_SYSTEM.activeCorpses[1].transformedEnemy.removed), false);
   assert.ok(gameState.stains.some((s) => s.type === 'corpse-fuchsia'));
-  assert.ok(spawnedParticles.length > 0);
+  assert.ok(spawnedParticles.length > particlesBeforeFuchsia);
   assert.equal(playedSounds.includes('organic_explosion'), true);
   assert.equal(createdEnemies.includes('fuchsia'), true);
 });

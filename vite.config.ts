@@ -35,6 +35,16 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcMapa)) {
             fs.cpSync(srcMapa, distMapa, {recursive: true, force: true});
           }
+          const srcMultijugador = path.resolve(__dirname, 'multijugador');
+          const distMultijugador = path.resolve(distDir, 'multijugador');
+          if (fs.existsSync(distDir) && fs.existsSync(srcMultijugador)) {
+            fs.cpSync(srcMultijugador, distMultijugador, {recursive: true, force: true});
+          }
+          const srcMarinePreview = path.resolve(__dirname, 'marine-preview');
+          const distMarinePreview = path.resolve(distDir, 'marine-preview');
+          if (fs.existsSync(distDir) && fs.existsSync(srcMarinePreview)) {
+            fs.cpSync(srcMarinePreview, distMarinePreview, {recursive: true, force: true});
+          }
         },
       },
     ],

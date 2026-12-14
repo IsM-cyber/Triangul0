@@ -26,6 +26,7 @@ test('shouldIncludeZipEntry incluye juego, tabla-maestra y mapa-codigo pero excl
   assert.equal(shouldIncludeZipEntry('.data/users.json'), false);
   assert.equal(shouldIncludeZipEntry('dist/index.html'), false);
   assert.equal(shouldIncludeZipEntry('server.log'), false);
+  assert.equal(shouldIncludeZipEntry('marine-preview/index.html'), false);
 });
 
 test('collectPackageZipFiles contiene todos los archivos obligatorios (juego + tabla-maestra + mapa-codigo)', () => {

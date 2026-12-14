@@ -23,6 +23,19 @@ async function startServer(): Promise<void> {
   };
   app.get(['/Triangul0.zip', '/triangul0.zip'], sendZipIfPresent);
 
+  const sendMarineZipIfPresent = (_req: express.Request, res: express.Response) => {
+    const marineZipPath = path.resolve(__dirname, 'ColonialMarine_Preview.zip');
+    if (fs.existsSync(marineZipPath)) {
+      res.download(marineZipPath, 'ColonialMarine_Preview.zip');
+    } else {
+      res.status(404).send('Archivo ColonialMarine_Preview.zip no encontrado');
+    }
+  };
+  app.get(
+    ['/ColonialMarine_Preview.zip', '/marine-preview.zip', '/marine-preview/download'],
+    sendMarineZipIfPresent
+  );
+
   const resolveDistOrRootFile = (...segments: string[]) => {
     const distCandidate = path.resolve(__dirname, 'dist', ...segments);
     if (fs.existsSync(distCandidate)) {
@@ -46,12 +59,37 @@ async function startServer(): Promise<void> {
     sendMapaDownload
   );
 
+  const sendMultijugadorDownload = (_req: express.Request, res: express.Response) => {
+    const mpPath = isProd
+      ? resolveDistOrRootFile('multijugador', 'index.html')
+      : path.resolve(__dirname, 'multijugador', 'index.html');
+    if (fs.existsSync(mpPath)) {
+      res.download(mpPath, 'Triangul0_Multijugador.html');
+    } else {
+      res.status(404).send('Archivo Triangul0_Multijugador.html no encontrado');
+    }
+  };
+  app.get(
+    ['/Triangul0_Multijugador.html', '/multijugador/download', '/multijugador.html'],
+    sendMultijugadorDownload
+  );
+
   if (!isProd) {
     app.get(['/tabla-maestra', '/tabla-maestra/'], (_req, res) => {
       res.sendFile(path.resolve(__dirname, 'tabla-maestra', 'index.html'));
     });
     app.get(['/mapa-codigo', '/mapa-codigo/'], (_req, res) => {
       res.sendFile(path.resolve(__dirname, 'mapa-codigo', 'index.html'));
+    });
+    app.get(['/multijugador', '/multijugador/'], (_req, res) => {
+      res.sendFile(path.resolve(__dirname, 'multijugador', 'index.html'));
+    });
+    app.get(['/marine-preview', '/marine-preview/'], (req, res) => {
+      if (req.path === '/marine-preview') {
+        res.redirect(301, '/marine-preview/');
+        return;
+      }
+      res.sendFile(path.resolve(__dirname, 'marine-preview', 'index.html'));
     });
     app.use((req, _res, next) => {
       if (req.path === '/juego') {
@@ -84,6 +122,26 @@ async function startServer(): Promise<void> {
         res.sendFile(mapaPath);
       } else {
         res.status(404).send('Mapa del Código build not found');
+      }
+    });
+    app.get(['/multijugador', '/multijugador/'], (_req, res) => {
+      const mpPath = path.join(distDir, 'multijugador', 'index.html');
+      if (fs.existsSync(mpPath)) {
+        res.sendFile(mpPath);
+      } else {
+        res.status(404).send('Blueprint Multijugador build not found');
+      }
+    });
+    app.get(['/marine-preview', '/marine-preview/'], (req, res) => {
+      if (req.path === '/marine-preview') {
+        res.redirect(301, '/marine-preview/');
+        return;
+      }
+      const previewPath = path.join(distDir, 'marine-preview', 'index.html');
+      if (fs.existsSync(previewPath)) {
+        res.sendFile(previewPath);
+      } else {
+        res.status(404).send('Colonial Marine Preview build not found');
       }
     });
     app.use(express.static(distDir));

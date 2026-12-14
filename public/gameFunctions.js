@@ -4511,6 +4511,17 @@ function updateEnemies(deltaTime) {
                     if (typeof createOrganicOrangeExplosion === 'function') {
                         createOrganicOrangeExplosion(enemy.x, enemy.y, enemy.radius);
                     }
+                    if (typeof DIRECTED_CORPSE_SYSTEM !== 'undefined' && DIRECTED_CORPSE_SYSTEM && typeof DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse === 'function') {
+                        const impactAngle = Math.atan2(enemy.y - gameState.playerY, enemy.x - gameState.playerX);
+                        DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, Number.isFinite(impactAngle) ? impactAngle : 0, {
+                            variant: 'orange',
+                            silentSound: true,
+                            skipStaticStains: true,
+                            skipDamage: true,
+                            duration: 11000
+                        });
+                        convertedToCorpse = true;
+                    }
                 } else if (enemy.type === 'fuchsia') {
                     if (typeof DIRECTED_CORPSE_SYSTEM !== 'undefined' && DIRECTED_CORPSE_SYSTEM && typeof DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse === 'function') {
                         const impactAngle = Math.atan2(enemy.y - gameState.playerY, enemy.x - gameState.playerX);
@@ -4788,79 +4799,174 @@ function findSafeStartPosition(targetX = 900, targetY = 900) {
     return { x: startX, y: startY };
 }
 
-function detectIsolation() {
+function getLoadedRegionWorldBounds() {
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     let regionsFound = false;
+    if (typeof regionState !== 'undefined' && regionState && regionState.loadedRegions) {
+        for (const key of regionState.loadedRegions.keys()) {
+            const [rx, ry] = key.split(',').map(Number);
+            if (!Number.isFinite(rx) || !Number.isFinite(ry)) continue;
+            regionsFound = true;
+            const rMinX = rx * REGION_WIDTH, rMaxX = (rx + 1) * REGION_WIDTH;
+            const rMinY = ry * REGION_HEIGHT, rMaxY = (ry + 1) * REGION_HEIGHT;
+            if (rMinX < minX) minX = rMinX;
+            if (rMaxX > maxX) maxX = rMaxX;
+            if (rMinY < minY) minY = rMinY;
+            if (rMaxY > maxY) maxY = rMaxY;
+        }
+    }
+    return regionsFound ? { minX, maxX, minY, maxY } : null;
+}
+
+const _isoNearbyScratch = [];
+
+function detectIsolation() {
+    const loadedBounds = getLoadedRegionWorldBounds();
+    if (!loadedBounds) return;
+    const { minX, maxX, minY, maxY } = loadedBounds;
     const startX = gameState.playerX;
     const startY = gameState.playerY;
 
-    // regionState must be available in global scope (it is in main.js/gameFunctions context)
-    for (const key of regionState.loadedRegions.keys()) {
-        const [rx, ry] = key.split(',').map(Number);
-        regionsFound = true;
-        const rMinX = rx * REGION_WIDTH, rMaxX = (rx + 1) * REGION_WIDTH;
-        const rMinY = ry * REGION_HEIGHT, rMaxY = (ry + 1) * REGION_HEIGHT;
-        
-        if (rMinX < minX) minX = rMinX;
-        if (rMaxX > maxX) maxX = rMaxX;
-        if (rMinY < minY) minY = rMinY;
-        if (rMaxY > maxY) maxY = rMaxY;
-    }
-
-    if (!regionsFound) return;
-
-    const step = 40; // Resolución mucho más fina (antes 120)
+    const step = 40; // Resolución de área de región (~2.6 regiones si visited < 600)
     const queue = [[startX, startY]];
     const visited = new Set();
-    visited.add(`${Math.round(startX/step)},${Math.round(startY/step)}`);
-    
+    visited.add(`${Math.round(startX / step)},${Math.round(startY / step)}`);
+
+    const exoLogic = typeof SHIP_EFFECTS_LOGIC !== 'undefined' ? SHIP_EFFECTS_LOGIC : null;
+    const pathPad = typeof PLAYER_COLLISION_RADIUS === 'number' ? PLAYER_COLLISION_RADIUS : 8;
+    const hasGrid = typeof obstacleGrid !== 'undefined' && obstacleGrid && typeof obstacleGrid.getNearbyObstacles === 'function';
+
     let isIsolated = true;
-    let maxDist = 0;
-    let furthestPoint = {x: startX, y: startY};
+    let maxClearDist = -1;
+    let bestClearPoint = null;
+    let maxFallbackDist = -1;
+    let bestFallbackPoint = { x: startX, y: startY };
 
     let count = 0;
-    // Aumentamos el límite de pasos para compensar la resolución más fina
-    const MAX_STEPS = 5000; 
-    
-    while(queue.length > 0 && count < MAX_STEPS) { 
+    const MAX_STEPS = 5000;
+
+    while (queue.length > 0 && count < MAX_STEPS) {
         count++;
         const [currX, currY] = queue.shift();
-        
         const dirs = [[0, step], [0, -step], [step, 0], [-step, 0]];
-        
-        for(const [dx, dy] of dirs) {
+
+        for (const [dx, dy] of dirs) {
             const nextX = currX + dx;
             const nextY = currY + dy;
-            
+
             if (nextX < minX || nextX > maxX || nextY < minY || nextY > maxY) {
                 isIsolated = false;
                 break;
             }
-            
-            const key = `${Math.round(nextX/step)},${Math.round(nextY/step)}`;
-            
-            if (!visited.has(key)) {
-                // obstacleGrid.isBlocked ya solo considera bloques negros
-                if (!obstacleGrid.isBlocked(nextX, nextY)) {
-                    visited.add(key);
-                    queue.push([nextX, nextY]);
-                    
-                    const distSq = (nextX - startX)**2 + (nextY - startY)**2;
-                    if (distSq > maxDist) {
-                        maxDist = distSq;
-                        furthestPoint = {x: nextX, y: nextY};
-                    }
+
+            const key = `${Math.round(nextX / step)},${Math.round(nextY / step)}`;
+            if (visited.has(key)) continue;
+
+            // Verificar tanto el nodo destino como el segmento entero (impide atravesar bloques negros delgados)
+            let blocked = hasGrid ? obstacleGrid.isBlocked(nextX, nextY) : false;
+            let nearbyObs = gameState.obstacles || [];
+            if (!blocked && exoLogic && typeof exoLogic.isSegmentClearForExoPath === 'function') {
+                if (hasGrid) {
+                    const midX = (currX + nextX) * 0.5;
+                    const midY = (currY + nextY) * 0.5;
+                    nearbyObs = obstacleGrid.getNearbyObstacles(midX, midY, step * 0.5 + pathPad + 16, _isoNearbyScratch);
+                }
+                if (!exoLogic.isSegmentClearForExoPath(currX, currY, nextX, nextY, nearbyObs, pathPad, {
+                    includeBlack: true,
+                    includeDestructible: false,
+                })) {
+                    blocked = true;
+                }
+            }
+
+            if (!blocked) {
+                visited.add(key);
+                queue.push([nextX, nextY]);
+
+                const distSq = (nextX - startX) ** 2 + (nextY - startY) ** 2;
+                const clearRadius = exoLogic && exoLogic.EXO_SPAWN_SPEC ? exoLogic.EXO_SPAWN_SPEC.exoClearancePx : 14;
+                const clearOfBlack = !exoLogic || exoLogic.isPointClearForExoShip(nextX, nextY, nearbyObs, clearRadius, {
+                    includeBlack: true,
+                    includeDestructible: false,
+                });
+                const clearOfAllSolid = clearOfBlack && (!exoLogic || exoLogic.isPointClearForExoShip(nextX, nextY, nearbyObs, clearRadius, {
+                    includeBlack: true,
+                    includeDestructible: true,
+                    includeSlow: true,
+                }));
+
+                if (clearOfAllSolid && distSq > maxClearDist) {
+                    maxClearDist = distSq;
+                    bestClearPoint = { x: nextX, y: nextY };
+                } else if (clearOfBlack && distSq > maxFallbackDist) {
+                    maxFallbackDist = distSq;
+                    bestFallbackPoint = { x: nextX, y: nextY };
                 }
             }
         }
         if (!isIsolated) break;
     }
-    
+
     // Solo disparamos si está aislado Y el espacio es realmente pequeño
     // (Menos de 600 nodos a 40px es aproximadamente 1 región de área)
     if (isIsolated && queue.length === 0 && visited.size < 600) {
+        const chosenTarget = bestClearPoint || bestFallbackPoint;
         console.log("-> ¡AISLAMIENTO CRÍTICO DETECTADO! (Área:", visited.size, "nodos). Lanzando triángulo.");
-        triggerBubbleEvent(furthestPoint);
+        triggerBubbleEvent(chosenTarget);
+    }
+}
+
+function resolveAccessibleExoPosition(targetPoint) {
+    const px = Number.isFinite(gameState.playerX) ? gameState.playerX : 0;
+    const py = Number.isFinite(gameState.playerY) ? gameState.playerY : 0;
+    const desired = targetPoint && Number.isFinite(targetPoint.x) && Number.isFinite(targetPoint.y)
+        ? targetPoint
+        : { x: px, y: py };
+    const obstacles = Array.isArray(gameState.obstacles) ? gameState.obstacles : [];
+    const loadedBounds = getLoadedRegionWorldBounds();
+    const exoLogic = typeof SHIP_EFFECTS_LOGIC !== 'undefined' ? SHIP_EFFECTS_LOGIC : null;
+
+    if (exoLogic && typeof exoLogic.findAccessibleExoSpawnPoint === 'function') {
+        return exoLogic.findAccessibleExoSpawnPoint({
+            playerX: px,
+            playerY: py,
+            targetPoint: desired,
+            obstacles,
+            bounds: loadedBounds,
+            clearance: 14,
+            playerRadius: typeof PLAYER_COLLISION_RADIUS === 'number' ? PLAYER_COLLISION_RADIUS : 8,
+            stepPx: 20,
+        });
+    }
+
+    return desired;
+}
+
+function ensureActiveExitTriangleAccessible() {
+    if (typeof gameState === 'undefined' || !gameState || !gameState.exitTriangle) return;
+    const et = gameState.exitTriangle;
+    const exoLogic = typeof SHIP_EFFECTS_LOGIC !== 'undefined' ? SHIP_EFFECTS_LOGIC : null;
+    if (!exoLogic || typeof exoLogic.isPointClearForExoShip !== 'function') return;
+
+    const obstacles = Array.isArray(gameState.obstacles) ? gameState.obstacles : [];
+    const pad = typeof PLAYER_COLLISION_RADIUS === 'number' ? PLAYER_COLLISION_RADIUS : 8;
+    const clearOfBlack = exoLogic.isPointClearForExoShip(et.x, et.y, obstacles, pad, {
+        includeBlack: true,
+        includeDestructible: false,
+    });
+    if (clearOfBlack) return;
+
+    const relocated = resolveAccessibleExoPosition({ x: et.x, y: et.y });
+    if (!relocated) {
+        cleanupExitTriangle();
+        return;
+    }
+
+    et.x = relocated.x;
+    et.y = relocated.y;
+    if (et.element && et.element.style) {
+        et.element.style.left = `${et.x - 12}px`;
+        et.element.style.top = `${et.y - 12}px`;
     }
 }
 
@@ -4879,32 +4985,14 @@ function cleanupExitTriangle() {
 function triggerBubbleEvent(targetPoint) {
     if (!gameState.gameStarted || !gameState.gameActive) return;
     if (gameState.blackTurboActive) return;
-    if (gameState.exitTriangle) return; 
+    if (gameState.exitTriangle) return;
 
-    // T7: Validar accesibilidad
-    let finalTarget = targetPoint;
-    const isObstructed = () => {
-        for (let obstacle of gameState.obstacles) {
-            // T7: Verificar bloques negros, ladrillos y zonas azules (isSlow)
-            if (obstacle.isBlack || obstacle.isDestructible || obstacle.isSlow) {
-                if (finalTarget.x + 12 >= obstacle.left && finalTarget.x - 12 <= obstacle.right && 
-                    finalTarget.y + 12 >= obstacle.top && finalTarget.y - 12 <= obstacle.bottom) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    };
-
-    if (isObstructed()) {
-        console.log("Triángulo bloqueado, buscando posición alternativa...");
-        for (let i = 0; i < 20; i++) {
-            finalTarget = {
-                x: targetPoint.x + (Math.random() - 0.5) * 100,
-                y: targetPoint.y + (Math.random() - 0.5) * 100
-            };
-            if (!isObstructed()) break;
-        }
+    // Verificación estricta de accesibilidad: solo coloca la exonave en una celda
+    // libre de bloques negros y alcanzable desde la nave del jugador.
+    const finalTarget = resolveAccessibleExoPosition(targetPoint);
+    if (!finalTarget) {
+        console.warn("triggerBubbleEvent: sin posición libre alcanzable para la exonave; abortando spawn.");
+        return;
     }
 
     const launchAngle = (targetPoint && Number.isFinite(targetPoint.angle))

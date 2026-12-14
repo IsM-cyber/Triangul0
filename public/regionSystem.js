@@ -69,6 +69,10 @@ function loadRegion(regionX, regionY) {
         gameState.homeBase.x = safeBase.x;
         gameState.homeBase.y = safeBase.y;
     }
+
+    if (typeof ensureActiveExitTriangleAccessible === 'function') {
+        ensureActiveExitTriangleAccessible();
+    }
 }
 
 function getScaleFactorForRegion(regionX, regionY) {
