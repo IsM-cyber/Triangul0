@@ -1,0 +1,285 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import test from 'node:test';
+import { WebSocket } from 'ws';
+import { createApiApp } from './app.ts';
+import { attachRoomWebSocketServer, RoomManager } from './rooms.ts';
+
+interface MessageQueue {
+  next: (predicate?: (msg: Record<string, unknown>) => boolean, timeoutMs?: number) => Promise<Record<string, unknown>>;
+}
+
+function createMessageQueue(ws: WebSocket): MessageQueue {
+  const buffer: Record<string, unknown>[] = [];
+  const waiters: Array<{
+    predicate: (msg: Record<string, unknown>) => boolean;
+    resolve: (msg: Record<string, unknown>) => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
+
+  ws.on('message', (raw) => {
+    const msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+    const idx = waiters.findIndex((w) => w.predicate(msg));
+    if (idx !== -1) {
+      const waiter = waiters.splice(idx, 1)[0];
+      clearTimeout(waiter.timer);
+      waiter.resolve(msg);
+    } else {
+      buffer.push(msg);
+    }
+  });
+
+  return {
+    next(predicate = () => true, timeoutMs = 4000) {
+      const bufferedIdx = buffer.findIndex(predicate);
+      if (bufferedIdx !== -1) {
+        return Promise.resolve(buffer.splice(bufferedIdx, 1)[0]);
+      }
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const i = waiters.findIndex((w) => w.resolve === resolve);
+          if (i !== -1) waiters.splice(i, 1);
+          reject(new Error('Timeout esperando mensaje WS'));
+        }, timeoutMs);
+        waiters.push({ predicate, resolve, reject, timer });
+      });
+    },
+  };
+}
+
+test('Co-op rooms support REST creation, 2-client WebSocket sync, monotonic seq, and idempotent deltas', async () => {
+  const roomManager = new RoomManager();
+  const app = createApiApp(roomManager);
+  const server = http.createServer(app);
+  attachRoomWebSocketServer(server, roomManager);
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseHttp = `http://127.0.0.1:${address.port}`;
+  const baseWs = `ws://127.0.0.1:${address.port}/ws/room`;
+
+  const ws1 = new WebSocket(baseWs);
+  const ws2 = new WebSocket(baseWs);
+
+  try {
+    const createRes = await fetch(`${baseHttp}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seed: 'T0-TEST-SEED' }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()) as { room: { code: string; seed: string } };
+    assert.equal(created.room.seed, 'T0-TEST-SEED');
+    assert.match(created.room.code, /^[A-Z0-9]{4}$/);
+
+    await Promise.all([
+      new Promise<void>((resolve) => (ws1.readyState === WebSocket.OPEN ? resolve() : ws1.once('open', () => resolve()))),
+      new Promise<void>((resolve) => (ws2.readyState === WebSocket.OPEN ? resolve() : ws2.once('open', () => resolve()))),
+    ]);
+
+    const q1 = createMessageQueue(ws1);
+    const q2 = createMessageQueue(ws2);
+
+    ws1.send(JSON.stringify({ type: 'room:join', roomCode: created.room.code, name: 'Alfa', playerId: 'p_alfa' }));
+    const welcome1 = await q1.next((m) => m.type === 'room:welcome');
+    assert.equal(welcome1.seed, 'T0-TEST-SEED');
+    assert.equal(welcome1.playerId, 'p_alfa');
+
+    ws2.send(JSON.stringify({ type: 'room:join', roomCode: created.room.code, name: 'Bravo', playerId: 'p_bravo' }));
+    const [welcome2, presence1] = await Promise.all([
+      q2.next((m) => m.type === 'room:welcome'),
+      q1.next((m) => m.type === 'room:presence' && m.action === 'joined'),
+    ]);
+    assert.equal(welcome2.seed, 'T0-TEST-SEED');
+    assert.equal((welcome2.players as unknown[]).length, 2);
+    assert.equal((presence1.players as unknown[]).length, 2);
+
+    // State sync + seq monotonicity (out-of-order seq 3 after seq 5 should be ignored)
+    ws1.send(JSON.stringify({ type: 'player:state', seq: 5, x: 1050, y: 920, rot: 45 }));
+    ws1.send(JSON.stringify({ type: 'player:state', seq: 3, x: 9999, y: 9999, rot: 0 }));
+
+    const snap2 = await q2.next(
+      (m) =>
+        m.type === 'room:snapshot' &&
+        Array.isArray(m.players) &&
+        m.players.some((p: unknown) => (p as { id: string; x: number }).id === 'p_alfa' && (p as { x: number }).x === 1050),
+    );
+    const alfa = (snap2.players as Array<{ id: string; x: number }>).find((p) => p.id === 'p_alfa');
+    assert.equal(alfa?.x, 1050);
+
+    // Idempotent brick destruction & base creation
+    ws1.send(JSON.stringify({ type: 'brick:destroy', brickKey: '1,1:0:2' }));
+    ws1.send(JSON.stringify({ type: 'brick:destroy', brickKey: '1,1:0:2' }));
+    const brickMsg = await q2.next((m) => m.type === 'brick:destroyed');
+    assert.equal(brickMsg.brickKey, '1,1:0:2');
+
+    ws2.send(JSON.stringify({ type: 'base:create', x: 2500, y: 900, colorCycleDirection: 'to-blue' }));
+    const baseMsg = await q1.next((m) => m.type === 'base:created');
+    assert.equal(baseMsg.x, 2500);
+    assert.equal(baseMsg.colorCycleDirection, 'to-blue');
+
+    // Late lookup matches accumulated room deltas
+    const lookupRes = await fetch(`${baseHttp}/api/rooms/${created.room.code}`);
+    assert.equal(lookupRes.status, 200);
+    const summary = (await lookupRes.json()) as { room: { playerCount: number } };
+    assert.equal(summary.room.playerCount, 2);
+
+    // Host syncs full room enemies; non-host sync is rejected; Guest receives immediate enemies:full
+    ws1.send(
+      JSON.stringify({
+        type: 'enemies:sync',
+        mode: 'full',
+        enemies: [
+          { id: 're:1,1:0', type: 'fuchsia', x: 750, y: 820, vx: 1.2, vy: -0.4, hitsTaken: 0, hitsRequired: 25, active: true },
+          { id: 're:1,1:1', type: 'orange', x: 640, y: 690, vx: 0, vy: 0, hitsTaken: 0, hitsRequired: 1, active: true },
+        ],
+      }),
+    );
+    ws2.send(
+      JSON.stringify({
+        type: 'enemies:sync',
+        mode: 'full',
+        enemies: [{ id: 'fake:9,9:0', type: 'green', x: 1, y: 1, vx: 0, vy: 0, hitsTaken: 0 }],
+      }),
+    );
+
+    const enemyFull = await q2.next((m) => m.type === 'enemies:full');
+    const syncedEnemies = enemyFull.enemies as Array<{ id: string }>;
+    assert.equal(syncedEnemies.some((e) => e.id === 're:1,1:0'), true);
+    assert.equal(syncedEnemies.some((e) => e.id === 'fake:9,9:0'), false);
+
+    // Host sends compact movement delta -> Guest receives immediate enemies:delta
+    ws1.send(
+      JSON.stringify({
+        type: 'enemies:sync',
+        mode: 'delta',
+        enemies: [
+          { id: 're:1,1:0', type: 'fuchsia', x: 765, y: 825, vx: 2.0, vy: 0.1, hitsTaken: 0, hitsRequired: 25, active: true },
+        ],
+        removedIds: [],
+      }),
+    );
+    const enemyDelta = await q2.next((m) => m.type === 'enemies:delta');
+    const deltaList = enemyDelta.enemies as Array<{ id: string; x: number }>;
+    assert.equal(deltaList.length, 1);
+    assert.equal(deltaList[0].x, 765);
+
+    // Guest damages fuchsia beast -> server broadcasts enemy:damaged to everyone
+    ws2.send(JSON.stringify({ type: 'enemy:hit', enemyId: 're:1,1:0', amount: 10, impactAngle: 0.5 }));
+    const [dmgHost, dmgGuest] = await Promise.all([
+      q1.next((m) => m.type === 'enemy:damaged' && m.enemyId === 're:1,1:0'),
+      q2.next((m) => m.type === 'enemy:damaged' && m.enemyId === 're:1,1:0'),
+    ]);
+    assert.equal(dmgHost.hitsTaken, 10);
+    assert.equal(dmgGuest.hitsTaken, 10);
+
+    // Guest finishes off orange enemy -> server broadcasts enemy:killed once (second hit ignored)
+    ws2.send(JSON.stringify({ type: 'enemy:hit', enemyId: 're:1,1:1', amount: 1, impactAngle: 1.2 }));
+    ws1.send(JSON.stringify({ type: 'enemy:hit', enemyId: 're:1,1:1', amount: 1, impactAngle: 1.2 }));
+    const [killHost, killGuest] = await Promise.all([
+      q1.next((m) => m.type === 'enemy:killed' && m.enemyId === 're:1,1:1'),
+      q2.next((m) => m.type === 'enemy:killed' && m.enemyId === 're:1,1:1'),
+    ]);
+    assert.equal(killHost.killerId, 'p_bravo');
+    assert.equal(killGuest.killerId, 'p_bravo');
+
+    // Host spawns ammo pickup -> first collector wins atomically
+    ws1.send(
+      JSON.stringify({
+        type: 'pickup:spawn',
+        id: 'pk_test_1',
+        startX: 640,
+        startY: 690,
+        targetX: 670,
+        targetY: 710,
+        color: '#ffff00',
+        ammo: { rifle: 10 },
+      }),
+    );
+    const spawned = await q2.next((m) => m.type === 'pickup:spawned' && m.id === 'pk_test_1');
+    assert.equal(spawned.targetX, 670);
+
+    ws2.send(JSON.stringify({ type: 'pickup:collect', pickupId: 'pk_test_1' }));
+    const [c1, c2] = await Promise.all([
+      q1.next((m) => m.type === 'pickup:collected' && m.pickupId === 'pk_test_1'),
+      q2.next((m) => m.type === 'pickup:collected' && m.pickupId === 'pk_test_1'),
+    ]);
+    assert.equal(c1.collectorId, 'p_bravo');
+    assert.equal(c2.collectorId, 'p_bravo');
+
+    // Non-fatal brick damage broadcasts brick:damaged and persists for late joiners; subsequent brick:destroy prunes it
+    ws1.send(JSON.stringify({ type: 'brick:damage', brickKey: '1,1:0:5', health: 3, hitX: 720, hitY: 640 }));
+    const brickDmgMsg = await q2.next((m) => m.type === 'brick:damaged' && m.brickKey === '1,1:0:5');
+    assert.equal(brickDmgMsg.health, 3);
+    assert.equal(brickDmgMsg.hitX, 720);
+
+    ws1.send(JSON.stringify({ type: 'brick:damage', brickKey: '1,1:0:6', health: 2, hitX: 740, hitY: 640 }));
+    await q2.next((m) => m.type === 'brick:damaged' && m.brickKey === '1,1:0:6');
+    ws1.send(JSON.stringify({ type: 'brick:destroy', brickKey: '1,1:0:6' }));
+    await q2.next((m) => m.type === 'brick:destroyed' && m.brickKey === '1,1:0:6');
+
+    ws2.send(JSON.stringify({
+      type: 'player:state',
+      seq: 5,
+      x: 880,
+      y: 910,
+      rot: 90,
+      hp: 0,
+      alive: false,
+      bluePlayerActive: true,
+    }));
+    const [deadSnap, destroyedBroadcast] = await Promise.all([
+      q1.next((m) => {
+        if (m.type !== 'room:snapshot' || !Array.isArray(m.players)) return false;
+        const bravo = (m.players as Array<Record<string, unknown>>).find((p) => p.id === 'p_bravo');
+        return Boolean(bravo && bravo.alive === false && bravo.hp === 0);
+      }),
+      q1.next((m) => m.type === 'player:destroyed' && m.playerId === 'p_bravo'),
+    ]);
+    assert.ok(deadSnap);
+    assert.equal(destroyedBroadcast.type, 'player:destroyed');
+    assert.equal(destroyedBroadcast.x, 880);
+    assert.equal(destroyedBroadcast.color, '#1f4280');
+
+    // Late joiner receives persisted damagedBricks (pruned of destroyed ones) and permanent shipWrecks
+    const ws3 = new WebSocket(baseWs);
+    try {
+      await new Promise<void>((resolve) => (ws3.readyState === WebSocket.OPEN ? resolve() : ws3.once('open', () => resolve())));
+      const q3 = createMessageQueue(ws3);
+      ws3.send(JSON.stringify({ type: 'room:join', roomCode: created.room.code, name: 'Charlie', playerId: 'p_charlie' }));
+      const welcome3 = await q3.next((m) => m.type === 'room:welcome');
+      const damagedBricks = welcome3.damagedBricks as Record<string, number>;
+      assert.equal(damagedBricks['1,1:0:5'], 3);
+      assert.equal(damagedBricks['1,1:0:6'], undefined);
+      const wrecks = welcome3.shipWrecks as Array<Record<string, unknown>>;
+      assert.equal(wrecks.length, 1);
+      assert.equal(wrecks[0].type, 'ship-wreck');
+      assert.equal(wrecks[0].x, 880);
+    } finally {
+      ws3.close();
+    }
+
+    ws2.send(JSON.stringify({
+      type: 'player:state',
+      seq: 6,
+      x: 900,
+      y: 900,
+      hp: 99,
+      alive: true,
+    }));
+    const respawnSnap = await q1.next((m) => {
+      if (m.type !== 'room:snapshot' || !Array.isArray(m.players)) return false;
+      const bravo = (m.players as Array<Record<string, unknown>>).find((p) => p.id === 'p_bravo');
+      return Boolean(bravo && bravo.alive === true && bravo.hp === 99);
+    });
+    assert.ok(respawnSnap);
+  } finally {
+    ws1.close();
+    ws2.close();
+    roomManager.disposeAll();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+

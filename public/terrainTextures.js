@@ -68,40 +68,37 @@
   }
 
   function computeBrickCracks(seed, damageLevel, w, h) {
-    const dmg = Math.max(0, Math.min(6, Math.floor(Number(damageLevel) || 0)));
-    if (dmg <= 0 || w < 3 || h < 2) return [];
+    const rawDmg = Number(damageLevel) || 0;
+    const dmg = rawDmg > 0 ? Math.max(1, Math.min(6, Math.ceil(rawDmg))) : 0;
+    if (dmg <= 0 || Math.max(w, h) < 3 || Math.min(w, h) < 2) return [];
 
     const rng = createSeededRng((Math.round(seed * 9973) || 17) + dmg * 131);
-    const crackCount = dmg >= 5 ? 4 : dmg >= 3 ? 3 : dmg >= 2 ? 2 : 1;
+    const crackCount = dmg >= 5 ? 5 : dmg >= 4 ? 4 : dmg >= 3 ? 4 : dmg >= 2 ? 3 : 2;
     const segments = [];
 
     for (let i = 0; i < crackCount; i++) {
       const alongX = w >= h;
-      const startFrac = (i + 0.35 + rng() * 0.3) / crackCount;
-      const x0 = alongX ? w * startFrac : w * (0.15 + rng() * 0.7);
-      const y0 = alongX ? h * (rng() < 0.5 ? 0.08 : 0.92) : h * startFrac;
-      const midX = Math.max(0.5, Math.min(w - 0.5, x0 + (rng() - 0.5) * w * 0.38));
-      const midY = Math.max(
-        0.5,
-        Math.min(
-          h - 0.5,
-          y0 +
-            (alongX
-              ? (y0 < h * 0.5 ? 1 : -1) * h * (0.4 + rng() * 0.35)
-              : (rng() - 0.5) * h * 0.38)
-        )
-      );
-      const endX = Math.max(0.5, Math.min(w - 0.5, midX + (rng() - 0.5) * w * 0.32));
-      const endY = Math.max(
-        0.5,
-        Math.min(
-          h - 0.5,
-          midY +
-            (alongX
-              ? (y0 < h * 0.5 ? 1 : -1) * h * 0.28
-              : (rng() - 0.5) * h * 0.3)
-        )
-      );
+      const startFrac = (i + 0.25 + rng() * 0.5) / crackCount;
+      const fromStartSide = rng() < 0.5;
+      const x0 = alongX
+        ? Math.max(0.5, Math.min(w - 0.5, w * startFrac))
+        : (fromStartSide ? 0.4 : Math.max(0.4, w - 0.4));
+      const y0 = alongX
+        ? (fromStartSide ? 0.4 : Math.max(0.4, h - 0.4))
+        : Math.max(0.5, Math.min(h - 0.5, h * startFrac));
+      const midX = alongX
+        ? Math.max(0.5, Math.min(w - 0.5, x0 + (rng() - 0.5) * w * 0.34))
+        : Math.max(0.4, Math.min(w - 0.4, w * (0.42 + (rng() - 0.5) * 0.28)));
+      const midY = alongX
+        ? Math.max(0.4, Math.min(h - 0.4, h * (0.45 + (rng() - 0.5) * 0.26)))
+        : Math.max(0.5, Math.min(h - 0.5, y0 + (rng() - 0.5) * h * 0.34));
+      const spanRatio = dmg >= 2 ? 0.88 : 0.72;
+      const endX = alongX
+        ? Math.max(0.5, Math.min(w - 0.5, midX + (rng() - 0.5) * w * 0.36))
+        : Math.max(0.4, Math.min(w - 0.4, fromStartSide ? w * spanRatio : w * (1 - spanRatio)));
+      const endY = alongX
+        ? Math.max(0.4, Math.min(h - 0.4, fromStartSide ? h * spanRatio : h * (1 - spanRatio)))
+        : Math.max(0.5, Math.min(h - 0.5, midY + (rng() - 0.5) * h * 0.36));
 
       segments.push({ x0, y0, midX, midY, endX, endY });
     }

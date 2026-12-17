@@ -1,0 +1,884 @@
+// ========== CLIENTE MULTIJUGADOR CO-OP (WEBSOCKET + INTERPOLACIÓN) ==========
+(function () {
+    const SNAPSHOT_INTERVAL_MS = 33; // 30 Hz
+    const RECONNECT_BASE_MS = 700;
+    const RECONNECT_MAX_MS = 8000;
+    const CLIENT_PLAYER_ID_KEY = 'triangul0_coop_player_id';
+
+    function getOrCreateClientPlayerId() {
+        try {
+            const existing = sessionStorage.getItem(CLIENT_PLAYER_ID_KEY);
+            if (existing && /^[A-Za-z0-9_-]{4,40}$/.test(existing)) {
+                return existing;
+            }
+            const generated = 'p_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+            sessionStorage.setItem(CLIENT_PLAYER_ID_KEY, generated);
+            return generated;
+        } catch (_) {
+            return 'p_' + Math.random().toString(36).slice(2, 12);
+        }
+    }
+
+    function normalizeCode(raw) {
+        if (typeof raw !== 'string') return '';
+        return raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
+    }
+
+    function normalizeAngleRad(a) {
+        let r = a;
+        while (r > Math.PI) r -= Math.PI * 2;
+        while (r < -Math.PI) r += Math.PI * 2;
+        return r;
+    }
+
+    function lerpAngleDeg(fromDeg, toDeg, t) {
+        const diff = ((toDeg - fromDeg + 540) % 360) - 180;
+        return fromDeg + diff * t;
+    }
+
+    const listeners = new Set();
+
+    const state = {
+        status: 'idle', // idle | connecting | connected | reconnecting | error
+        error: null,
+        roomCode: null,
+        seed: null,
+        playerId: getOrCreateClientPlayerId(),
+        playerName: 'Piloto',
+        color: '#0cc0df',
+        slotIndex: 0,
+        hostId: null,
+        players: [],
+        remoteBuffers: new Map(), // id -> { prevX, prevY, prevRot, targetX, targetY, targetRot, lastUpdateMs, meta }
+        killedEnemyIds: new Set(),
+        latestEnemies: [],
+        latestPickups: [],
+        lastSentEnemyMap: new Map(),
+        forceFullEnemySync: true,
+        seq: 0,
+        lastStateSentAt: 0,
+        lastEnemiesSentAt: 0,
+        ws: null,
+        reconnectAttempts: 0,
+        reconnectTimer: null,
+        manualDisconnect: false,
+        pendingJoinParams: null,
+    };
+
+    function getSummary() {
+        return {
+            status: state.status,
+            error: state.error,
+            roomCode: state.roomCode,
+            seed: state.seed,
+            playerId: state.playerId,
+            playerName: state.playerName,
+            color: state.color,
+            slotIndex: state.slotIndex,
+            hostId: state.hostId,
+            isHost: Boolean(state.hostId && state.hostId === state.playerId),
+            players: state.players.slice(),
+            playerCount: state.players.length,
+        };
+    }
+
+    function notify() {
+        const summary = getSummary();
+        for (const fn of listeners) {
+            try {
+                fn(summary);
+            } catch (err) {
+                console.error('[MULTIPLAYER_CLIENT listener error]', err);
+            }
+        }
+    }
+
+    function buildWsUrl() {
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        return `${proto}//${window.location.host}/ws/room`;
+    }
+
+    function syncRemotePlayersFromRoster(roster) {
+        const now = performance.now();
+        const activeIds = new Set();
+
+        for (let i = 0; i < roster.length; i++) {
+            const p = roster[i];
+            if (!p || !p.id || p.id === state.playerId) continue;
+            activeIds.add(p.id);
+            const existing = state.remoteBuffers.get(p.id);
+            if (!existing) {
+                state.remoteBuffers.set(p.id, {
+                    prevX: Number.isFinite(p.x) ? p.x : 900,
+                    prevY: Number.isFinite(p.y) ? p.y : 900,
+                    prevRot: Number.isFinite(p.rot) ? p.rot : 0,
+                    targetX: Number.isFinite(p.x) ? p.x : 900,
+                    targetY: Number.isFinite(p.y) ? p.y : 900,
+                    targetRot: Number.isFinite(p.rot) ? p.rot : 0,
+                    lastUpdateMs: now,
+                    meta: p,
+                });
+            } else {
+                const prevMeta = existing.meta;
+                const wasAlive = !prevMeta || (prevMeta.alive !== false && Number(prevMeta.hp ?? 99) > 0);
+                const nowDead = p.alive === false || Number(p.hp) <= 0;
+                const cur = interpolateEntry(existing, now);
+                existing.prevX = cur.x;
+                existing.prevY = cur.y;
+                existing.prevRot = cur.rot;
+                existing.targetX = Number.isFinite(p.x) ? p.x : existing.targetX;
+                existing.targetY = Number.isFinite(p.y) ? p.y : existing.targetY;
+                existing.targetRot = Number.isFinite(p.rot) ? p.rot : existing.targetRot;
+                existing.lastUpdateMs = now;
+                existing.meta = p;
+                if (wasAlive && nowDead && typeof window.onRemotePlayerDestroyed === 'function') {
+                    window.onRemotePlayerDestroyed({
+                        playerId: p.id,
+                        x: Number.isFinite(p.x) ? p.x : cur.x,
+                        y: Number.isFinite(p.y) ? p.y : cur.y,
+                        rot: Number.isFinite(p.rot) ? p.rot : cur.rot,
+                        bluePlayerActive: Boolean(prevMeta && prevMeta.bluePlayerActive),
+                        blackTurboActive: Boolean(prevMeta && prevMeta.blackTurboActive),
+                        turboActive: Boolean(prevMeta && prevMeta.turboActive),
+                        squadColor: p.color,
+                    });
+                }
+            }
+        }
+
+        for (const id of state.remoteBuffers.keys()) {
+            if (!activeIds.has(id)) {
+                state.remoteBuffers.delete(id);
+            }
+        }
+    }
+
+    function interpolateEntry(entry, nowMs) {
+        const elapsed = Math.max(0, nowMs - entry.lastUpdateMs);
+        const t = Math.min(1, elapsed / SNAPSHOT_INTERVAL_MS);
+        const vx = Number(entry.meta?.vx || 0);
+        const vy = Number(entry.meta?.vy || 0);
+        const isMoving = Math.abs(vx) > 0.2 || Math.abs(vy) > 0.2;
+        const extraSec = (isMoving && elapsed > SNAPSHOT_INTERVAL_MS)
+            ? Math.min(0.03, (elapsed - SNAPSHOT_INTERVAL_MS) / 1000)
+            : 0;
+        const x = entry.prevX + (entry.targetX - entry.prevX) * t + vx * extraSec * 60 * 0.2;
+        const y = entry.prevY + (entry.targetY - entry.prevY) * t + vy * extraSec * 60 * 0.2;
+        const rot = lerpAngleDeg(entry.prevRot, entry.targetRot, t);
+        return {
+            ...entry.meta,
+            x,
+            y,
+            rot,
+        };
+    }
+
+    function sendRaw(payload) {
+        if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return false;
+        try {
+            state.ws.send(JSON.stringify(payload));
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function openWebSocket(joinPayload, isReconnect = false) {
+        return new Promise((resolve, reject) => {
+            if (state.reconnectTimer) {
+                clearTimeout(state.reconnectTimer);
+                state.reconnectTimer = null;
+            }
+            if (state.ws) {
+                try {
+                    state.ws.onclose = null;
+                    state.ws.onerror = null;
+                    state.ws.onmessage = null;
+                    state.ws.close();
+                } catch (_) {}
+                state.ws = null;
+            }
+
+            state.manualDisconnect = false;
+            state.status = isReconnect ? 'reconnecting' : 'connecting';
+            state.error = null;
+            state.pendingJoinParams = joinPayload;
+            notify();
+
+            let settled = false;
+            const ws = new WebSocket(buildWsUrl());
+            state.ws = ws;
+
+            const timeoutId = setTimeout(() => {
+                if (!settled) {
+                    settled = true;
+                    try { ws.close(); } catch (_) {}
+                    state.status = 'error';
+                    state.error = 'Tiempo de espera agotado al conectar con la sala.';
+                    notify();
+                    reject(new Error(state.error));
+                }
+            }, 6000);
+
+            ws.onopen = () => {
+                sendRaw({
+                    type: 'room:join',
+                    roomCode: joinPayload.roomCode,
+                    playerId: state.playerId,
+                    name: joinPayload.playerName || state.playerName,
+                    create: Boolean(joinPayload.create),
+                    seed: joinPayload.seed,
+                    centralRegionTemplate: joinPayload.centralRegionTemplate || null,
+                    destroyedBricks: joinPayload.destroyedBricks,
+                    extraBases: joinPayload.extraBases,
+                    colorCycleDirection: joinPayload.colorCycleDirection,
+                    colorCycleAnchorCount: joinPayload.colorCycleAnchorCount,
+                });
+            };
+
+            ws.onmessage = (event) => {
+                let msg;
+                try {
+                    msg = JSON.parse(event.data);
+                } catch (_) {
+                    return;
+                }
+                if (!msg || typeof msg !== 'object') return;
+
+                if (msg.type === 'room:error') {
+                    const errMsg = msg.error || 'No se pudo entrar a la sala.';
+                    if (!settled) {
+                        settled = true;
+                        clearTimeout(timeoutId);
+                        state.status = 'error';
+                        state.error = errMsg;
+                        notify();
+                        reject(new Error(errMsg));
+                    }
+                    return;
+                }
+
+                if (msg.type === 'room:welcome') {
+                    state.status = 'connected';
+                    state.error = null;
+                    state.reconnectAttempts = 0;
+                    state.roomCode = msg.roomCode;
+                    state.seed = msg.seed;
+                    state.playerId = msg.playerId;
+                    state.playerName = msg.name;
+                    state.color = msg.color || '#0cc0df';
+                    state.slotIndex = Number(msg.slotIndex || 0);
+                    state.hostId = msg.hostId || null;
+                    state.players = Array.isArray(msg.players) ? msg.players : [];
+                    syncRemotePlayersFromRoster(state.players);
+                    state.killedEnemyIds = new Set(Array.isArray(msg.killedEnemyIds) ? msg.killedEnemyIds : []);
+                    state.latestEnemies = Array.isArray(msg.enemies) ? msg.enemies.slice() : [];
+                    state.latestPickups = Array.isArray(msg.pickups) ? msg.pickups.slice() : [];
+
+                    if (window.gameState) {
+                        window.gameState.roomCode = state.roomCode;
+                        window.gameState.localPlayerId = state.playerId;
+                        window.gameState.squadColor = state.color;
+                        if (isReconnect) {
+                            if (msg.damagedBricks && typeof msg.damagedBricks === 'object' && typeof window.applyRemoteBrickDamaged === 'function') {
+                                Object.entries(msg.damagedBricks).forEach(([brickKey, health]) => {
+                                    window.applyRemoteBrickDamaged({ brickKey, health, silentFx: true });
+                                });
+                            }
+                            if (Array.isArray(msg.destroyedBricks) && typeof window.applyRemoteBrickDestroyed === 'function') {
+                                msg.destroyedBricks.forEach((bk) => window.applyRemoteBrickDestroyed(bk));
+                            }
+                            if (Array.isArray(msg.shipWrecks) && typeof window.applyRemoteShipWreck === 'function') {
+                                msg.shipWrecks.forEach((w) => window.applyRemoteShipWreck(w));
+                            }
+                            if (Array.isArray(msg.extraBases) && typeof window.applyRemoteBaseCreated === 'function') {
+                                msg.extraBases.forEach((b) => window.applyRemoteBaseCreated({
+                                    x: b.x,
+                                    y: b.y,
+                                    colorCycleDirection: msg.colorCycleDirection,
+                                    colorCycleAnchorCount: msg.colorCycleAnchorCount,
+                                }));
+                            }
+                            if (Array.isArray(msg.enemies) && typeof window.syncRemoteEnemiesFromServer === 'function' && state.hostId !== state.playerId) {
+                                window.syncRemoteEnemiesFromServer(msg.enemies);
+                            }
+                            if (Array.isArray(msg.pickups) && typeof window.applyRemotePickupSpawned === 'function') {
+                                msg.pickups.forEach((pk) => window.applyRemotePickupSpawned(pk));
+                            }
+                        }
+                    }
+
+                    notify();
+                    if (!settled) {
+                        settled = true;
+                        clearTimeout(timeoutId);
+                        resolve(msg);
+                    }
+                    return;
+                }
+
+                if (msg.type === 'room:presence') {
+                    state.hostId = msg.hostId || state.hostId;
+                    state.players = Array.isArray(msg.players) ? msg.players : [];
+                    syncRemotePlayersFromRoster(state.players);
+                    if (msg.action === 'joined' && state.hostId === state.playerId) {
+                        state.forceFullEnemySync = true;
+                        state.lastEnemiesSentAt = 0;
+                    }
+                    notify();
+                    return;
+                }
+
+                if (msg.type === 'room:snapshot') {
+                    if (Array.isArray(msg.players)) {
+                        state.players = msg.players;
+                        syncRemotePlayersFromRoster(msg.players);
+                    }
+                    if (Array.isArray(msg.enemies)) {
+                        state.latestEnemies = msg.enemies.slice();
+                        if (
+                            state.hostId !== state.playerId &&
+                            typeof window.syncRemoteEnemiesFromServer === 'function'
+                        ) {
+                            window.syncRemoteEnemiesFromServer(msg.enemies);
+                        }
+                    }
+                    return;
+                }
+
+                if (msg.type === 'enemies:full') {
+                    if (Array.isArray(msg.enemies)) {
+                        state.latestEnemies = msg.enemies.slice();
+                        if (
+                            state.hostId !== state.playerId &&
+                            typeof window.syncRemoteEnemiesFromServer === 'function'
+                        ) {
+                            window.syncRemoteEnemiesFromServer(msg.enemies);
+                        }
+                    }
+                    return;
+                }
+
+                if (msg.type === 'enemies:delta') {
+                    const updated = Array.isArray(msg.enemies) ? msg.enemies : [];
+                    const removed = Array.isArray(msg.removedIds) ? msg.removedIds : [];
+                    if (updated.length > 0 || removed.length > 0) {
+                        const removedSet = removed.length > 0 ? new Set(removed) : null;
+                        const byId = new Map();
+                        for (let i = 0; i < state.latestEnemies.length; i++) {
+                            const existing = state.latestEnemies[i];
+                            if (!existing || !existing.id) continue;
+                            if (removedSet && removedSet.has(existing.id)) continue;
+                            byId.set(existing.id, existing);
+                        }
+                        for (let i = 0; i < updated.length; i++) {
+                            const u = updated[i];
+                            if (u && u.id) byId.set(u.id, u);
+                        }
+                        state.latestEnemies = Array.from(byId.values());
+                        if (
+                            state.hostId !== state.playerId &&
+                            typeof window.applyRemoteEnemiesDelta === 'function'
+                        ) {
+                            window.applyRemoteEnemiesDelta(updated, removed);
+                        }
+                    }
+                    return;
+                }
+
+                if (msg.type === 'fx:muzzle') {
+                    if (msg.playerId !== state.playerId && window.WEAPON_SYSTEM && typeof window.WEAPON_SYSTEM.spawnRemoteWeaponShot === 'function') {
+                        window.WEAPON_SYSTEM.spawnRemoteWeaponShot(msg);
+                    }
+                    return;
+                }
+
+                if (msg.type === 'brick:damaged') {
+                    if (msg.playerId !== state.playerId && typeof window.applyRemoteBrickDamaged === 'function') {
+                        window.applyRemoteBrickDamaged(msg);
+                    }
+                    return;
+                }
+
+                if (msg.type === 'brick:destroyed') {
+                    if (msg.playerId !== state.playerId && typeof window.applyRemoteBrickDestroyed === 'function') {
+                        window.applyRemoteBrickDestroyed(msg.brickKey);
+                    }
+                    return;
+                }
+
+                if (msg.type === 'player:destroyed') {
+                    if (msg.playerId !== state.playerId && typeof window.onRemotePlayerDestroyed === 'function') {
+                        window.onRemotePlayerDestroyed(msg);
+                    }
+                    return;
+                }
+
+                if (msg.type === 'base:created') {
+                    if (msg.playerId !== state.playerId && typeof window.applyRemoteBaseCreated === 'function') {
+                        window.applyRemoteBaseCreated(msg);
+                    }
+                    return;
+                }
+
+                if (msg.type === 'enemy:damaged') {
+                    if (typeof window.applyRemoteEnemyDamaged === 'function') {
+                        window.applyRemoteEnemyDamaged(msg);
+                    }
+                    return;
+                }
+
+                if (msg.type === 'enemy:killed') {
+                    if (msg.enemyId) {
+                        state.killedEnemyIds.add(msg.enemyId);
+                        state.latestEnemies = state.latestEnemies.filter((e) => e && e.id !== msg.enemyId);
+                    }
+                    if (typeof window.applyRemoteEnemyKilled === 'function') {
+                        window.applyRemoteEnemyKilled(msg);
+                    }
+                    return;
+                }
+
+                if (msg.type === 'fx:acid') {
+                    if (msg.playerId !== state.playerId && typeof window.applyRemoteAcidVolley === 'function') {
+                        window.applyRemoteAcidVolley(msg.volley);
+                    }
+                    return;
+                }
+
+                if (msg.type === 'pickup:spawned') {
+                    if (msg.id) {
+                        state.latestPickups = state.latestPickups.filter((p) => p && p.id !== msg.id);
+                        state.latestPickups.push(msg);
+                    }
+                    if (typeof window.applyRemotePickupSpawned === 'function') {
+                        window.applyRemotePickupSpawned(msg);
+                    }
+                    return;
+                }
+
+                if (msg.type === 'pickup:collected') {
+                    if (msg.pickupId) {
+                        state.latestPickups = state.latestPickups.filter((p) => p && p.id !== msg.pickupId);
+                    }
+                    if (typeof window.applyRemotePickupCollected === 'function') {
+                        window.applyRemotePickupCollected(msg);
+                    }
+                }
+            };
+
+            ws.onclose = () => {
+                clearTimeout(timeoutId);
+                if (!settled) {
+                    settled = true;
+                    state.status = 'error';
+                    state.error = state.error || 'Conexión cerrada con el servidor.';
+                    notify();
+                    reject(new Error(state.error));
+                    return;
+                }
+                if (state.manualDisconnect || !state.roomCode || !state.pendingJoinParams) {
+                    return;
+                }
+                state.status = 'reconnecting';
+                notify();
+                const attempt = state.reconnectAttempts++;
+                const delay = Math.min(RECONNECT_MAX_MS, Math.round(RECONNECT_BASE_MS * Math.pow(1.6, attempt)));
+                state.reconnectTimer = setTimeout(() => {
+                    if (state.manualDisconnect || !state.pendingJoinParams) return;
+                    openWebSocket(state.pendingJoinParams, true).catch(() => {});
+                }, delay);
+            };
+
+            ws.onerror = () => {
+                // onclose handles cleanup / retry
+            };
+        });
+    }
+
+    const MULTIPLAYER_CLIENT = {
+        subscribe(fn) {
+            if (typeof fn !== 'function') return () => {};
+            listeners.add(fn);
+            fn(getSummary());
+            return () => listeners.delete(fn);
+        },
+
+        getSummary,
+
+        isInRoom() {
+            return Boolean(state.roomCode && (state.status === 'connected' || state.status === 'reconnecting' || state.status === 'connecting'));
+        },
+
+        isConnected() {
+            return Boolean(state.roomCode && state.status === 'connected' && state.ws && state.ws.readyState === WebSocket.OPEN);
+        },
+
+        getLocalPlayerId() {
+            return state.playerId;
+        },
+
+        getRemotePlayersSnapshot(nowMs = performance.now(), options = null) {
+            if (!state.roomCode || state.remoteBuffers.size === 0) return [];
+            const includeDead = Boolean(options && options.includeDead);
+            const list = [];
+            for (const entry of state.remoteBuffers.values()) {
+                if (!includeDead && entry.meta && (entry.meta.alive === false || Number(entry.meta.hp) <= 0)) {
+                    continue;
+                }
+                list.push(interpolateEntry(entry, nowMs));
+            }
+            return list;
+        },
+
+        async createRoom(options = {}) {
+            const playerName = (options.playerName || state.playerName || '').trim() || `Piloto-${state.playerId.slice(-4).toUpperCase()}`;
+            state.playerName = playerName;
+
+            const res = await fetch('/api/rooms', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    seed: options.seed,
+                    centralRegionTemplate: options.centralRegionTemplate || null,
+                    destroyedBricks: options.destroyedBricks,
+                    extraBases: options.extraBases,
+                    colorCycleDirection: options.colorCycleDirection,
+                    colorCycleAnchorCount: options.colorCycleAnchorCount,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.room) {
+                throw new Error(data.error || 'No se pudo crear la sala.');
+            }
+
+            const welcome = await openWebSocket({
+                roomCode: data.room.code,
+                playerName,
+                create: false,
+                seed: data.room.seed,
+                centralRegionTemplate: options.centralRegionTemplate || null,
+                destroyedBricks: options.destroyedBricks,
+                extraBases: options.extraBases,
+                colorCycleDirection: options.colorCycleDirection,
+                colorCycleAnchorCount: options.colorCycleAnchorCount,
+            });
+
+            return welcome;
+        },
+
+        async joinRoom(options = {}) {
+            const code = normalizeCode(options.roomCode);
+            if (code.length !== 4) {
+                throw new Error('Ingresa un código de sala válido de 4 caracteres.');
+            }
+            const playerName = (options.playerName || state.playerName || '').trim() || `Piloto-${state.playerId.slice(-4).toUpperCase()}`;
+            state.playerName = playerName;
+
+            const checkRes = await fetch(`/api/rooms/${encodeURIComponent(code)}`);
+            const checkData = await checkRes.json();
+            if (!checkRes.ok || !checkData.room) {
+                throw new Error(checkData.error || 'Sala no encontrada.');
+            }
+
+            const welcome = await openWebSocket({
+                roomCode: code,
+                playerName,
+                create: false,
+            });
+
+            return welcome;
+        },
+
+        leaveRoom() {
+            state.manualDisconnect = true;
+            if (state.reconnectTimer) {
+                clearTimeout(state.reconnectTimer);
+                state.reconnectTimer = null;
+            }
+            if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+                sendRaw({ type: 'room:leave' });
+            }
+            if (state.ws) {
+                try {
+                    state.ws.onclose = null;
+                    state.ws.close();
+                } catch (_) {}
+                state.ws = null;
+            }
+            state.status = 'idle';
+            state.error = null;
+            state.roomCode = null;
+            state.seed = null;
+            state.hostId = null;
+            state.players = [];
+            state.remoteBuffers.clear();
+            state.killedEnemyIds.clear();
+            state.latestEnemies = [];
+            state.latestPickups = [];
+            state.lastSentEnemyMap.clear();
+            state.forceFullEnemySync = true;
+            state.lastEnemiesSentAt = 0;
+            state.pendingJoinParams = null;
+            if (window.gameState) {
+                window.gameState.roomCode = null;
+                window.gameState.remotePlayers = [];
+            }
+            notify();
+        },
+
+        isHost() {
+            return Boolean(this.isInRoom() && state.hostId && state.hostId === state.playerId);
+        },
+
+        hasKilledEnemy(enemyId) {
+            return Boolean(enemyId && state.killedEnemyIds.has(enemyId));
+        },
+
+        markEnemyKilledLocally(enemyId) {
+            if (!enemyId) return;
+            state.killedEnemyIds.add(enemyId);
+        },
+
+        sendTemplateIfHost(centralRegionTemplate) {
+            if (!this.isConnected()) return;
+            if (state.hostId !== state.playerId) return;
+            if (!centralRegionTemplate || !Array.isArray(centralRegionTemplate.obstacles) || centralRegionTemplate.obstacles.length === 0) return;
+            sendRaw({
+                type: 'room:template',
+                centralRegionTemplate,
+            });
+        },
+
+        maybeSendPlayerState(gs, nowMs = performance.now(), force = false) {
+            if (!gs || !gs.gameStarted || !this.isConnected()) return;
+            if (!force && nowMs - state.lastStateSentAt < SNAPSHOT_INTERVAL_MS) return;
+            state.lastStateSentAt = nowMs;
+            state.seq += 1;
+
+            const vx = Number.isFinite(gs.playerX - gs.playerPrevX) ? gs.playerX - gs.playerPrevX : 0;
+            const vy = Number.isFinite(gs.playerY - gs.playerPrevY) ? gs.playerY - gs.playerPrevY : 0;
+            const vs = gs.shipVisualState || {};
+            const hpVal = Number.isFinite(gs.playerLives) ? Math.max(0, gs.playerLives) : 0;
+            const isAlive = Boolean(gs.gameActive && hpVal > 0);
+
+            sendRaw({
+                type: 'player:state',
+                seq: state.seq,
+                x: gs.playerX,
+                y: gs.playerY,
+                rot: gs.playerRotation || 0,
+                vx,
+                vy,
+                weaponId: window.WEAPON_SYSTEM && window.WEAPON_SYSTEM.currentWeapon ? window.WEAPON_SYSTEM.currentWeapon.id : 0,
+                hp: hpVal,
+                alive: isAlive,
+                turboActive: Boolean(gs.turboActive),
+                blackTurboActive: Boolean(gs.blackTurboActive),
+                bluePlayerActive: Boolean(gs.bluePlayerActive),
+                shipVisualState: {
+                    isIdle: vs.isIdle !== undefined ? Boolean(vs.isIdle) : true,
+                    isMoving: Boolean(vs.isMoving),
+                    idleBlend: Number.isFinite(vs.idleBlend) ? vs.idleBlend : 1,
+                    rearTrail: Number.isFinite(vs.rearTrail) ? vs.rearTrail : 0,
+                    leftTrail: Number.isFinite(vs.leftTrail) ? vs.leftTrail : 0,
+                    rightTrail: Number.isFinite(vs.rightTrail) ? vs.rightTrail : 0,
+                    leftReverseBlend: Number.isFinite(vs.leftReverseBlend) ? vs.leftReverseBlend : 0,
+                    rightReverseBlend: Number.isFinite(vs.rightReverseBlend) ? vs.rightReverseBlend : 0,
+                    isReversing: Boolean(vs.isReversing),
+                },
+            });
+        },
+
+        sendMuzzleFx(payload) {
+            if (!this.isConnected() || !payload) return;
+            sendRaw({
+                type: 'fx:muzzle',
+                ...payload,
+            });
+        },
+
+        sendBrickDamaged(brickKey, health, hitX, hitY) {
+            if (!this.isConnected() || !brickKey) return;
+            const parsedHealth = Number(health);
+            if (!Number.isFinite(parsedHealth) || parsedHealth <= 0) return;
+            sendRaw({
+                type: 'brick:damage',
+                brickKey,
+                health: Math.round(parsedHealth * 100) / 100,
+                hitX: Number.isFinite(hitX) ? Math.round(hitX * 10) / 10 : undefined,
+                hitY: Number.isFinite(hitY) ? Math.round(hitY * 10) / 10 : undefined,
+            });
+        },
+
+        sendBrickDestroyed(brickKey) {
+            if (!this.isConnected() || !brickKey) return;
+            sendRaw({
+                type: 'brick:destroy',
+                brickKey,
+            });
+        },
+
+        sendBaseCreated(payload) {
+            if (!this.isConnected() || !payload) return;
+            sendRaw({
+                type: 'base:create',
+                x: payload.x,
+                y: payload.y,
+                colorCycleDirection: payload.colorCycleDirection,
+                colorCycleAnchorCount: payload.colorCycleAnchorCount,
+            });
+        },
+
+        getLatestEnemies() {
+            return Array.isArray(state.latestEnemies) ? state.latestEnemies.slice() : [];
+        },
+
+        getLatestPickups() {
+            return Array.isArray(state.latestPickups) ? state.latestPickups.slice() : [];
+        },
+
+        maybeSendEnemiesSync(enemies, nowMs = performance.now(), force = false) {
+            if (!this.isConnected() || !this.isHost()) return;
+            if (!force && !state.forceFullEnemySync && nowMs - state.lastEnemiesSentAt < SNAPSHOT_INTERVAL_MS) return;
+            state.lastEnemiesSentAt = nowMs;
+
+            const sendFull = Boolean(force || state.forceFullEnemySync || state.lastSentEnemyMap.size === 0);
+            const activeList = [];
+            const inactiveList = [];
+            const serialize = (e) => {
+                const vxVal = Number.isFinite(e._realVx) ? e._realVx : (e.speedX || 0);
+                const vyVal = Number.isFinite(e._realVy) ? e._realVy : (e.speedY || 0);
+                return {
+                    id: e.id,
+                    type: e.type,
+                    x: Math.round(e.x * 10) / 10,
+                    y: Math.round(e.y * 10) / 10,
+                    vx: Math.round(vxVal * 100) / 100,
+                    vy: Math.round(vyVal * 100) / 100,
+                    hitsTaken: Number(e.hitsTaken || 0),
+                    hitsRequired: Number(e.hitsRequired || 1),
+                    active: Boolean(e.active),
+                    auraSlowed: Boolean(e.auraSlowed),
+                    absorbedByVioletId: e.absorbedByVioletId || null,
+                };
+            };
+            if (Array.isArray(enemies)) {
+                for (let i = 0; i < enemies.length; i++) {
+                    const e = enemies[i];
+                    if (!e || e.deadClass || !e.id) continue;
+                    if (e.active) {
+                        if (activeList.length < 720) activeList.push(serialize(e));
+                    } else if (activeList.length + inactiveList.length < 720) {
+                        inactiveList.push(serialize(e));
+                    }
+                }
+            }
+            const list = activeList.length >= 720
+                ? activeList
+                : activeList.concat(inactiveList.slice(0, 720 - activeList.length));
+            state.latestEnemies = list.slice();
+
+            if (sendFull) {
+                state.forceFullEnemySync = false;
+                state.lastSentEnemyMap.clear();
+                for (let i = 0; i < list.length; i++) {
+                    state.lastSentEnemyMap.set(list[i].id, list[i]);
+                }
+                sendRaw({
+                    type: 'enemies:sync',
+                    mode: 'full',
+                    enemies: list,
+                });
+                return;
+            }
+
+            const changed = [];
+            const presentIds = new Set();
+            for (let i = 0; i < list.length; i++) {
+                const cur = list[i];
+                presentIds.add(cur.id);
+                const prev = state.lastSentEnemyMap.get(cur.id);
+                if (
+                    !prev ||
+                    Math.abs(cur.x - prev.x) >= 0.3 ||
+                    Math.abs(cur.y - prev.y) >= 0.3 ||
+                    Math.abs(cur.vx - prev.vx) >= 0.35 ||
+                    Math.abs(cur.vy - prev.vy) >= 0.35 ||
+                    cur.hitsTaken !== prev.hitsTaken ||
+                    cur.active !== prev.active ||
+                    cur.auraSlowed !== prev.auraSlowed ||
+                    cur.absorbedByVioletId !== prev.absorbedByVioletId
+                ) {
+                    changed.push(cur);
+                    state.lastSentEnemyMap.set(cur.id, cur);
+                }
+            }
+
+            const removedIds = [];
+            for (const prevId of state.lastSentEnemyMap.keys()) {
+                if (!presentIds.has(prevId)) {
+                    removedIds.push(prevId);
+                    state.lastSentEnemyMap.delete(prevId);
+                }
+            }
+
+            if (changed.length > 0 || removedIds.length > 0) {
+                sendRaw({
+                    type: 'enemies:sync',
+                    mode: 'delta',
+                    enemies: changed,
+                    removedIds,
+                });
+            }
+        },
+
+        sendEnemyHit(enemyId, amount, impactAngle, enemySnapshot, handledOnHost = false) {
+            if (!this.isConnected() || !enemyId) return;
+            sendRaw({
+                type: 'enemy:hit',
+                enemyId,
+                amount: Number.isFinite(amount) ? amount : 1,
+                impactAngle: Number.isFinite(impactAngle) ? impactAngle : 0,
+                handledOnHost: Boolean(handledOnHost),
+                enemyType: enemySnapshot ? enemySnapshot.type : undefined,
+                x: enemySnapshot ? enemySnapshot.x : undefined,
+                y: enemySnapshot ? enemySnapshot.y : undefined,
+                hitsRequired: enemySnapshot ? enemySnapshot.hitsRequired : undefined,
+                fatal: Boolean(handledOnHost),
+            });
+        },
+
+        sendAcidVolley(volley) {
+            if (!this.isConnected() || !this.isHost() || !Array.isArray(volley) || volley.length === 0) return;
+            sendRaw({
+                type: 'fx:acid',
+                volley,
+            });
+        },
+
+        sendPickupSpawn(pickup) {
+            if (!this.isConnected() || !this.isHost() || !pickup || !pickup.id) return;
+            sendRaw({
+                type: 'pickup:spawn',
+                id: pickup.id,
+                startX: pickup.startX,
+                startY: pickup.startY,
+                targetX: pickup.targetX,
+                targetY: pickup.targetY,
+                color: pickup.color,
+                ammo: pickup.ammo,
+            });
+        },
+
+        sendPickupCollect(pickupId) {
+            if (!this.isConnected() || !pickupId) return;
+            sendRaw({
+                type: 'pickup:collect',
+                pickupId,
+            });
+        },
+    };
+
+    window.MULTIPLAYER_CLIENT = MULTIPLAYER_CLIENT;
+})();

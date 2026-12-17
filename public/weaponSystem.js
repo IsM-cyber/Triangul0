@@ -498,6 +498,17 @@
                 if (window.COOLDOWN_SYSTEM) COOLDOWN_SYSTEM.incrementShots('minigun');
                 this.updateAmmoDisplay();
                 this.createMinigunMuzzleEffect(gameState.playerX, gameState.playerY, baseAngle, spread);
+                if (window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.sendMuzzleFx === 'function') {
+                    window.MULTIPLAYER_CLIENT.sendMuzzleFx({
+                        weaponType: 'minigun',
+                        x: gameState.playerX,
+                        y: gameState.playerY,
+                        angle: finalAngle,
+                        speed: this.MINIGUN.speed,
+                        maxDistance: this.MINIGUN.maxDistance,
+                        color: this.MINIGUN.projectileColor,
+                    });
+                }
             },
     
         shoot(fromX, fromY, targetX, targetY) {
@@ -567,6 +578,22 @@
             if (window.SOUND_SYSTEM && weapon.type !== 'contact' && weapon.type !== 'machinegun' && weapon.type !== 'minigun') {
                 const pitch = 0.9 + Math.random() * 0.2;
                 SOUND_SYSTEM.play('shot_' + weapon.type, 0.5, pitch);
+            }
+
+            if (window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.sendMuzzleFx === 'function' && projectiles.length > 0) {
+                const fxPayload = {
+                    weaponType: weapon.type,
+                    x: fromX,
+                    y: fromY,
+                    angle: projectiles[0].originalAngle,
+                    speed: weapon.speed,
+                    maxDistance: weapon.maxDistance,
+                    color: weapon.projectileColor,
+                };
+                if (weapon.type === 'shotgun') {
+                    fxPayload.pellets = projectiles.map((p) => p.originalAngle);
+                }
+                window.MULTIPLAYER_CLIENT.sendMuzzleFx(fxPayload);
             }
 
             return projectiles;
@@ -1303,6 +1330,20 @@
                 }
             }
 
+            if (window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.sendMuzzleFx === 'function') {
+                window.MULTIPLAYER_CLIENT.sendMuzzleFx({
+                    weaponType: 'contact',
+                    x: gameState.playerX,
+                    y: gameState.playerY,
+                    angle,
+                    muzzleX: originX,
+                    muzzleY: originY,
+                    visualEndX,
+                    visualEndY,
+                    color: '#00ffcc',
+                });
+            }
+
             // 3) Aplicar daño en CONO de 45° (22.5° a cada lado)
             //    - Enemigos dentro del cono reciben 2 de daño
             //    - Bricks dentro del cono reciben 2 de daño (y pueden destruirse)
@@ -1378,6 +1419,8 @@
                         BRICK_SYSTEM.applyDamageVisual(obs.element, dmgLevel);
                         if (obs.health <= 0) {
                             BRICK_SYSTEM.destroyBrick(obs, -1);
+                        } else if (typeof BRICK_SYSTEM.syncBrickDamage === 'function') {
+                            BRICK_SYSTEM.syncBrickDamage(obs, obs.x, obs.y);
                         }
                     }
                 }
@@ -1415,6 +1458,8 @@
                     BRICK_SYSTEM.applyDamageVisual(obstacle.element, BRICK_SYSTEM.BRICK_HEALTH - obstacle.health);
                     if (obstacle.health <= 0) {
                         BRICK_SYSTEM.destroyBrick(obstacle, -1);
+                    } else if (typeof BRICK_SYSTEM.syncBrickDamage === 'function') {
+                        BRICK_SYSTEM.syncBrickDamage(obstacle, obstacle.x, obstacle.y);
                     }
                 }
             }
@@ -1684,10 +1729,93 @@
             setTimeout(() => { if (shockwave.parentNode) shockwave.remove(); }, 400);
         },
     
+        spawnRemoteWeaponShot(msg) {
+            if (!msg || !window.gameState || !gameState.gameStarted || !gameState.gameActive) return;
+            const weaponMap = {
+                contact: this.CONTACT,
+                rifle: this.RIFLE,
+                shotgun: this.SHOTGUN,
+                machinegun: this.MACHINEGUN,
+                sniper: this.SNIPER,
+                bazooka: this.BAZOOKA,
+                minigun: this.MINIGUN,
+            };
+            const weaponDef = weaponMap[msg.weaponType] || this.RIFLE;
+            const x = Number(msg.x);
+            const y = Number(msg.y);
+            const angle = Number(msg.angle);
+            if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(angle)) return;
+
+            const dist = Math.hypot(x - (gameState.playerX || 0), y - (gameState.playerY || 0));
+            if (dist <= 950 && window.SOUND_SYSTEM) {
+                const vol = Math.max(0.06, 0.34 * (1 - dist / 950));
+                SOUND_SYSTEM.play('shot_' + weaponDef.type, vol, 0.95 + Math.random() * 0.1);
+            }
+
+            if (dist > 1400) return;
+
+            if (weaponDef.type === 'contact') {
+                const originX = Number.isFinite(msg.muzzleX) ? msg.muzzleX : (x + Math.cos(angle) * 15);
+                const originY = Number.isFinite(msg.muzzleY) ? msg.muzzleY : (y + Math.sin(angle) * 15);
+                const endX = Number.isFinite(msg.visualEndX) ? msg.visualEndX : (originX + Math.cos(angle) * 25);
+                const endY = Number.isFinite(msg.visualEndY) ? msg.visualEndY : (originY + Math.sin(angle) * 25);
+                if (typeof RAYO !== 'undefined' && window.CANVAS_RENDER) {
+                    CANVAS_RENDER.spawnParticle({
+                        x: x + Math.cos(angle) * 8,
+                        y: y + Math.sin(angle) * 8,
+                        life: 0.06,
+                        shape: 'muzzle-flash',
+                        angle,
+                        length: 8,
+                        width: 4,
+                        spikes: 3,
+                        spread: 0.45,
+                        color: '#00ffcc',
+                        coreColor: '#ffffff',
+                        alphaDecay: 0.9,
+                        followPlayer: false,
+                    });
+                    const bolt = RAYO.crearBolt(originX, originY, endX, endY, { VIDA: 0.18 });
+                    CANVAS_RENDER.spawnParticle(bolt);
+                }
+                return;
+            }
+
+            if (window.CANVAS_RENDER) {
+                CANVAS_RENDER.spawnParticle({
+                    x: x + Math.cos(angle) * 8,
+                    y: y + Math.sin(angle) * 8,
+                    life: 0.07,
+                    shape: 'muzzle-flash',
+                    angle,
+                    length: weaponDef.type === 'bazooka' ? 18 : 13,
+                    width: weaponDef.type === 'bazooka' ? 12 : 6,
+                    spikes: 3,
+                    spread: 0.45,
+                    color: weaponDef.projectileColor || '#ffdd66',
+                    coreColor: '#ffffff',
+                    alphaDecay: 0.92,
+                    followPlayer: false,
+                });
+            }
+
+            if (weaponDef.type === 'shotgun' && Array.isArray(msg.pellets) && msg.pellets.length > 0) {
+                msg.pellets.forEach((pAngle, i) => {
+                    const proj = this.createProjectile(x, y, pAngle, weaponDef, i);
+                    proj.isRemote = true;
+                    gameState.projectiles.push(proj);
+                });
+            } else {
+                const proj = this.createProjectile(x, y, angle, weaponDef, 0);
+                proj.isRemote = true;
+                gameState.projectiles.push(proj);
+            }
+        },
+
         getCurrentWeapon() {
             return this.currentWeapon;
         },
-    
+
         resetStats() {
             this.rifleShots = 0;
             this.shotgunShots = 0;
@@ -1702,5 +1830,5 @@
             this.minigunHeat = 0;
         }
     };
-    
+
     window.WEAPON_SYSTEM = WEAPON_SYSTEM;

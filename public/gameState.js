@@ -53,6 +53,9 @@ let gameState = {
     playerPrevX: 900,
     playerPrevY: 900,
     stains: [],
+    damagedBricks: new Map(),
+    destroyedBricks: new Set(),
+    restoredRubbleBricks: new Set(),
     minimapVisible: false,
         useSpatialHash: true,  // Feature flag: ON para test
             useRenderBatching: true,  // Feature flag: ON para test
@@ -106,6 +109,10 @@ let gameState = {
     cooldownWeaponType: null,
     playerVisualOffsetX: 0,
     playerVisualOffsetY: 0,
+    roomCode: null,
+    localPlayerId: null,
+    squadColor: null,
+    remotePlayers: [],
     shipVisualState: {
         isIdle: true,
         isMoving: false,

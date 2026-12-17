@@ -221,11 +221,24 @@
             playerPrevX: spawnTargetX,
             playerPrevY: spawnTargetY,
             stains: [],
+            damagedBricks:
+                hydratedSave && hydratedSave.damagedBricks instanceof Map
+                    ? new Map(hydratedSave.damagedBricks)
+                    : (hydratedSave && hydratedSave.damagedBricks && typeof hydratedSave.damagedBricks === 'object'
+                        ? new Map(
+                            Object.entries(hydratedSave.damagedBricks).filter(
+                                ([, hp]) => Number.isFinite(Number(hp)) && Number(hp) > 0
+                            ).map(([k, hp]) => [k, Number(hp)])
+                        )
+                        : new Map()),
             destroyedBricks:
                 hydratedSave && Array.isArray(hydratedSave.destroyedBricks)
                     ? new Set(hydratedSave.destroyedBricks)
                     : new Set(),
-            restoredRubbleBricks: new Set(),
+            restoredRubbleBricks:
+                hydratedSave && hydratedSave.hasRestoredBrickStains && Array.isArray(hydratedSave.destroyedBricks)
+                    ? new Set(hydratedSave.destroyedBricks)
+                    : new Set(),
             minimapVisible: false,
             centralRegionTemplate: restoredTemplate,
             shotsFired: 0,
@@ -285,6 +298,10 @@
             homeBases: [],
             playerVisualOffsetX: 0,
             playerVisualOffsetY: 0,
+            roomCode: (hydratedSave && hydratedSave.roomCode) || (window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.getSummary().roomCode) || null,
+            localPlayerId: (window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.getLocalPlayerId()) || null,
+            squadColor: (hydratedSave && hydratedSave.squadColor) || (window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.getSummary().color) || null,
+            remotePlayers: [],
             shipVisualState: {
                 isIdle: true,
                 isMoving: false,
@@ -334,6 +351,13 @@
         }
         loadGameSounds();
         DIRECTED_CORPSE_SYSTEM.clearAllCorpses();
+        if (hydratedSave && Array.isArray(hydratedSave.permanentCorpses) && hydratedSave.permanentCorpses.length > 0 && typeof DIRECTED_CORPSE_SYSTEM !== 'undefined') {
+            const maxPermanent = DIRECTED_CORPSE_SYSTEM.MAX_PERMANENT_CORPSES || 250;
+            DIRECTED_CORPSE_SYSTEM.permanentCorpses = hydratedSave.permanentCorpses
+                .filter((c) => c && Number.isFinite(c.x) && Number.isFinite(c.y))
+                .slice(-maxPermanent)
+                .map((c) => ({ ...c, isPermanent: true }));
+        }
         TENTACLE_SYSTEM.clearAllTentacles();
 
         if (hydratedSave && Array.isArray(hydratedSave.permanentStains)) {
@@ -379,6 +403,22 @@
                         shape: typeof savedStain.shape === 'number' ? savedStain.shape : 0.5,
                         grayValue: savedStain.grayValue
                     });
+                } else if (savedStain.type === 'ship-wreck') {
+                    if (typeof applyRemoteShipWreck === 'function') {
+                        applyRemoteShipWreck(savedStain);
+                    } else {
+                        gameState.stains.push({
+                            x: savedStain.x,
+                            y: savedStain.y,
+                            type: 'ship-wreck',
+                            createdAt: Date.now(),
+                            color: typeof savedStain.color === 'string' ? savedStain.color : '#e94560',
+                            size: typeof savedStain.size === 'number' ? savedStain.size : 1,
+                            opacity: typeof savedStain.opacity === 'number' ? savedStain.opacity : 0.92,
+                            shape: typeof savedStain.shape === 'number' ? savedStain.shape : 0.5,
+                            grayValue: savedStain.grayValue
+                        });
+                    }
                 }
             });
         }
@@ -436,7 +476,10 @@
         if (cursor) cursor.style.display = 'block';
 
         if (gameState.centralRegionTemplate.obstacles.length === 0) {
-            createCentralRegionTemplate();
+            createCentralRegionTemplate(gameState.seed);
+            if (window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.sendTemplateIfHost === 'function') {
+                window.MULTIPLAYER_CLIENT.sendTemplateIfHost(gameState.centralRegionTemplate);
+            }
         } else {
             gameState.centralRegionTemplate.obstacles.forEach((obstacleTemplate) => {
                 if (obstacleTemplate.isSlow) {
@@ -533,17 +576,52 @@
         gameState.currentRegionX = Math.floor(gameState.playerX / REGION_WIDTH);
         gameState.currentRegionY = Math.floor(gameState.playerY / REGION_HEIGHT);
 
-        for (let i = 0; i < 30; i++) {
-            createEnemy('orange');
-        }
+        const inCoopRoom = Boolean(window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isInRoom && window.MULTIPLAYER_CLIENT.isInRoom());
+        const isCoopGuest = Boolean(inCoopRoom && (!window.MULTIPLAYER_CLIENT.isHost || !window.MULTIPLAYER_CLIENT.isHost()));
+        const isCoopRoomRespawn = Boolean(inCoopRoom && hydratedSave && hydratedSave.isCoopRespawn);
+        const roomPlayerCount = (inCoopRoom && window.MULTIPLAYER_CLIENT.getSummary)
+            ? Number(window.MULTIPLAYER_CLIENT.getSummary().playerCount || 1)
+            : 1;
 
-        createEnemy('fuchsia');
-        createEnemy('fuchsia');
-        createEnemy('fuchsia');
+        if (isCoopGuest || (isCoopRoomRespawn && roomPlayerCount > 1)) {
+            const cachedEnemies = (window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.getLatestEnemies === 'function')
+                ? window.MULTIPLAYER_CLIENT.getLatestEnemies()
+                : [];
+            const initialEnemies = (hydratedSave && Array.isArray(hydratedSave.enemies) && hydratedSave.enemies.length > 0)
+                ? hydratedSave.enemies
+                : cachedEnemies;
+            if (typeof syncRemoteEnemiesFromServer === 'function' && initialEnemies.length > 0) {
+                syncRemoteEnemiesFromServer(initialEnemies);
+            }
+            const cachedPickups = (window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.getLatestPickups === 'function')
+                ? window.MULTIPLAYER_CLIENT.getLatestPickups()
+                : [];
+            const initialPickups = (hydratedSave && Array.isArray(hydratedSave.pickups) && hydratedSave.pickups.length > 0)
+                ? hydratedSave.pickups
+                : cachedPickups;
+            if (typeof applyRemotePickupSpawned === 'function' && initialPickups.length > 0) {
+                initialPickups.forEach((pk) => applyRemotePickupSpawned(pk));
+            }
+            updateEnemyActivity();
+            if (!isCoopGuest && inCoopRoom && window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.maybeSendEnemiesSync === 'function') {
+                window.MULTIPLAYER_CLIENT.maybeSendEnemiesSync(gameState.enemies, performance.now(), true);
+            }
+        } else {
+            for (let i = 0; i < 30; i++) {
+                createEnemy('orange');
+            }
 
-        updateEnemyActivity();
-        if (gameState.bluePlayerActive && typeof ensureBlueEnemiesPack === 'function') {
-            ensureBlueEnemiesPack();
+            createEnemy('fuchsia');
+            createEnemy('fuchsia');
+            createEnemy('fuchsia');
+
+            updateEnemyActivity();
+            if (gameState.bluePlayerActive && typeof ensureBlueEnemiesPack === 'function') {
+                ensureBlueEnemiesPack();
+            }
+            if (inCoopRoom && window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.maybeSendEnemiesSync === 'function') {
+                window.MULTIPLAYER_CLIENT.maybeSendEnemiesSync(gameState.enemies, performance.now(), true);
+            }
         }
         updateExistingRegionBackgrounds();
         updateCamera();
@@ -556,6 +634,9 @@
 
         document.body.dataset.state = 'playing';
         syncBodyTelemetry();
+        if (inCoopRoom && window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.maybeSendPlayerState === 'function') {
+            window.MULTIPLAYER_CLIENT.maybeSendPlayerState(gameState, performance.now(), true);
+        }
         if (window.TRIANGUL0_PERSISTENCE && window.TRIANGUL0_PERSISTENCE.onProgressChange) {
             window.TRIANGUL0_PERSISTENCE.onProgressChange();
         }
@@ -596,6 +677,9 @@
                     if (typeof updateAcidSpits === 'function') {
                         updateAcidSpits(deltaTime);
                     }
+                    if (window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.maybeSendPlayerState === 'function') {
+                        window.MULTIPLAYER_CLIENT.maybeSendPlayerState(gameState, performance.now());
+                    }
 
                     if (gameState.gameActive) {
                         updateDynamicLoading();
@@ -614,15 +698,23 @@
                             }
                         }
 
-                        if (shouldCreateGreenEnemy() && gameState.greenEnemiesCount === 0) {
-                            createGreenEnemy();
-                        }
+                        const isCoopGuestLoop = Boolean(
+                            window.MULTIPLAYER_CLIENT &&
+                            window.MULTIPLAYER_CLIENT.isInRoom &&
+                            window.MULTIPLAYER_CLIENT.isInRoom() &&
+                            (!window.MULTIPLAYER_CLIENT.isHost || !window.MULTIPLAYER_CLIENT.isHost())
+                        );
+                        if (!isCoopGuestLoop) {
+                            if (shouldCreateGreenEnemy() && gameState.greenEnemiesCount === 0) {
+                                createGreenEnemy();
+                            }
 
-                        if (typeof shouldCreateBlueEnemy === 'function' && shouldCreateBlueEnemy()) {
-                            if (typeof ensureBlueEnemiesPack === 'function') {
-                                ensureBlueEnemiesPack();
-                            } else {
-                                createBlueEnemy();
+                            if (typeof shouldCreateBlueEnemy === 'function' && shouldCreateBlueEnemy()) {
+                                if (typeof ensureBlueEnemiesPack === 'function') {
+                                    ensureBlueEnemiesPack();
+                                } else {
+                                    createBlueEnemy();
+                                }
                             }
                         }
 
@@ -1005,6 +1097,9 @@
 
     function returnToTitle() {
         clearActiveInputs();
+        if (window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.leaveRoom === 'function') {
+            window.MULTIPLAYER_CLIENT.leaveRoom();
+        }
         if (gameState.blackTurboTimer) {
             clearTimeout(gameState.blackTurboTimer);
             gameState.blackTurboTimer = null;
@@ -1206,6 +1301,141 @@
         };
     }
 
+    function getCoopRespawnPayload() {
+        const baseWorld = getSavePayload();
+        const validStains = Array.isArray(gameState.stains)
+            ? gameState.stains.filter((s) => s && Number.isFinite(s.x) && Number.isFinite(s.y) && s.type)
+            : [];
+        const permanentStains = validStains
+            .slice(-4500)
+            .map((s) => {
+                const entry = {
+                    type: s.type,
+                    x: Math.round(s.x * 10) / 10,
+                    y: Math.round(s.y * 10) / 10
+                };
+                if (typeof s.color === 'string') entry.color = s.color;
+                if (s.size !== undefined) entry.size = s.size;
+                if (typeof s.opacity === 'number') entry.opacity = Math.round(s.opacity * 100) / 100;
+                if (typeof s.shape === 'number') entry.shape = Math.round(s.shape * 100) / 100;
+                if (typeof s.grayValue === 'number') entry.grayValue = s.grayValue;
+                return entry;
+            });
+
+        const permanentCorpses = [];
+        if (typeof DIRECTED_CORPSE_SYSTEM !== 'undefined' && DIRECTED_CORPSE_SYSTEM) {
+            const settled = Array.isArray(DIRECTED_CORPSE_SYSTEM.permanentCorpses)
+                ? DIRECTED_CORPSE_SYSTEM.permanentCorpses
+                : [];
+            for (let i = 0; i < settled.length; i++) {
+                const c = settled[i];
+                if (c && Number.isFinite(c.x) && Number.isFinite(c.y)) {
+                    permanentCorpses.push({ ...c, isPermanent: true });
+                }
+            }
+            const active = Array.isArray(DIRECTED_CORPSE_SYSTEM.activeCorpses)
+                ? DIRECTED_CORPSE_SYSTEM.activeCorpses
+                : [];
+            for (let i = 0; i < active.length; i++) {
+                const c = active[i];
+                if (c && Number.isFinite(c.x) && Number.isFinite(c.y)) {
+                    permanentCorpses.push({
+                        x: c.x,
+                        y: c.y,
+                        radius: c.radius,
+                        impactAngle: c.impactAngle,
+                        variant: c.variant,
+                        visualVariant: c.visualVariant,
+                        isGreen: Boolean(c.isGreen),
+                        isBlue: Boolean(c.isBlue),
+                        isViolet: Boolean(c.isViolet),
+                        isOrange: Boolean(c.isOrange),
+                        isPermanent: true,
+                    });
+                }
+            }
+        }
+
+        const hb = baseWorld.homeBase || { x: 900, y: 900 };
+        const hbRegionX = Math.floor(Number(hb.x) / REGION_WIDTH);
+        const hbRegionY = Math.floor(Number(hb.y) / REGION_HEIGHT);
+        const isHost = Boolean(window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isHost && window.MULTIPLAYER_CLIENT.isHost());
+        let liveEnemies = (window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.getLatestEnemies === 'function')
+            ? window.MULTIPLAYER_CLIENT.getLatestEnemies()
+            : [];
+        if (isHost && Array.isArray(gameState.enemies) && gameState.enemies.length > 0) {
+            liveEnemies = gameState.enemies
+                .filter((e) => e && !e.deadClass && e.id)
+                .slice(0, 720)
+                .map((e) => ({
+                    id: e.id,
+                    type: e.type,
+                    x: Math.round(e.x * 10) / 10,
+                    y: Math.round(e.y * 10) / 10,
+                    vx: Math.round((Number.isFinite(e._realVx) ? e._realVx : (e.speedX || 0)) * 100) / 100,
+                    vy: Math.round((Number.isFinite(e._realVy) ? e._realVy : (e.speedY || 0)) * 100) / 100,
+                    hitsTaken: Number(e.hitsTaken || 0),
+                    hitsRequired: Number(e.hitsRequired || 1),
+                    active: Boolean(e.active),
+                    auraSlowed: Boolean(e.auraSlowed),
+                    absorbedByVioletId: e.absorbedByVioletId || null,
+                }));
+        }
+        const livePickups = (window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.getLatestPickups === 'function')
+            ? window.MULTIPLAYER_CLIENT.getLatestPickups()
+            : [];
+
+        return {
+            ...baseWorld,
+            roomCode: gameState.roomCode || (window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.getSummary().roomCode) || null,
+            squadColor: gameState.squadColor || (window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.getSummary().color) || null,
+            permanentStains,
+            permanentCorpses,
+            damagedBricks:
+                gameState.damagedBricks instanceof Map
+                    ? Object.fromEntries(gameState.damagedBricks)
+                    : {},
+            hasRestoredBrickStains: true,
+            isCoopRespawn: true,
+            enemies: liveEnemies,
+            pickups: livePickups,
+            spawn: {
+                x: Number(hb.x ?? 900),
+                y: Number(hb.y ?? 900),
+                regionX: hbRegionX,
+                regionY: hbRegionY,
+            },
+            ammoCount: {
+                rifle: 0,
+                shotgun: 0,
+                machinegun: 0,
+                sniper: 0,
+                bazooka: 0,
+                minigun: 0,
+            },
+            score: 0,
+            hits: 0,
+            wallsDestroyed: 0,
+            specialHits: 0,
+            greenHits: 0,
+            blueHits: 0,
+            violetHits: 0,
+            pestilenceDamageReceived: 0,
+            splashDamageReceived: 0,
+            tentacleDamageReceived: 0,
+            tentaclesDestroyed: 0,
+            rifleShots: 0,
+            shotgunShots: 0,
+            machinegunShots: 0,
+            minigunShots: 0,
+            playerLives: 99,
+            turboCurrent: 12.0,
+            currentWeaponId: 0,
+            blackTurboActive: false,
+            bluePlayerActive: false,
+        };
+    }
+
     window.TRIANGUL0_GAME = {
         startWithProfile,
         returnToTitle,
@@ -1213,6 +1443,7 @@
         setPaused,
         togglePause,
         getSavePayload,
+        getCoopRespawnPayload,
         requestFullscreen: requestGameplayFullscreen,
         unlockAudio: unlockAudioContext,
         isPlaying: () => Boolean(gameState.gameStarted && gameState.gameActive),

@@ -1,16 +1,21 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApiApp } from './src/server/app.ts';
+import { attachRoomWebSocketServer, RoomManager } from './src/server/rooms.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 
 async function startServer(): Promise<void> {
-  const app = createApiApp();
+  const roomManager = new RoomManager();
+  const app = createApiApp(roomManager);
+  const httpServer = http.createServer(app);
+  attachRoomWebSocketServer(httpServer, roomManager);
   const isProd = process.env.NODE_ENV === 'production';
 
   const sendZipIfPresent = (_req: express.Request, res: express.Response) => {
@@ -155,7 +160,7 @@ async function startServer(): Promise<void> {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`[Triangul0] Servidor escuchando en http://0.0.0.0:${PORT}`);
   });
 }

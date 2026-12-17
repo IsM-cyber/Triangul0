@@ -2321,4 +2321,37 @@ test('reversible entropy origin/scale and red-to-blue color cycle persist across
   assert.equal(afterDeath.world.colorCycleAnchorCount, 40);
 });
 
+test('ship-wreck permanent stains persist across save, load, and game over', () => {
+  const existing = createInitialProfile('wreck_pilot', 'SEED-WRECK');
+  const { world, savedRun } = buildSaveSnapshot(
+    {
+      permanentStains: [
+        {
+          type: 'ship-wreck',
+          x: 1120.5,
+          y: 940.25,
+          shape: 0.38,
+          color: '#1f4280',
+          size: 1.2,
+          opacity: 0.92,
+          grayValue: 110,
+        },
+      ],
+    },
+    existing.world,
+  );
 
+  assert.equal(world.permanentStains.length, 1);
+  assert.equal(world.permanentStains[0].type, 'ship-wreck');
+  assert.equal(world.permanentStains[0].shape, 0.38);
+  assert.equal(world.permanentStains[0].color, '#1f4280');
+
+  const hydrated = buildHydratedLoadState({ ...existing, world, savedRun });
+  assert.equal(hydrated.permanentStains.length, 1);
+  assert.equal(hydrated.permanentStains[0].type, 'ship-wreck');
+  assert.equal(hydrated.permanentStains[0].x, 1120.5);
+
+  const afterDeath = buildGameOverWorldSave({ score: 4000 }, world);
+  assert.equal(afterDeath.world.permanentStains.length, 1);
+  assert.equal(afterDeath.world.permanentStains[0].type, 'ship-wreck');
+});

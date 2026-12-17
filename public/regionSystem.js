@@ -167,37 +167,50 @@ function createRegionContent(regionX, regionY) {
         }
     });
     
-    const enemyCount = Math.floor(Math.random() * 8) + 4;
-    for (let i = 0; i < enemyCount; i++) {
-        createEnemyInRegion('orange', regionX, regionY);
-    }
-    
-    if (Math.random() < 0.3) {
-        createEnemyInRegion('fuchsia', regionX, regionY);
-    }
-    
-    const distanceFromCenter = Math.abs(regionX) + Math.abs(regionY);
-    if (distanceFromCenter >= 2 && Math.random() < 0.1) {
-        createEnemyInRegion('green', regionX, regionY);
-    }
+    const inCoop = Boolean(window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isInRoom && window.MULTIPLAYER_CLIENT.isInRoom());
+    const isCoopHost = Boolean(!inCoop || (window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isHost && window.MULTIPLAYER_CLIENT.isHost()));
 
-    if (
-        typeof VIOLET_BEAST_LOGIC !== 'undefined' &&
-        VIOLET_BEAST_LOGIC.shouldSpawnVioletBeast(regionX, regionY, gameState) &&
-        !(gameState.enemies || []).some(
-            e => e && e.type === 'violet' && !e.deadClass &&
-                Math.floor(e.x / REGION_WIDTH) === regionX &&
-                Math.floor(e.y / REGION_HEIGHT) === regionY
-        ) &&
-        Math.random() < 0.45
-    ) {
-        if (typeof createVioletEnemyInRegion === 'function') {
-            createVioletEnemyInRegion(regionX, regionY);
-        } else {
-            createEnemyInRegion('violet', regionX, regionY);
+    if (isCoopHost) {
+        let enemyRng = Math.random;
+        if (inCoop && typeof createSeededRandom === 'function') {
+            const roomSeed = (window.MULTIPLAYER_CLIENT.getSummary && window.MULTIPLAYER_CLIENT.getSummary().seed) || 'T0';
+            enemyRng = createSeededRandom(`${roomSeed}|enemies|${regionX},${regionY}`);
+        }
+        let regionEnemySeq = 0;
+        const nextEnemyId = () => (inCoop ? `re:${regionX},${regionY}:${regionEnemySeq++}` : null);
+
+        const enemyCount = Math.floor(enemyRng() * 8) + 4;
+        for (let i = 0; i < enemyCount; i++) {
+            createEnemyInRegion('orange', regionX, regionY, enemyRng, nextEnemyId());
+        }
+
+        if (enemyRng() < 0.3) {
+            createEnemyInRegion('fuchsia', regionX, regionY, enemyRng, nextEnemyId());
+        }
+
+        const distanceFromCenter = Math.abs(regionX) + Math.abs(regionY);
+        if (distanceFromCenter >= 2 && enemyRng() < 0.1) {
+            createEnemyInRegion('green', regionX, regionY, enemyRng, nextEnemyId());
+        }
+
+        if (
+            typeof VIOLET_BEAST_LOGIC !== 'undefined' &&
+            VIOLET_BEAST_LOGIC.shouldSpawnVioletBeast(regionX, regionY, gameState) &&
+            !(gameState.enemies || []).some(
+                e => e && e.type === 'violet' && !e.deadClass &&
+                    Math.floor(e.x / REGION_WIDTH) === regionX &&
+                    Math.floor(e.y / REGION_HEIGHT) === regionY
+            ) &&
+            enemyRng() < 0.45
+        ) {
+            if (typeof createVioletEnemyInRegion === 'function') {
+                createVioletEnemyInRegion(regionX, regionY, enemyRng, nextEnemyId());
+            } else {
+                createEnemyInRegion('violet', regionX, regionY, enemyRng, nextEnemyId());
+            }
         }
     }
-    
+
     createRegionVisuals(regionX, regionY);
 }
 
@@ -240,6 +253,15 @@ function createBrickWallFromDefinition(wallDef, regionX, regionY, scaleFactor, w
             worldContainer.appendChild(brick);
         }
         
+        const syncedHealth =
+            gameState.damagedBricks instanceof Map && gameState.damagedBricks.has(brickKey)
+                ? Math.max(0.05, Math.min(brickData.health, Number(gameState.damagedBricks.get(brickKey))))
+                : brickData.health;
+
+        if (!useCanvasBricks && syncedHealth < brickData.health && typeof BRICK_SYSTEM !== 'undefined' && BRICK_SYSTEM.applyDamageVisual) {
+            BRICK_SYSTEM.applyDamageVisual(brick, BRICK_SYSTEM.BRICK_HEALTH - syncedHealth);
+        }
+
         const brickObj = {
             element: brick,
             brickKey: brickKey,
@@ -249,7 +271,7 @@ function createBrickWallFromDefinition(wallDef, regionX, regionY, scaleFactor, w
             height: brickData.height,
             isBrick: true,
             isDestructible: true,
-            health: brickData.health,
+            health: syncedHealth,
             isPrincipal: brickData.isPrincipal,
             orientation: brickData.orientation,
             left: left,
@@ -270,13 +292,32 @@ function createRegionVisuals(regionX, regionY) {
     return;
 }
 
-function createEnemyInRegion(type, regionX, regionY) {
+function createEnemyInRegion(type, regionX, regionY, rngFn = Math.random, fixedEnemyId = null) {
+    if (
+        fixedEnemyId &&
+        window.MULTIPLAYER_CLIENT &&
+        typeof window.MULTIPLAYER_CLIENT.hasKilledEnemy === 'function' &&
+        window.MULTIPLAYER_CLIENT.hasKilledEnemy(fixedEnemyId)
+    ) {
+        return null;
+    }
+    if (
+        fixedEnemyId &&
+        typeof gameState !== 'undefined' &&
+        gameState &&
+        Array.isArray(gameState.enemies) &&
+        gameState.enemies.some((e) => e && e.id === fixedEnemyId && !e.deadClass)
+    ) {
+        return null;
+    }
+
+    const rng = typeof rngFn === 'function' ? rngFn : Math.random;
     let attempts = 0;
     const maxAttempts = 50;
     
     while (attempts < maxAttempts) {
-        const worldX = regionX * REGION_WIDTH + Math.random() * (REGION_WIDTH - 40) + 20;
-        const worldY = regionY * REGION_HEIGHT + Math.random() * (REGION_HEIGHT - 40) + 20;
+        const worldX = regionX * REGION_WIDTH + rng() * (REGION_WIDTH - 40) + 20;
+        const worldY = regionY * REGION_HEIGHT + rng() * (REGION_HEIGHT - 40) + 20;
         
         const distanceToPlayer = Math.sqrt((worldX - gameState.playerX)**2 + (worldY - gameState.playerY)**2);
         if (distanceToPlayer < 80) {
@@ -318,7 +359,7 @@ function createEnemyInRegion(type, regionX, regionY) {
             continue;
         }
         
-        const enemy = createEnemy(type, worldX, worldY);
+        const enemy = createEnemy(type, worldX, worldY, { id: fixedEnemyId, rng });
         
         const playerRegion = getRegionFromWorldCoords(gameState.playerX, gameState.playerY);
         if (regionX === playerRegion.x && regionY === playerRegion.y) {
@@ -328,9 +369,9 @@ function createEnemyInRegion(type, regionX, regionY) {
         return enemy;
     }
     
-    const worldX = regionX * REGION_WIDTH + Math.random() * (REGION_WIDTH - 40) + 20;
-    const worldY = regionY * REGION_HEIGHT + Math.random() * (REGION_HEIGHT - 40) + 20;
-    const enemy = createEnemy(type, worldX, worldY);
+    const worldX = regionX * REGION_WIDTH + rng() * (REGION_WIDTH - 40) + 20;
+    const worldY = regionY * REGION_HEIGHT + rng() * (REGION_HEIGHT - 40) + 20;
+    const enemy = createEnemy(type, worldX, worldY, { id: fixedEnemyId, rng });
     
     const playerRegion = getRegionFromWorldCoords(gameState.playerX, gameState.playerY);
     if (regionX === playerRegion.x && regionY === playerRegion.y) {
@@ -402,14 +443,46 @@ function unloadRegion(regionX, regionY) {
     regionState.loadedRegions.delete(regionKey);
 }
 
+function getActiveSquadRegionAnchors() {
+    const anchors = [getRegionFromWorldCoords(gameState.playerX, gameState.playerY)];
+    if (
+        window.MULTIPLAYER_CLIENT &&
+        typeof window.MULTIPLAYER_CLIENT.isInRoom === 'function' &&
+        window.MULTIPLAYER_CLIENT.isInRoom() &&
+        typeof window.MULTIPLAYER_CLIENT.getRemotePlayersSnapshot === 'function'
+    ) {
+        const mates = window.MULTIPLAYER_CLIENT.getRemotePlayersSnapshot();
+        for (let i = 0; i < mates.length; i++) {
+            const m = mates[i];
+            if (!m || !Number.isFinite(m.x) || !Number.isFinite(m.y)) continue;
+            const mr = getRegionFromWorldCoords(m.x, m.y);
+            if (!anchors.some((a) => a.x === mr.x && a.y === mr.y)) {
+                anchors.push(mr);
+            }
+        }
+    }
+    return anchors;
+}
+
 function unloadDistantRegions() {
-    const currentRegion = getRegionFromWorldCoords(gameState.playerX, gameState.playerY);
-    
-    for (const [regionKey, regionData] of regionState.loadedRegions) {
-        const distanceX = Math.abs(regionData.x - currentRegion.x);
-        const distanceY = Math.abs(regionData.y - currentRegion.y);
-        
-        if (distanceX > REGION_UNLOAD_DISTANCE || distanceY > REGION_UNLOAD_DISTANCE) {
+    const inCoopHost = Boolean(
+        window.MULTIPLAYER_CLIENT &&
+        window.MULTIPLAYER_CLIENT.isInRoom &&
+        window.MULTIPLAYER_CLIENT.isInRoom() &&
+        window.MULTIPLAYER_CLIENT.isHost &&
+        window.MULTIPLAYER_CLIENT.isHost()
+    );
+    const anchors = inCoopHost
+        ? getActiveSquadRegionAnchors()
+        : [getRegionFromWorldCoords(gameState.playerX, gameState.playerY)];
+
+    for (const [, regionData] of regionState.loadedRegions) {
+        const nearAnyAnchor = anchors.some(
+            (a) =>
+                Math.abs(regionData.x - a.x) <= REGION_UNLOAD_DISTANCE &&
+                Math.abs(regionData.y - a.y) <= REGION_UNLOAD_DISTANCE
+        );
+        if (!nearAnyAnchor) {
             unloadRegion(regionData.x, regionData.y);
         }
     }
@@ -431,15 +504,22 @@ function updateDynamicLoading() {
             window.TRIANGUL0_PERSISTENCE.onProgressChange();
         }
     }
-    
-    for (let y = currentRegion.y - LOAD_RADIUS; y <= currentRegion.y + LOAD_RADIUS; y++) {
-        for (let x = currentRegion.x - LOAD_RADIUS; x <= currentRegion.x + LOAD_RADIUS; x++) {
-            loadRegion(x, y);
+
+    const inCoop = Boolean(window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isInRoom && window.MULTIPLAYER_CLIENT.isInRoom());
+    const isCoopHost = Boolean(!inCoop || (window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isHost && window.MULTIPLAYER_CLIENT.isHost()));
+    const loadCenters = inCoop && isCoopHost ? getActiveSquadRegionAnchors() : [currentRegion];
+
+    for (let a = 0; a < loadCenters.length; a++) {
+        const center = loadCenters[a];
+        for (let y = center.y - LOAD_RADIUS; y <= center.y + LOAD_RADIUS; y++) {
+            for (let x = center.x - LOAD_RADIUS; x <= center.x + LOAD_RADIUS; x++) {
+                loadRegion(x, y);
+            }
         }
     }
-    
+
     unloadDistantRegions();
-    if (typeof ensureVioletEnemiesInFrontier === 'function') {
+    if (isCoopHost && typeof ensureVioletEnemiesInFrontier === 'function') {
         ensureVioletEnemiesInFrontier();
     }
     updateEnemyActivity();
@@ -457,19 +537,32 @@ let _cachedActiveFrame = -1;
 let _cachedActiveEnemyCount = -1;
 
 function updateEnemyActivity() {
-    const playerRegionX = Math.floor(gameState.playerX / REGION_WIDTH);
-    const playerRegionY = Math.floor(gameState.playerY / REGION_HEIGHT);
-    
+    const inCoopHost = Boolean(
+        window.MULTIPLAYER_CLIENT &&
+        window.MULTIPLAYER_CLIENT.isInRoom &&
+        window.MULTIPLAYER_CLIENT.isInRoom() &&
+        window.MULTIPLAYER_CLIENT.isHost &&
+        window.MULTIPLAYER_CLIENT.isHost()
+    );
+    const anchors = inCoopHost
+        ? getActiveSquadRegionAnchors()
+        : [getRegionFromWorldCoords(gameState.playerX, gameState.playerY)];
+
     for (let i = 0; i < gameState.enemies.length; i++) {
         const enemy = gameState.enemies[i];
         const enemyRegionX = Math.floor(enemy.x / REGION_WIDTH);
         const enemyRegionY = Math.floor(enemy.y / REGION_HEIGHT);
-        
-        const shouldBeActive = Math.abs(enemyRegionX - playerRegionX) <= 1 && 
-                              Math.abs(enemyRegionY - playerRegionY) <= 1;
-        
+
+        let shouldBeActive = false;
+        for (let a = 0; a < anchors.length; a++) {
+            if (Math.abs(enemyRegionX - anchors[a].x) <= 1 && Math.abs(enemyRegionY - anchors[a].y) <= 1) {
+                shouldBeActive = true;
+                break;
+            }
+        }
+
         enemy.active = shouldBeActive;
-        
+
         if (enemy.element) {
             enemy.element.style.display = shouldBeActive ? 'block' : 'none';
         }

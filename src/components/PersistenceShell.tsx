@@ -1,16 +1,57 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { normalizeRoomCode } from '../shared/roomRules';
 import { buildGameOverWorldSave, buildHydratedLoadState, type PersistedUserProfile } from '../shared/saveRules';
+
+interface CoopPlayerEntry {
+  id: string;
+  name: string;
+  color: string;
+  slotIndex: number;
+}
+
+interface CoopSummaryState {
+  status: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';
+  error: string | null;
+  roomCode: string | null;
+  seed: string | null;
+  playerId: string | null;
+  playerName: string;
+  color: string;
+  slotIndex: number;
+  hostId: string | null;
+  isHost: boolean;
+  players: CoopPlayerEntry[];
+  playerCount: number;
+}
+
+interface WelcomePayload {
+  roomCode: string;
+  seed: string;
+  playerId: string;
+  color: string;
+  centralRegionTemplate?: { obstacles: Array<Record<string, unknown>>; enemies?: Array<Record<string, unknown>> } | null;
+  destroyedBricks?: string[];
+  damagedBricks?: Record<string, number>;
+  shipWrecks?: Array<Record<string, unknown>>;
+  extraBases?: Array<{ x: number; y: number }>;
+  enemies?: Array<Record<string, unknown>>;
+  killedEnemyIds?: string[];
+  pickups?: Array<Record<string, unknown>>;
+  colorCycleDirection?: 'to-red' | 'to-blue';
+  colorCycleAnchorCount?: number;
+}
 
 declare global {
   interface Window {
     TRIANGUL0_GAME?: {
-      startWithProfile: (hydratedSave: ReturnType<typeof buildHydratedLoadState> | null) => void;
+      startWithProfile: (hydratedSave: ReturnType<typeof buildHydratedLoadState> | Record<string, unknown> | null) => void;
       returnToTitle: () => void;
-      initGame: (hydratedSave?: ReturnType<typeof buildHydratedLoadState> | null) => void;
+      initGame: (hydratedSave?: ReturnType<typeof buildHydratedLoadState> | Record<string, unknown> | null) => void;
       setPaused: (paused: boolean) => void;
       togglePause: () => void;
       getSavePayload: () => Record<string, unknown>;
+      getCoopRespawnPayload?: () => Record<string, unknown> | null;
       requestFullscreen?: () => void;
       unlockAudio?: () => void;
       isPlaying: () => boolean;
@@ -23,13 +64,97 @@ declare global {
       onPauseChange: (paused: boolean) => void;
       onProgressChange: () => void;
       handleStartRequest: () => void;
-      getActiveWorldForRespawn: () => ReturnType<typeof buildHydratedLoadState> | null;
+      getActiveWorldForRespawn: () => ReturnType<typeof buildHydratedLoadState> | Record<string, unknown> | null;
+    };
+    MULTIPLAYER_CLIENT?: {
+      subscribe: (fn: (summary: CoopSummaryState) => void) => () => void;
+      getSummary: () => CoopSummaryState;
+      isInRoom: () => boolean;
+      isConnected: () => boolean;
+      createRoom: (opts: {
+        playerName?: string;
+        seed?: string;
+        centralRegionTemplate?: Record<string, unknown> | null;
+        destroyedBricks?: string[];
+        extraBases?: Array<{ x: number; y: number }>;
+        colorCycleDirection?: 'to-red' | 'to-blue';
+        colorCycleAnchorCount?: number;
+      }) => Promise<WelcomePayload>;
+      joinRoom: (opts: { roomCode: string; playerName?: string }) => Promise<WelcomePayload>;
+      leaveRoom: () => void;
     };
   }
 }
 
 type AuthMode = 'login' | 'register';
 type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
+
+const EMPTY_COOP: CoopSummaryState = {
+  status: 'idle',
+  error: null,
+  roomCode: null,
+  seed: null,
+  playerId: null,
+  playerName: 'Piloto',
+  color: '#0cc0df',
+  slotIndex: 0,
+  hostId: null,
+  isHost: false,
+  players: [],
+  playerCount: 0,
+};
+
+function buildRoomLaunchHydration(
+  welcome: WelcomePayload,
+  profile: PersistedUserProfile | null,
+): Record<string, unknown> {
+  const base = profile ? buildHydratedLoadState(profile) : null;
+  const tpl =
+    welcome.centralRegionTemplate &&
+    Array.isArray(welcome.centralRegionTemplate.obstacles) &&
+    welcome.centralRegionTemplate.obstacles.length > 0
+      ? welcome.centralRegionTemplate
+      : base?.centralRegionTemplate || { obstacles: [], enemies: [] };
+
+  const destroyed = Array.isArray(welcome.destroyedBricks)
+    ? welcome.destroyedBricks
+    : base?.destroyedBricks || [];
+  const extraBases = Array.isArray(welcome.extraBases)
+    ? welcome.extraBases
+    : base?.extraBases || [];
+  const baseStains = Array.isArray(base?.permanentStains) ? base.permanentStains : [];
+  const welcomeWrecks = Array.isArray(welcome.shipWrecks) ? welcome.shipWrecks : [];
+  const permanentStains = [...baseStains, ...welcomeWrecks];
+
+  return {
+    ...(base || {}),
+    schemaVersion: 2,
+    seed: welcome.seed,
+    roomCode: welcome.roomCode,
+    squadColor: welcome.color,
+    exploredRegions: base?.exploredRegions || ['1,1'],
+    centralRegionTemplate: tpl,
+    destroyedBricks: destroyed,
+    damagedBricks:
+      welcome.damagedBricks && typeof welcome.damagedBricks === 'object'
+        ? welcome.damagedBricks
+        : {},
+    permanentStains,
+    extraBases,
+    enemies: Array.isArray(welcome.enemies) ? welcome.enemies : [],
+    killedEnemyIds: Array.isArray(welcome.killedEnemyIds) ? welcome.killedEnemyIds : [],
+    pickups: Array.isArray(welcome.pickups) ? welcome.pickups : [],
+    colorCycleDirection:
+      welcome.colorCycleDirection === 'to-blue' || welcome.colorCycleDirection === 'to-red'
+        ? welcome.colorCycleDirection
+        : base?.colorCycleDirection || 'to-red',
+    colorCycleAnchorCount:
+      typeof welcome.colorCycleAnchorCount === 'number'
+        ? welcome.colorCycleAnchorCount
+        : base?.colorCycleAnchorCount || 1,
+    spawn: { x: 900, y: 900, regionX: 1, regionY: 1 },
+  };
+}
 
 export const PersistenceShell: React.FC = () => {
   const [user, setUser] = useState<PersistedUserProfile | null>(null);
@@ -39,6 +164,13 @@ export const PersistenceShell: React.FC = () => {
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const [coopState, setCoopState] = useState<CoopSummaryState>(EMPTY_COOP);
+  const [coopCallsign, setCoopCallsign] = useState('');
+  const [joinCode, setJoinCode] = useState('');
+  const [coopBusy, setCoopBusy] = useState(false);
+  const [coopError, setCoopError] = useState<string | null>(null);
+  const [invitedRoomCode, setInvitedRoomCode] = useState<string | null>(null);
 
   const [gamePhase, setGamePhase] = useState<GamePhase>('title');
   const [liveExploredCount, setLiveExploredCount] = useState<number>(1);
@@ -52,11 +184,19 @@ export const PersistenceShell: React.FC = () => {
   const toastTimerRef = useRef<number | null>(null);
   const inFlightSaveRef = useRef<Promise<boolean> | null>(null);
   const sessionEpochRef = useRef<number>(0);
+  const activeRoomHydrationRef = useRef<Record<string, unknown> | null>(null);
   const lobbyMount = typeof document !== 'undefined' ? document.getElementById('auth-lobby-mount') : null;
 
   useEffect(() => {
     userRef.current = user;
   }, [user]);
+
+  useEffect(() => {
+    if (!window.MULTIPLAYER_CLIENT) return;
+    return window.MULTIPLAYER_CLIENT.subscribe((summary) => {
+      setCoopState(summary);
+    });
+  }, []);
 
   const showToast = useCallback((message: string, isError = false) => {
     setToast({ message, isError });
@@ -161,6 +301,7 @@ export const PersistenceShell: React.FC = () => {
   );
 
   const launchSavedGame = useCallback((profile: PersistedUserProfile) => {
+    activeRoomHydrationRef.current = null;
     const hydrated = buildHydratedLoadState(profile);
     setGamePhase('playing');
     setLiveExploredCount(hydrated.exploredRegions.length);
@@ -194,6 +335,7 @@ export const PersistenceShell: React.FC = () => {
       setLiveExploredCount(1);
       setLiveLevel(0);
       setLiveScore(0);
+      activeRoomHydrationRef.current = null;
       window.TRIANGUL0_GAME?.startWithProfile(buildHydratedLoadState(data.user));
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Error creando nueva partida.');
@@ -202,15 +344,102 @@ export const PersistenceShell: React.FC = () => {
     }
   }, [apiFetch]);
 
+  const handleCreateCoopRoom = useCallback(async () => {
+    if (!window.MULTIPLAYER_CLIENT) {
+      setCoopError('Módulo multijugador no disponible.');
+      return;
+    }
+    window.TRIANGUL0_GAME?.unlockAudio?.();
+    window.TRIANGUL0_GAME?.requestFullscreen?.();
+    setCoopBusy(true);
+    setCoopError(null);
+    try {
+      const currentUser = userRef.current;
+      const pilotName = currentUser?.username || coopCallsign.trim() || undefined;
+      const welcome = await window.MULTIPLAYER_CLIENT.createRoom({
+        playerName: pilotName,
+      });
+      const hydration = buildRoomLaunchHydration(welcome, null);
+      activeRoomHydrationRef.current = hydration;
+      setGamePhase('playing');
+      setLiveExploredCount(1);
+      setLiveLevel(0);
+      setLiveScore(0);
+      window.TRIANGUL0_GAME?.startWithProfile(hydration);
+      showToast(`SALA CO-OP ${welcome.roomCode} CREADA · COMPARTE EL CÓDIGO PARA JUGAR (2–4)`);
+    } catch (err) {
+      setCoopError(err instanceof Error ? err.message : 'No se pudo crear la sala Co-op.');
+    } finally {
+      setCoopBusy(false);
+    }
+  }, [coopCallsign, showToast]);
+
+  const handleJoinCoopRoom = useCallback(
+    async (overrideCode?: string) => {
+      if (!window.MULTIPLAYER_CLIENT) {
+        setCoopError('Módulo multijugador no disponible.');
+        return;
+      }
+      const normalized = normalizeRoomCode(overrideCode ?? joinCode);
+      if (normalized.length !== 4) {
+        setCoopError('Ingresa un código válido de 4 caracteres.');
+        return;
+      }
+      window.TRIANGUL0_GAME?.unlockAudio?.();
+      window.TRIANGUL0_GAME?.requestFullscreen?.();
+      setCoopBusy(true);
+      setCoopError(null);
+      try {
+        const currentUser = userRef.current;
+        const pilotName = currentUser?.username || coopCallsign.trim() || undefined;
+        const welcome = await window.MULTIPLAYER_CLIENT.joinRoom({
+          roomCode: normalized,
+          playerName: pilotName,
+        });
+        const hydration = buildRoomLaunchHydration(welcome, null);
+        activeRoomHydrationRef.current = hydration;
+        setJoinCode(welcome.roomCode);
+        setGamePhase('playing');
+        setLiveExploredCount(1);
+        setLiveLevel(0);
+        setLiveScore(0);
+        window.TRIANGUL0_GAME?.startWithProfile(hydration);
+        showToast(`CONECTADO A SALA ${welcome.roomCode}`);
+      } catch (err) {
+        setCoopError(err instanceof Error ? err.message : 'No se pudo unir a la sala.');
+      } finally {
+        setCoopBusy(false);
+      }
+    },
+    [coopCallsign, joinCode, showToast],
+  );
+
+  const handleCopyInvite = useCallback(async () => {
+    if (!coopState.roomCode) return;
+    const inviteUrl = `${window.location.origin}/?room=${encodeURIComponent(coopState.roomCode)}`;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(inviteUrl);
+        showToast(`ENLACE COPIADO · SALA ${coopState.roomCode}`);
+        return;
+      }
+    } catch {
+      // Clipboard fallback below
+    }
+    showToast(`CÓDIGO DE SALA: ${coopState.roomCode}`);
+  }, [coopState.roomCode, showToast]);
+
   const handleLogout = useCallback(
     async (saveFirst = false) => {
-      if (saveFirst && window.TRIANGUL0_GAME?.isPlaying()) {
+      if (saveFirst && window.TRIANGUL0_GAME?.isPlaying() && !window.MULTIPLAYER_CLIENT?.isInRoom()) {
         await saveGame('manual');
       } else if (inFlightSaveRef.current) {
         await inFlightSaveRef.current;
       }
 
       sessionEpochRef.current += 1;
+      activeRoomHydrationRef.current = null;
+      window.MULTIPLAYER_CLIENT?.leaveRoom();
       try {
         await apiFetch('/api/logout', { method: 'POST', body: '{}' });
       } catch {
@@ -270,7 +499,7 @@ export const PersistenceShell: React.FC = () => {
     }
   };
 
-  // Restore cookie-backed session on mount and wire engine hooks
+  // Restore cookie-backed session on mount, inspect ?room= deep-link, and wire engine hooks
   useEffect(() => {
     let active = true;
 
@@ -281,6 +510,9 @@ export const PersistenceShell: React.FC = () => {
       },
       onGameOver: () => {
         setGamePhase('gameover');
+        if (window.MULTIPLAYER_CLIENT?.isInRoom()) {
+          return;
+        }
         if (userRef.current && window.TRIANGUL0_GAME) {
           const snapshot = window.TRIANGUL0_GAME.getSavePayload();
           const { world, savedRun } = buildGameOverWorldSave(snapshot, userRef.current.world);
@@ -308,6 +540,16 @@ export const PersistenceShell: React.FC = () => {
         }
       },
       getActiveWorldForRespawn: () => {
+        if (window.MULTIPLAYER_CLIENT?.isInRoom()) {
+          const liveRespawn = window.TRIANGUL0_GAME?.getCoopRespawnPayload?.();
+          if (liveRespawn) {
+            activeRoomHydrationRef.current = liveRespawn;
+            return liveRespawn;
+          }
+          if (activeRoomHydrationRef.current) {
+            return activeRoomHydrationRef.current;
+          }
+        }
         if (!userRef.current) return null;
         return buildHydratedLoadState(userRef.current);
       },
@@ -315,6 +557,12 @@ export const PersistenceShell: React.FC = () => {
 
     const params = new URLSearchParams(window.location.search);
     const autostart = params.get('autostart') === '1';
+    const roomParam = normalizeRoomCode(params.get('room') || '');
+    const validInvite = roomParam.length === 4 ? roomParam : null;
+    if (validInvite) {
+      setJoinCode(validInvite);
+      setInvitedRoomCode(validInvite);
+    }
 
     (async () => {
       try {
@@ -323,15 +571,21 @@ export const PersistenceShell: React.FC = () => {
         if (res.ok && data.authenticated && data.user && active && !userRef.current) {
           userRef.current = data.user;
           setUser(data.user);
-          if (autostart) {
+          if (validInvite && autostart) {
+            void handleJoinCoopRoom(validInvite);
+          } else if (autostart && !validInvite) {
             launchSavedGame(data.user);
           }
+        } else if (validInvite && autostart && active) {
+          void handleJoinCoopRoom(validInvite);
         } else if (autostart && active) {
           setGamePhase('playing');
           window.TRIANGUL0_GAME?.startWithProfile(null);
         }
       } catch {
-        if (autostart && active) {
+        if (validInvite && autostart && active) {
+          void handleJoinCoopRoom(validInvite);
+        } else if (autostart && active) {
           setGamePhase('playing');
           window.TRIANGUL0_GAME?.startWithProfile(null);
         }
@@ -343,7 +597,7 @@ export const PersistenceShell: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [apiFetch, handleLogout, launchSavedGame, saveGame, syncLiveTelemetryFromDom]);
+  }, [apiFetch, handleJoinCoopRoom, handleLogout, launchSavedGame, saveGame, syncLiveTelemetryFromDom]);
 
   // Poll lightweight DOM telemetry while playing
   useEffect(() => {
@@ -352,7 +606,7 @@ export const PersistenceShell: React.FC = () => {
     return () => window.clearInterval(id);
   }, [gamePhase, syncLiveTelemetryFromDom]);
 
-  // Title screen Enter/Space start shortcut when logged in
+  // Title screen Enter/Space start shortcut when logged in and not typing
   useEffect(() => {
     if (gamePhase !== 'title' || !user) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -373,6 +627,91 @@ export const PersistenceShell: React.FC = () => {
         user.world.exploredRegions.length > 1 ||
         (user.world.permanentStains?.length ?? 0) > 0 ||
         (user.world.destroyedBricks?.length ?? 0) > 0),
+  );
+
+  const coopSection = (
+    <div className="t0-coop-divider" data-testid="coop-lobby-section">
+      <div className="t0-coop-header">
+        <span className="t0-label">Salas Co-op en Línea</span>
+        <span className="t0-coop-badge">2–4 Pilotos</span>
+      </div>
+
+      {invitedRoomCode && (
+        <div
+          style={{
+            fontSize: '12px',
+            color: '#00ff88',
+            marginBottom: '8px',
+            padding: '6px 8px',
+            background: 'rgba(0, 255, 136, 0.1)',
+            border: '1px solid rgba(0, 255, 136, 0.4)',
+            borderRadius: '4px',
+          }}
+        >
+          Invitación detectada para la sala <strong>{invitedRoomCode}</strong>. Pulsa Unirse para desplegar juntos.
+        </div>
+      )}
+
+      {!user && (
+        <div className="t0-field" style={{ marginBottom: '8px' }}>
+          <label className="t0-label" htmlFor="t0-coop-callsign">
+            Nombre de Piloto (opcional)
+          </label>
+          <input
+            id="t0-coop-callsign"
+            type="text"
+            maxLength={18}
+            className="t0-input"
+            placeholder="Piloto invitado"
+            value={coopCallsign}
+            onChange={(e) => setCoopCallsign(e.target.value)}
+          />
+        </div>
+      )}
+
+      <button
+        type="button"
+        data-testid="coop-create-btn"
+        className="t0-btn-secondary"
+        style={{ width: '100%' }}
+        disabled={coopBusy || submitting}
+        onClick={() => void handleCreateCoopRoom()}
+      >
+        {coopBusy ? 'CONECTANDO SALA...' : 'CREAR SALA CO-OP'}
+      </button>
+
+      <div className="t0-coop-row">
+        <input
+          data-testid="coop-code-input"
+          type="text"
+          maxLength={4}
+          className="t0-input t0-code-input"
+          placeholder="CÓDIGO"
+          aria-label="Código de sala de 4 caracteres"
+          value={joinCode}
+          onChange={(e) => {
+            setJoinCode(normalizeRoomCode(e.target.value));
+            setCoopError(null);
+          }}
+        />
+        <button
+          type="button"
+          data-testid="coop-join-btn"
+          className="t0-btn-primary"
+          style={{ width: 'auto', padding: '10px 16px', fontSize: '13px' }}
+          disabled={coopBusy || submitting || joinCode.length !== 4}
+          onClick={() => void handleJoinCoopRoom()}
+        >
+          UNIRSE
+        </button>
+      </div>
+
+      {coopError && (
+        <div className="t0-error" role="alert" style={{ marginTop: '8px', marginBottom: 0 }}>
+          {coopError}
+        </div>
+      )}
+    </div>
   );
 
   const lobbyContent = (
@@ -463,6 +802,8 @@ export const PersistenceShell: React.FC = () => {
                   : 'INICIAR SESIÓN'}
             </button>
           </form>
+
+          {coopSection}
         </div>
       ) : (
         <div>
@@ -489,7 +830,7 @@ export const PersistenceShell: React.FC = () => {
             <button
               type="button"
               className="t0-btn-danger"
-              onClick={() => handleLogout(false)}
+              onClick={() => void handleLogout(false)}
             >
               Cerrar Sesión
             </button>
@@ -551,20 +892,57 @@ export const PersistenceShell: React.FC = () => {
                 type="button"
                 className="t0-btn-secondary"
                 disabled={submitting}
-                onClick={handleNewGame}
+                onClick={() => void handleNewGame()}
               >
                 NUEVA PARTIDA (REINICIAR MUNDO)
               </button>
             )}
           </div>
+
+          {coopSection}
         </div>
       )}
     </div>
   );
 
+  const inActiveCoopRoom = Boolean(coopState.roomCode && (gamePhase === 'playing' || gamePhase === 'paused'));
+
   return (
     <>
       {lobbyMount && gamePhase === 'title' ? createPortal(lobbyContent, lobbyMount) : null}
+
+      {/* Squad HUD badge during active Co-op room */}
+      {inActiveCoopRoom && coopState.roomCode && (
+        <aside className="t0-squad-hud" data-testid="squad-hud" aria-label="Escuadra Co-op">
+          <div className="t0-squad-hud-top">
+            <span className="t0-squad-title" data-testid="squad-room-badge">
+              SALA {coopState.roomCode} · {coopState.playerCount}/4
+            </span>
+            <button
+              type="button"
+              data-testid="coop-copy-invite"
+              className="t0-squad-copy"
+              onClick={() => void handleCopyInvite()}
+            >
+              INVITAR
+            </button>
+          </div>
+          <div className="t0-squad-list">
+            {coopState.players.map((member) => (
+              <div key={member.id} className="t0-squad-member">
+                <span
+                  className="t0-squad-dot"
+                  style={{ backgroundColor: member.color, color: member.color }}
+                />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {member.name}
+                  {member.id === coopState.playerId ? ' (TÚ)' : ''}
+                </span>
+              </div>
+            ))}
+          </div>
+        </aside>
+      )}
 
       {/* Pause Modal (ESC / P) */}
       {gamePhase === 'paused' && (
@@ -576,6 +954,33 @@ export const PersistenceShell: React.FC = () => {
             <h2 style={{ margin: '4px 0 12px', fontSize: '24px', color: '#ffffff' }}>
               {user ? `PILOTO: ${user.username}` : 'MODO PAUSA'}
             </h2>
+
+            {coopState.roomCode && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  padding: '8px 10px',
+                  marginBottom: '12px',
+                  borderRadius: '5px',
+                  border: '1px solid rgba(12, 192, 223, 0.4)',
+                  background: 'rgba(12, 192, 223, 0.1)',
+                }}
+              >
+                <span style={{ fontSize: '12px', color: '#e6f7ff' }}>
+                  SALA CO-OP: <strong>{coopState.roomCode}</strong> ({coopState.playerCount}/4)
+                </span>
+                <button
+                  type="button"
+                  className="t0-squad-copy"
+                  onClick={() => void handleCopyInvite()}
+                >
+                  COPIAR LINK
+                </button>
+              </div>
+            )}
 
             <div className="t0-stats-grid">
               <div className="t0-stat-box">
@@ -601,7 +1006,7 @@ export const PersistenceShell: React.FC = () => {
                 REANUDAR (ESC)
               </button>
 
-              {user && (
+              {user && !coopState.roomCode && (
                 <>
                   <button
                     type="button"
@@ -626,11 +1031,12 @@ export const PersistenceShell: React.FC = () => {
                 type="button"
                 className="t0-btn-danger"
                 onClick={() => {
+                  activeRoomHydrationRef.current = null;
                   setGamePhase('title');
                   window.TRIANGUL0_GAME?.returnToTitle();
                 }}
               >
-                VOLVER AL MENÚ PRINCIPAL
+                {coopState.roomCode ? 'SALIR DE SALA Y VOLVER AL MENÚ' : 'VOLVER AL MENÚ PRINCIPAL'}
               </button>
             </div>
           </div>

@@ -632,6 +632,56 @@ let minimapPlayerEl = null;      // div del indicador del jugador (se mueve a ma
                 ctx.restore();
             }
         }
+
+        // Compañeros de escuadra Co-op en el minimapa (dentro o flecha en borde si están lejos)
+        if (window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.getRemotePlayersSnapshot === 'function') {
+            const mates = window.MULTIPLAYER_CLIENT.getRemotePlayersSnapshot(performance.now());
+            for (let m = 0; m < mates.length; m++) {
+                const mate = mates[m];
+                if (!mate || !Number.isFinite(mate.x) || !Number.isFinite(mate.y)) continue;
+                const rx = MINIMAP_CENTER + (mate.x - px) * MINIMAP_SCALE;
+                const ry = MINIMAP_CENTER + (mate.y - py) * MINIMAP_SCALE;
+                const mateColor = mate.color || '#0cc0df';
+                if (rx >= 4 && rx <= MINIMAP_SIZE - 4 && ry >= 4 && ry <= MINIMAP_SIZE - 4) {
+                    ctx.save();
+                    ctx.translate(rx, ry);
+                    ctx.rotate(((mate.rot || 0) * Math.PI) / 180);
+                    ctx.fillStyle = mateColor;
+                    ctx.strokeStyle = '#ffffff';
+                    ctx.lineWidth = 0.8;
+                    ctx.beginPath();
+                    ctx.moveTo(0, -4);
+                    ctx.lineTo(3.2, 3);
+                    ctx.lineTo(-3.2, 3);
+                    ctx.closePath();
+                    ctx.fill();
+                    ctx.stroke();
+                    ctx.restore();
+                } else {
+                    const dx = rx - MINIMAP_CENTER;
+                    const dy = ry - MINIMAP_CENTER;
+                    const maxComp = Math.max(Math.abs(dx), Math.abs(dy), 1);
+                    const halfSpan = MINIMAP_CENTER - 6;
+                    const mx = MINIMAP_CENTER + (dx / maxComp) * halfSpan;
+                    const my = MINIMAP_CENTER + (dy / maxComp) * halfSpan;
+                    const ang = Math.atan2(dy, dx);
+                    ctx.save();
+                    ctx.translate(mx, my);
+                    ctx.rotate(ang + Math.PI / 2);
+                    ctx.fillStyle = mateColor;
+                    ctx.strokeStyle = '#ffffff';
+                    ctx.lineWidth = 0.8;
+                    ctx.beginPath();
+                    ctx.moveTo(0, -4.2);
+                    ctx.lineTo(3.2, 2.8);
+                    ctx.lineTo(-3.2, 2.8);
+                    ctx.closePath();
+                    ctx.fill();
+                    ctx.stroke();
+                    ctx.restore();
+                }
+            }
+        }
     }
 function updateCurrentRegion() {
     const regionX = Math.floor(gameState.playerX / REGION_WIDTH);
@@ -920,6 +970,7 @@ function cleanupOldStains() {
     
     for (let i = gameState.stains.length - 1; i >= 0; i--) {
         const stain = gameState.stains[i];
+        if (!stain || stain.type === 'ship-wreck') continue;
         if (now - stain.createdAt > maxAge) {
             if (stain.element && worldContainer.contains(stain.element)) {
                 stain.element.remove();
@@ -929,32 +980,50 @@ function cleanupOldStains() {
     }
 }
 
-function createCentralRegionTemplate() {
+function createSeededRandom(seedInput) {
+    const str = String(seedInput || 'T0-DEFAULT');
+    let hash = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+        hash ^= str.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    let state = (hash >>> 0) || 0x9e3779b9;
+    return function () {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+
+function createCentralRegionTemplate(seedOverride) {
+    const seedVal = seedOverride || (typeof gameState !== 'undefined' && gameState && gameState.seed) || `T0-${Date.now()}`;
+    const rng = createSeededRandom(seedVal);
     gameState.centralRegionTemplate.obstacles = [];
     obstacleGrid.clear();
-    
-    const slowObstacleCount = Math.floor(Math.random() * 5) + 3;
-    
+
+    const slowObstacleCount = Math.floor(rng() * 5) + 3;
+
     for (let i = 0; i < slowObstacleCount; i++) {
-        const width = (Math.random() * 15 + 10) * 3;
-        const height = (Math.random() * 15 + 10) * 3;
-        
+        const width = (rng() * 15 + 10) * 3;
+        const height = (rng() * 15 + 10) * 3;
+
         let relX, relY;
         let attempts = 0;
         const maxAttempts = 20;
-        
+
         do {
-            relX = Math.random() * 0.7 + 0.15;
-            relY = Math.random() * 0.7 + 0.15;
+            relX = rng() * 0.7 + 0.15;
+            relY = rng() * 0.7 + 0.15;
             attempts++;
-            
+
             const distanceToCenter = Math.sqrt(Math.pow(relX - 0.5, 2) + Math.pow(relY - 0.5, 2));
-            
+
             if (distanceToCenter > 0.25) {
                 break;
             }
         } while (attempts < maxAttempts);
-        
+
         const obstacle = {
             isBlack: false,
             isSlow: true,
@@ -963,9 +1032,9 @@ function createCentralRegionTemplate() {
             relX: relX,
             relY: relY
         };
-        
+
         gameState.centralRegionTemplate.obstacles.push(obstacle);
-        
+
         const worldX = 0 * REGION_WIDTH + relX * REGION_WIDTH;
         const worldY = 0 * REGION_HEIGHT + relY * REGION_HEIGHT;
         const gridObstacle = {
@@ -982,46 +1051,46 @@ function createCentralRegionTemplate() {
         };
         obstacleGrid.addObstacle(gridObstacle);
     }
-    
-    const brickWallCount = Math.floor(Math.random() * 6) + 10;
-    
+
+    const brickWallCount = Math.floor(rng() * 6) + 10;
+
     for (let i = 0; i < brickWallCount; i++) {
-        const isPrincipal = Math.random() > 0.5;
-        const orientation = Math.random() > 0.5 ? 'horizontal' : 'vertical';
-        
+        const isPrincipal = rng() > 0.5;
+        const orientation = rng() > 0.5 ? 'horizontal' : 'vertical';
+
         let relX, relY;
         let attempts = 0;
         const maxAttempts = 15;
-        
+
         do {
-            relX = Math.random() * 0.7 + 0.15;
-            relY = Math.random() * 0.7 + 0.15;
+            relX = rng() * 0.7 + 0.15;
+            relY = rng() * 0.7 + 0.15;
             attempts++;
-            
+
             const distanceToCenter = Math.sqrt(Math.pow(relX - 0.5, 2) + Math.pow(relY - 0.5, 2));
-            
+
             if (distanceToCenter > 0.2) {
                 break;
             }
         } while (attempts < maxAttempts);
-        
+
         const wallDef = {
             isDestructible: true,
             isBrickWall: true,
             wallType: isPrincipal ? 'principal' : 'menor',
             orientation: orientation,
-            length: isPrincipal ? 
-                Math.random() * (BRICK_SYSTEM.PRINCIPAL_MAX_LENGTH - BRICK_SYSTEM.PRINCIPAL_MIN_LENGTH) + BRICK_SYSTEM.PRINCIPAL_MIN_LENGTH :
-                Math.random() * (BRICK_SYSTEM.MENOR_MAX_LENGTH - BRICK_SYSTEM.MENOR_MIN_LENGTH) + BRICK_SYSTEM.MENOR_MIN_LENGTH,
+            length: isPrincipal ?
+                rng() * (BRICK_SYSTEM.PRINCIPAL_MAX_LENGTH - BRICK_SYSTEM.PRINCIPAL_MIN_LENGTH) + BRICK_SYSTEM.PRINCIPAL_MIN_LENGTH :
+                rng() * (BRICK_SYSTEM.MENOR_MAX_LENGTH - BRICK_SYSTEM.MENOR_MIN_LENGTH) + BRICK_SYSTEM.MENOR_MIN_LENGTH,
             relX: relX,
             relY: relY
         };
-        
+
         gameState.centralRegionTemplate.obstacles.push(wallDef);
-        
+
         const worldX = 0 * REGION_WIDTH + wallDef.relX * REGION_WIDTH;
         const worldY = 0 * REGION_HEIGHT + wallDef.relY * REGION_HEIGHT;
-        
+
         const tempObstacle = {
             x: worldX,
             y: worldY,
@@ -1033,7 +1102,7 @@ function createCentralRegionTemplate() {
             bottom: worldY + (isPrincipal ? BRICK_SYSTEM.PRINCIPAL_THICKNESS : BRICK_SYSTEM.MENOR_THICKNESS) / 2,
             isBrickWall: true
         };
-        
+
         if (orientation === 'vertical') {
             tempObstacle.width = isPrincipal ? BRICK_SYSTEM.PRINCIPAL_THICKNESS : BRICK_SYSTEM.MENOR_THICKNESS;
             tempObstacle.height = wallDef.length;
@@ -1042,30 +1111,30 @@ function createCentralRegionTemplate() {
             tempObstacle.top = worldY - wallDef.length / 2;
             tempObstacle.bottom = worldY + wallDef.length / 2;
         }
-        
+
         obstacleGrid.addObstacle(tempObstacle);
     }
-    
-    const blackObstacleCount = Math.floor(Math.random() * 5) + 7;
+
+    const blackObstacleCount = Math.floor(rng() * 5) + 7;
     let placedCount = 0;
     let attempts = 0;
     const maxAttempts = 150;
-    
+
     while (placedCount < blackObstacleCount && attempts < maxAttempts) {
         attempts++;
-        
-        const width = (Math.random() * 15 + 10) * 3;
-        const height = (Math.random() * 15 + 10) * 3;
-        
+
+        const width = (rng() * 15 + 10) * 3;
+        const height = (rng() * 15 + 10) * 3;
+
         let relX, relY;
         let localAttempts = 0;
         const localMaxAttempts = 10;
-        
+
         do {
-            relX = Math.random() * 0.7 + 0.15;
-            relY = Math.random() * 0.7 + 0.15;
+            relX = rng() * 0.7 + 0.15;
+            relY = rng() * 0.7 + 0.15;
             localAttempts++;
-            
+
             const distanceToCenter = Math.sqrt(Math.pow(relX - 0.5, 2) + Math.pow(relY - 0.5, 2));
             
             if (distanceToCenter > 0.3) {
@@ -1229,12 +1298,15 @@ function getEnemyOuterRadius(enemy) {
     return Number.isFinite(enemy.radius) ? enemy.radius : 10;
 }
 
-function createEnemy(type = 'orange', x = null, y = null) {
+let _hostDynamicEnemyCounter = 0;
+
+function createEnemy(type = 'orange', x = null, y = null, options = {}) {
     // Con canvas render el enemigo vivo NO crea div (el canvas lo dibuja por datos).
     // El cadaver DOM crea su propio div al morir (directedCorpseSystem.transformEnemyVisual).
     const useCanvasNow = (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER);
     const enemy = useCanvasNow ? null : document.createElement('div');
     if (enemy) enemy.className = 'enemy';
+    const rng = options && typeof options.rng === 'function' ? options.rng : Math.random;
     
     let radius, hitsRequired, coreRadius = null;
     switch(type) {
@@ -1287,14 +1359,14 @@ function createEnemy(type = 'orange', x = null, y = null) {
         const maxAttempts = 60;
         // Ensure enemy doesn't spawn on top of player
         do {
-            enemyX = region.x * REGION_WIDTH + Math.random() * (REGION_WIDTH - 40) + 20;
-            enemyY = region.y * REGION_HEIGHT + Math.random() * (REGION_HEIGHT - 40) + 20;
+            enemyX = region.x * REGION_WIDTH + rng() * (REGION_WIDTH - 40) + 20;
+            enemyY = region.y * REGION_HEIGHT + rng() * (REGION_HEIGHT - 40) + 20;
             attempts++;
             const distanceToPlayer = Math.sqrt((enemyX - gameState.playerX)**2 + (enemyY - gameState.playerY)**2);
             if (distanceToPlayer >= 160) break;
         } while (attempts < maxAttempts);
         if (Math.hypot(enemyX - gameState.playerX, enemyY - gameState.playerY) < 160) {
-            const angle = Math.random() * Math.PI * 2;
+            const angle = rng() * Math.PI * 2;
             enemyX = gameState.playerX + Math.cos(angle) * 240;
             enemyY = gameState.playerY + Math.sin(angle) * 240;
         }
@@ -1326,7 +1398,11 @@ function createEnemy(type = 'orange', x = null, y = null) {
             break;
     }
     
-    const enemyId = `enemy_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    const enemyId = (options && typeof options.id === 'string' && options.id)
+        ? options.id
+        : (window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isInRoom && window.MULTIPLAYER_CLIENT.isInRoom()
+            ? `dyn_${++_hostDynamicEnemyCounter}_${type}`
+            : `enemy_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`);
     const now = Date.now();
     
     const enemyObj = {
@@ -1338,8 +1414,8 @@ function createEnemy(type = 'orange', x = null, y = null) {
         outerRadius: radius,
         coreRadius: coreRadius !== null ? coreRadius : radius,
         type: type,
-        speedX: (Math.random() - 0.5) * baseSpeed,
-        speedY: (Math.random() - 0.5) * baseSpeed,
+        speedX: (rng() - 0.5) * baseSpeed,
+        speedY: (rng() - 0.5) * baseSpeed,
         merging: false,
         hitsTaken: 0,
         hitsRequired: hitsRequired,
@@ -1370,7 +1446,7 @@ function createEnemy(type = 'orange', x = null, y = null) {
     
     if (type === 'green' || type === 'blue') {
         TENTACLE_SYSTEM.createTentaclesForGreenEnemy(enemyObj);
-        enemyObj.tentacleWavePhase = Math.random() * Math.PI * 2;
+        enemyObj.tentacleWavePhase = rng() * Math.PI * 2;
         TENTACLE_SYSTEM.updateTentacles(enemyObj, 0);
     }
     
@@ -1645,18 +1721,27 @@ function ensureBlueEnemiesPack() {
     }
 }
 
-function createVioletEnemyInRegion(regionX, regionY) {
+function createVioletEnemyInRegion(regionX, regionY, rngFn = Math.random, fixedEnemyId = null) {
+    if (
+        fixedEnemyId &&
+        window.MULTIPLAYER_CLIENT &&
+        typeof window.MULTIPLAYER_CLIENT.hasKilledEnemy === 'function' &&
+        window.MULTIPLAYER_CLIENT.hasKilledEnemy(fixedEnemyId)
+    ) {
+        return null;
+    }
     if (typeof VIOLET_BEAST_LOGIC === 'undefined' || !VIOLET_BEAST_LOGIC.shouldSpawnVioletBeast(regionX, regionY, gameState)) {
         return null;
     }
+    const rng = typeof rngFn === 'function' ? rngFn : Math.random;
     const coreR = VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.coreRadius || 40;
     let posX = regionX * REGION_WIDTH + REGION_WIDTH * 0.5;
     let posY = regionY * REGION_HEIGHT + REGION_HEIGHT * 0.5;
     let found = false;
 
     for (let attempt = 0; attempt < 80; attempt++) {
-        const tx = regionX * REGION_WIDTH + Math.random() * (REGION_WIDTH - 160) + 80;
-        const ty = regionY * REGION_HEIGHT + Math.random() * (REGION_HEIGHT - 160) + 80;
+        const tx = regionX * REGION_WIDTH + rng() * (REGION_WIDTH - 160) + 80;
+        const ty = regionY * REGION_HEIGHT + rng() * (REGION_HEIGHT - 160) + 80;
         if (Math.hypot(tx - gameState.playerX, ty - gameState.playerY) < 250) {
             continue;
         }
@@ -1685,7 +1770,7 @@ function createVioletEnemyInRegion(regionX, regionY) {
         return null;
     }
 
-    const violet = createEnemy('violet', posX, posY);
+    const violet = createEnemy('violet', posX, posY, { id: fixedEnemyId, rng });
     if (typeof updateEnemyActivity === 'function') {
         updateEnemyActivity();
     }
@@ -1837,6 +1922,8 @@ function applySpecialEventWaveDamage(x, y) {
                 
                     if (obstacle.health <= 0) {
                         BRICK_SYSTEM.destroyBrick(obstacle, i);
+                    } else if (typeof BRICK_SYSTEM.syncBrickDamage === 'function') {
+                        BRICK_SYSTEM.syncBrickDamage(obstacle, obstacle.x, obstacle.y);
                     }
                 }
             } finally {
@@ -2830,6 +2917,8 @@ function detectProjectileObstacleCollision(projectile, prevX, prevY) {
 
         if (obstacle.health <= 0) {
             BRICK_SYSTEM.destroyBrick(obstacle, -1);
+        } else if (typeof BRICK_SYSTEM.syncBrickDamage === 'function') {
+            BRICK_SYSTEM.syncBrickDamage(obstacle, hitX, hitY);
         }
 
         hitDestructible = true;
@@ -3207,20 +3296,32 @@ function updatePlayerPosition(deltaTime = 0.016) {
         const dx = gameState.playerX - pickup.x;
         const dy = gameState.playerY - pickup.y;
         if (Math.hypot(dx, dy) < 24) {
-            // SONIDO: Recoger munición
-            if (window.SOUND_SYSTEM) {
-                SOUND_SYSTEM.play('ammo_pickup', 0.6, 1.0);
-            }
-            
-            for (const [weaponType, amount] of Object.entries(pickup.ammo || {})) {
-                if (window.WEAPON_SYSTEM && window.WEAPON_SYSTEM.addAmmo) {
-                    window.WEAPON_SYSTEM.addAmmo(weaponType, amount);
+            if (
+                window.MULTIPLAYER_CLIENT &&
+                typeof window.MULTIPLAYER_CLIENT.isInRoom === 'function' &&
+                window.MULTIPLAYER_CLIENT.isInRoom() &&
+                pickup.id
+            ) {
+                if (!pickup.pendingCollect) {
+                    pickup.pendingCollect = true;
+                    window.MULTIPLAYER_CLIENT.sendPickupCollect(pickup.id);
                 }
+            } else {
+                // SONIDO: Recoger munición
+                if (window.SOUND_SYSTEM) {
+                    SOUND_SYSTEM.play('ammo_pickup', 0.6, 1.0);
+                }
+
+                for (const [weaponType, amount] of Object.entries(pickup.ammo || {})) {
+                    if (window.WEAPON_SYSTEM && window.WEAPON_SYSTEM.addAmmo) {
+                        window.WEAPON_SYSTEM.addAmmo(weaponType, amount);
+                    }
+                }
+                if (pickup.element && pickup.element.parentNode) {
+                    pickup.element.remove();
+                }
+                ammoPickups.splice(i, 1);
             }
-            if (pickup.element && pickup.element.parentNode) {
-                pickup.element.remove();
-            }
-            ammoPickups.splice(i, 1);
         }
     }
 
@@ -3359,20 +3460,30 @@ function buscarPosicionLibre(x, y, distanciaMin, distanciaMax, pasosAngulo) {
     return null;
 }
 
-function spawnAmmoPickup(x, y, ammo, color) {
+let _pickupSeq = 0;
+
+function spawnAmmoPickup(x, y, ammo, color, options = {}) {
     if (!gameState.ammoPickups) gameState.ammoPickups = [];
+
+    const pickupId = (options && typeof options.id === 'string' && options.id)
+        ? options.id
+        : `pk_${Date.now().toString(36)}_${++_pickupSeq}`;
+    if (gameState.ammoPickups.some((p) => p && p.id === pickupId)) {
+        return null;
+    }
 
     const startX = x;
     const startY = y;
     const pickupColor = color || '#ffff00';
 
-    // Buscar posiciones hasta encontrar un lugar libre de bloques negros
-    let finalX = startX + 30;
-    let finalY = startY + 30;
-    const libre = buscarPosicionLibre(startX, startY, 20, 120, Math.PI / 12);
-    if (libre) {
-        finalX = libre.x;
-        finalY = libre.y;
+    let finalX = Number.isFinite(options.targetX) ? options.targetX : (startX + 30);
+    let finalY = Number.isFinite(options.targetY) ? options.targetY : (startY + 30);
+    if (!Number.isFinite(options.targetX) || !Number.isFinite(options.targetY)) {
+        const libre = buscarPosicionLibre(startX, startY, 20, 120, Math.PI / 12);
+        if (libre) {
+            finalX = libre.x;
+            finalY = libre.y;
+        }
     }
 
     const el = document.createElement('div');
@@ -3390,7 +3501,8 @@ function spawnAmmoPickup(x, y, ammo, color) {
     const world = document.getElementById('world-container');
     if (world) world.appendChild(el);
 
-    gameState.ammoPickups.push({
+    const pickup = {
+        id: pickupId,
         element: el,
         x: startX,
         y: startY,
@@ -3400,18 +3512,35 @@ function spawnAmmoPickup(x, y, ammo, color) {
         targetY: finalY,
         progress: 0,
         animStartTime: Date.now(),
-        ammo: ammo
-    });
-}
+        ammo: ammo,
+        pendingCollect: false,
+    };
+    gameState.ammoPickups.push(pickup);
 
-function handleEnemyHit(enemy, amount, impactAngle) {
-    // SONIDO: Rugido de dolor al recibir impacto
-    if (window.SOUND_SYSTEM) {
-        SOUND_SYSTEM.play('beast_pain', 0.4, 0.9 + Math.random() * 0.3);
+    if (
+        !options.fromRemote &&
+        window.MULTIPLAYER_CLIENT &&
+        typeof window.MULTIPLAYER_CLIENT.isHost === 'function' &&
+        window.MULTIPLAYER_CLIENT.isHost()
+    ) {
+        window.MULTIPLAYER_CLIENT.sendPickupSpawn({
+            id: pickupId,
+            startX,
+            startY,
+            targetX: finalX,
+            targetY: finalY,
+            color: pickupColor,
+            ammo,
+        });
     }
 
+    return pickup;
+}
+
+function finalizeEnemyDeathEffects(enemy, impactAngle, runHostSpawns = true) {
+    if (!enemy) return;
+
     if (enemy.type === 'orange') {
-        enemy.hitsTaken += amount;
         gameState.hits++;
         createOrganicOrangeExplosion(enemy.x, enemy.y, enemy.radius);
         if (typeof DIRECTED_CORPSE_SYSTEM !== 'undefined' && DIRECTED_CORPSE_SYSTEM && typeof DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse === 'function') {
@@ -3426,94 +3555,78 @@ function handleEnemyHit(enemy, amount, impactAngle) {
         if (enemy.element) enemy.element.remove();
         gameState.score += 100;
         updateScoreDisplay();
-        gameState.orangeEnemiesToCreate++;
-        
-        let currentOrangeCount = gameState.enemies.filter(e => e.type === 'orange').length;
-        let enemiesToCreate = gameState.orangeEnemiesToCreate - currentOrangeCount;
-        for (let k = 0; k < enemiesToCreate; k++) {
-            createEnemy('orange');
-        }
-        
-        if (!gameState.blackTurboActive && gameState.hits % 25 === 0 && gameState.hits > 0) {
-            startSpecialEvent();
-        }
-        
-        if (shouldCreateGreenEnemy()) {
-            createGreenEnemy();
-        }
-        spawnAmmoPickup(enemy.x, enemy.y, { rifle: WEAPON_SYSTEM.RIFLE.cooldownShots, shotgun: WEAPON_SYSTEM.SHOTGUN.cooldownShots }, '#ffff00');
-        return true;
-    }
-    
-    if (enemy.type === 'fuchsia') {
-        enemy.hitsTaken += amount;
-        gameState.hits += amount;
-        if (enemy.hitsTaken >= 25) {
-            DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, impactAngle);
-            gameState.score += 500;
-            updateScoreDisplay();
-            gameState.specialHits++;
-            gameState.fuchsiaEnemiesCount++;
-            
-            for (let k = 0; k < 2; k++) {
-                createEnemy('fuchsia');
+
+        if (runHostSpawns) {
+            gameState.orangeEnemiesToCreate++;
+            let currentOrangeCount = gameState.enemies.filter(e => e.type === 'orange').length;
+            let enemiesToCreate = gameState.orangeEnemiesToCreate - currentOrangeCount;
+            for (let k = 0; k < enemiesToCreate; k++) {
+                createEnemy('orange');
             }
-            
             if (!gameState.blackTurboActive && gameState.hits % 25 === 0 && gameState.hits > 0) {
                 startSpecialEvent();
             }
-            
+            if (shouldCreateGreenEnemy()) {
+                createGreenEnemy();
+            }
+            spawnAmmoPickup(enemy.x, enemy.y, { rifle: WEAPON_SYSTEM.RIFLE.cooldownShots, shotgun: WEAPON_SYSTEM.SHOTGUN.cooldownShots }, '#ffff00');
+        }
+        return;
+    }
+
+    if (enemy.type === 'fuchsia') {
+        DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, impactAngle);
+        gameState.score += 500;
+        updateScoreDisplay();
+        gameState.specialHits++;
+        if (runHostSpawns) {
+            gameState.fuchsiaEnemiesCount++;
+            for (let k = 0; k < 2; k++) {
+                createEnemy('fuchsia');
+            }
+            if (!gameState.blackTurboActive && gameState.hits % 25 === 0 && gameState.hits > 0) {
+                startSpecialEvent();
+            }
             if (shouldCreateGreenEnemy()) {
                 createGreenEnemy();
             }
             spawnAmmoPickup(enemy.x, enemy.y, { machinegun: WEAPON_SYSTEM.MACHINEGUN.cooldownShots, sniper: WEAPON_SYSTEM.SNIPER.cooldownShots }, '#ff00ff');
-            return true;
         }
-        return false;
+        return;
     }
-    
+
     if (enemy.type === 'green') {
-        enemy.hitsTaken += amount;
-        gameState.hits += amount;
-        if (enemy.hitsTaken >= 100) {
-            TENTACLE_SYSTEM.removeAllTentaclesForEnemy(enemy.id);
-            DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, impactAngle);
-            gameState.score += 2000;
-            updateScoreDisplay();
-            gameState.greenHits++;
-            gameState.greenEnemiesCount--;
+        TENTACLE_SYSTEM.removeAllTentaclesForEnemy(enemy.id);
+        DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, impactAngle);
+        gameState.score += 2000;
+        updateScoreDisplay();
+        gameState.greenHits++;
+        gameState.greenEnemiesCount = Math.max(0, (gameState.greenEnemiesCount || 1) - 1);
+        if (runHostSpawns) {
             gameState.fuchsiaEnemiesCount++;
-            
             for (let k = 0; k < 2; k++) {
                 createEnemy('fuchsia');
             }
-            
             if (shouldCreateGreenEnemy()) {
                 createGreenEnemy();
             }
-            
             if (!gameState.blackTurboActive && gameState.hits % 25 === 0 && gameState.hits > 0) {
                 startSpecialEvent();
             }
             spawnAmmoPickup(enemy.x, enemy.y, { bazooka: WEAPON_SYSTEM.BAZOOKA.cooldownShots, minigun: WEAPON_SYSTEM.MINIGUN.cooldownShots }, '#00ff00');
-            return true;
         }
-        return false;
+        return;
     }
-    
+
     if (enemy.type === 'blue') {
-        enemy.hitsTaken += amount;
-        gameState.hits += amount;
-        if (enemy.hitsTaken >= 65) {
-            TENTACLE_SYSTEM.removeAllTentaclesForEnemy(enemy.id);
-            DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, impactAngle);
-            gameState.score += 1500;
-            updateScoreDisplay();
-            gameState.blueHits = (gameState.blueHits || 0) + 1;
-            gameState.blueEnemiesCount = Math.max(0, (gameState.blueEnemiesCount || 0) - 1);
-
+        TENTACLE_SYSTEM.removeAllTentaclesForEnemy(enemy.id);
+        DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, impactAngle);
+        gameState.score += 1500;
+        updateScoreDisplay();
+        gameState.blueHits = (gameState.blueHits || 0) + 1;
+        gameState.blueEnemiesCount = Math.max(0, (gameState.blueEnemiesCount || 0) - 1);
+        if (runHostSpawns) {
             ensureBlueEnemiesPack();
-
             spawnAmmoPickup(
                 enemy.x,
                 enemy.y,
@@ -3524,43 +3637,37 @@ function handleEnemyHit(enemy, amount, impactAngle) {
                 },
                 '#1e90ff'
             );
-            return true;
         }
-        return false;
+        return;
     }
 
     if (enemy.type === 'violet') {
-        enemy.hitsTaken += amount;
-        gameState.hits += amount;
-        const requiredHits = (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC)
-            ? VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.hitsRequired
-            : 50;
-        if (enemy.hitsTaken >= requiredHits) {
-            if (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.releaseAbsorbedBeastsForViolet) {
-                VIOLET_BEAST_LOGIC.releaseAbsorbedBeastsForViolet(enemy.id, gameState.enemies, enemy.x, enemy.y, 3.6);
-            }
-            const outerR = getEnemyOuterRadius(enemy);
-            createVioletDeathExplosion(enemy.x, enemy.y, outerR, impactAngle);
-            spawnPermanentVioletStains(enemy.x, enemy.y, outerR);
-            if (typeof DIRECTED_CORPSE_SYSTEM !== 'undefined' && DIRECTED_CORPSE_SYSTEM && typeof DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse === 'function') {
-                DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, Number.isFinite(impactAngle) ? impactAngle : 0, {
-                    variant: 'violet',
-                    silentSound: true,
-                    skipStaticStains: true,
-                    damagePerTick: (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC)
-                        ? VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.poisonDamage
-                        : 1,
-                    duration: 24000
-                });
-            }
-            if (enemy.element) enemy.element.remove();
-            const scoreBonus = (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC)
-                ? VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.scoreValue
-                : 1200;
-            gameState.score += scoreBonus;
-            updateScoreDisplay();
-            gameState.violetHits = (gameState.violetHits || 0) + 1;
-            gameState.violetEnemiesCount = Math.max(0, (gameState.violetEnemiesCount || 0) - 1);
+        if (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.releaseAbsorbedBeastsForViolet) {
+            VIOLET_BEAST_LOGIC.releaseAbsorbedBeastsForViolet(enemy.id, gameState.enemies, enemy.x, enemy.y, 3.6);
+        }
+        const outerR = getEnemyOuterRadius(enemy);
+        createVioletDeathExplosion(enemy.x, enemy.y, outerR, impactAngle);
+        spawnPermanentVioletStains(enemy.x, enemy.y, outerR);
+        if (typeof DIRECTED_CORPSE_SYSTEM !== 'undefined' && DIRECTED_CORPSE_SYSTEM && typeof DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse === 'function') {
+            DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, Number.isFinite(impactAngle) ? impactAngle : 0, {
+                variant: 'violet',
+                silentSound: true,
+                skipStaticStains: true,
+                damagePerTick: (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC)
+                    ? VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.poisonDamage
+                    : 1,
+                duration: 24000
+            });
+        }
+        if (enemy.element) enemy.element.remove();
+        const scoreBonus = (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC)
+            ? VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.scoreValue
+            : 1200;
+        gameState.score += scoreBonus;
+        updateScoreDisplay();
+        gameState.violetHits = (gameState.violetHits || 0) + 1;
+        gameState.violetEnemiesCount = Math.max(0, (gameState.violetEnemiesCount || 0) - 1);
+        if (runHostSpawns) {
             spawnAmmoPickup(
                 enemy.x,
                 enemy.y,
@@ -3571,14 +3678,89 @@ function handleEnemyHit(enemy, amount, impactAngle) {
                 },
                 '#c77dff'
             );
-            return true;
         }
-        return false;
+    }
+}
+
+function handleEnemyHit(enemy, amount, impactAngle) {
+    // SONIDO: Rugido de dolor al recibir impacto
+    if (window.SOUND_SYSTEM) {
+        SOUND_SYSTEM.play('beast_pain', 0.4, 0.9 + Math.random() * 0.3);
     }
 
-    // Otros tipos: solo acumulan daño (misma regla que tenía el juego antes)
-    enemy.hitsTaken += amount;
-    return false;
+    const inCoop = Boolean(window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isInRoom && window.MULTIPLAYER_CLIENT.isInRoom());
+    const isCoopHost = Boolean(!inCoop || (window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isHost && window.MULTIPLAYER_CLIENT.isHost()));
+
+    // Guest en sala Co-op: feedback optimista inmediato de impacto y muerte mientras el servidor valida
+    if (inCoop && !isCoopHost) {
+        const requiredHits = enemy.type === 'orange'
+            ? 1
+            : (enemy.type === 'fuchsia'
+                ? 25
+                : (enemy.type === 'green'
+                    ? 100
+                    : (enemy.type === 'blue'
+                        ? 65
+                        : (enemy.hitsRequired || 50))));
+        enemy.hitsTaken = (enemy.hitsTaken || 0) + amount;
+        const predictedKilled = enemy.hitsTaken >= requiredHits;
+        if (predictedKilled) {
+            enemy.deadClass = true;
+            finalizeEnemyDeathEffects(enemy, impactAngle, false);
+            window.MULTIPLAYER_CLIENT.markEnemyKilledLocally(enemy.id);
+        }
+        window.MULTIPLAYER_CLIENT.sendEnemyHit(enemy.id, amount, impactAngle, enemy, false);
+        return predictedKilled;
+    }
+
+    let died = false;
+    if (enemy.type === 'orange') {
+        enemy.hitsTaken += amount;
+        died = true;
+        finalizeEnemyDeathEffects(enemy, impactAngle, true);
+    } else if (enemy.type === 'fuchsia') {
+        enemy.hitsTaken += amount;
+        gameState.hits += amount;
+        if (enemy.hitsTaken >= 25) {
+            died = true;
+            finalizeEnemyDeathEffects(enemy, impactAngle, true);
+        }
+    } else if (enemy.type === 'green') {
+        enemy.hitsTaken += amount;
+        gameState.hits += amount;
+        if (enemy.hitsTaken >= 100) {
+            died = true;
+            finalizeEnemyDeathEffects(enemy, impactAngle, true);
+        }
+    } else if (enemy.type === 'blue') {
+        enemy.hitsTaken += amount;
+        gameState.hits += amount;
+        if (enemy.hitsTaken >= 65) {
+            died = true;
+            finalizeEnemyDeathEffects(enemy, impactAngle, true);
+        }
+    } else if (enemy.type === 'violet') {
+        enemy.hitsTaken += amount;
+        gameState.hits += amount;
+        const requiredHits = (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC)
+            ? VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.hitsRequired
+            : 50;
+        if (enemy.hitsTaken >= requiredHits) {
+            died = true;
+            finalizeEnemyDeathEffects(enemy, impactAngle, true);
+        }
+    } else {
+        enemy.hitsTaken += amount;
+    }
+
+    if (inCoop && isCoopHost) {
+        if (died) {
+            window.MULTIPLAYER_CLIENT.markEnemyKilledLocally(enemy.id);
+        }
+        window.MULTIPLAYER_CLIENT.sendEnemyHit(enemy.id, amount, impactAngle, enemy, died);
+    }
+
+    return died;
 }
 
 function updateProjectiles() {
@@ -3590,7 +3772,39 @@ function updateProjectiles() {
         // atraviesen las paredes finas (16-50px/frame vs grosores de 2-4px).
         const prevX = projectile.x;
         const prevY = projectile.y;
-        
+
+        if (projectile.isRemote) {
+            projectile.x += projectile.speedX;
+            projectile.y += projectile.speedY;
+            projectile.distanceTraveled += Math.hypot(projectile.speedX, projectile.speedY);
+            let remoteHitWall = false;
+            if (typeof obstacleGrid !== 'undefined' && typeof isSolidObstacle === 'function') {
+                const midX = (prevX + projectile.x) * 0.5;
+                const midY = (prevY + projectile.y) * 0.5;
+                const segRad = Math.hypot(projectile.x - prevX, projectile.y - prevY) * 0.5 + 16;
+                const nearObs = obstacleGrid.getNearbyObstacles(midX, midY, segRad);
+                for (let o = 0; o < nearObs.length; o++) {
+                    const obs = nearObs[o];
+                    if (!isSolidObstacle(obs)) continue;
+                    if (typeof segmentRectEnterTime === 'function') {
+                        const t = segmentRectEnterTime(prevX, prevY, projectile.x, projectile.y, obs.left, obs.top, obs.right, obs.bottom);
+                        if (t >= 0 && t <= 1) {
+                            remoteHitWall = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (remoteHitWall || projectile.distanceTraveled >= projectile.maxDistance) {
+                if (projectile.weaponType === 'bazooka' && typeof WEAPON_SYSTEM.createBazookaExplosion === 'function') {
+                    WEAPON_SYSTEM.createBazookaExplosion(projectile.x, projectile.y, projectile.explosionRadius || 60);
+                }
+                WEAPON_SYSTEM.removeProjectile(projectile);
+                gameState.projectiles.splice(i, 1);
+            }
+            continue;
+        }
+
         const shouldRemove = WEAPON_SYSTEM.updateProjectile(projectile);
         
         if (shouldRemove) {
@@ -3715,6 +3929,46 @@ function updateProjectiles() {
     }
 }
 
+function getNearestSquadPlayerTarget(worldX, worldY) {
+    let bestX = gameState.playerX;
+    let bestY = gameState.playerY;
+    let bestVx = gameState.playerX - (gameState.playerPrevX ?? gameState.playerX);
+    let bestVy = gameState.playerY - (gameState.playerPrevY ?? gameState.playerY);
+    let bestDistSq = (gameState.playerLives > 0 && gameState.gameActive)
+        ? ((bestX - worldX) * (bestX - worldX) + (bestY - worldY) * (bestY - worldY))
+        : Infinity;
+
+    if (
+        window.MULTIPLAYER_CLIENT &&
+        typeof window.MULTIPLAYER_CLIENT.isInRoom === 'function' &&
+        window.MULTIPLAYER_CLIENT.isInRoom() &&
+        typeof window.MULTIPLAYER_CLIENT.getRemotePlayersSnapshot === 'function'
+    ) {
+        const mates = window.MULTIPLAYER_CLIENT.getRemotePlayersSnapshot();
+        for (let i = 0; i < mates.length; i++) {
+            const m = mates[i];
+            if (!m || !Number.isFinite(m.x) || !Number.isFinite(m.y) || (m.hp !== undefined && m.hp <= 0)) continue;
+            const dx = m.x - worldX;
+            const dy = m.y - worldY;
+            const dSq = dx * dx + dy * dy;
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                bestX = m.x;
+                bestY = m.y;
+                bestVx = Number.isFinite(m.vx) ? m.vx : 0;
+                bestVy = Number.isFinite(m.vy) ? m.vy : 0;
+            }
+        }
+    }
+
+    return {
+        x: bestX,
+        y: bestY,
+        vx: bestVx,
+        vy: bestVy,
+    };
+}
+
 function updateEnemyAI(enemy, deltaTime) {
     // Si está en estado de merge (naranjas unidas), no aplicar IA: deja que el
     // sistema de merging siga moviéndola hacia el jugador.
@@ -3725,8 +3979,9 @@ function updateEnemyAI(enemy, deltaTime) {
         enemy.absorbedByVioletId = null;
     }
 
-    const px = gameState.playerX;
-    const py = gameState.playerY;
+    const target = getNearestSquadPlayerTarget(enemy.x, enemy.y);
+    const px = target.x;
+    const py = target.y;
     const dx = px - enemy.x;
     const dy = py - enemy.y;
     const distance = Math.hypot(dx, dy);
@@ -3795,8 +4050,8 @@ function updateEnemyAI(enemy, deltaTime) {
         case 'blue': {
             // Más agresiva que la bestia verde: persecución predictiva rápida + embestidas + escupitajo ácido
             const now = Date.now();
-            const playerVx = gameState.playerX - (gameState.playerPrevX ?? gameState.playerX);
-            const playerVy = gameState.playerY - (gameState.playerPrevY ?? gameState.playerY);
+            const playerVx = target.vx;
+            const playerVy = target.vy;
             if (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.computeBlueBeastVelocity) {
                 const vel = BLUE_BEAST_LOGIC.computeBlueBeastVelocity(enemy, px, py, playerVx, playerVy, now);
                 enemy.speedX = vel.vx;
@@ -3826,6 +4081,9 @@ function updateEnemyAI(enemy, deltaTime) {
                 if (volley.length > 0) {
                     if (!Array.isArray(gameState.acidSpits)) gameState.acidSpits = [];
                     gameState.acidSpits.push(...volley);
+                    if (window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.sendAcidVolley === 'function') {
+                        window.MULTIPLAYER_CLIENT.sendAcidVolley(volley);
+                    }
                     if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
                         const baseAng = Math.atan2(py - enemy.y, px - enemy.x);
                         for (let p = 0; p < 7; p++) {
@@ -3854,11 +4112,9 @@ function updateEnemyAI(enemy, deltaTime) {
 
         case 'green':
             // Agresiva: persecución acentuada hacia el jugador.
-            // Velocidad alta y sin frenado: siempre apunta directo al jugador.
             if (distance > 0) {
                 enemy.speedX = (dx / distance) * 5.0;
                 enemy.speedY = (dy / distance) * 5.0;
-                // Sin desaceleración: mantiene la dirección de persecución.
                 enemy.speedX *= 1.0;
                 enemy.speedY *= 1.0;
             }
@@ -4396,39 +4652,82 @@ function updateAcidSpits(deltaTime) {
     }
 }
 
+function stepSyncedRemoteEnemies() {
+    const nowMs = performance.now();
+    const SYNC_LERP_MS = 34;
+    const list = gameState.enemies || [];
+    for (let i = 0; i < list.length; i++) {
+        const enemy = list[i];
+        if (!enemy || enemy.deadClass) continue;
+        enemy.prevX = enemy.x;
+        enemy.prevY = enemy.y;
+        if (Number.isFinite(enemy._syncTargetX) && Number.isFinite(enemy._syncTargetY)) {
+            const tx = enemy._syncTargetX;
+            const ty = enemy._syncTargetY;
+            const fx = Number.isFinite(enemy._syncFromX) ? enemy._syncFromX : tx;
+            const fy = Number.isFinite(enemy._syncFromY) ? enemy._syncFromY : ty;
+            const jumpDx = tx - enemy.x;
+            const jumpDy = ty - enemy.y;
+            const jumpDistSq = jumpDx * jumpDx + jumpDy * jumpDy;
+            if (jumpDistSq > 140 * 140 || jumpDistSq <= 0.01) {
+                enemy.x = tx;
+                enemy.y = ty;
+                enemy._syncFromX = tx;
+                enemy._syncFromY = ty;
+            } else {
+                const updatedAt = enemy._syncUpdatedAt || nowMs;
+                const t = Math.min(1, Math.max(0, (nowMs - updatedAt) / SYNC_LERP_MS));
+                enemy.x = fx + (tx - fx) * t;
+                enemy.y = fy + (ty - fy) * t;
+            }
+        }
+        enemy.regionX = Math.floor(enemy.x / REGION_WIDTH);
+        enemy.regionY = Math.floor(enemy.y / REGION_HEIGHT);
+    }
+}
+
 function updateEnemies(deltaTime) {
     if (gameState.mergingEnemies) return;
-    
+
+    const inCoop = Boolean(window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isInRoom && window.MULTIPLAYER_CLIENT.isInRoom());
+    const isCoopHost = Boolean(!inCoop || (window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isHost && window.MULTIPLAYER_CLIENT.isHost()));
+
+    if (inCoop && !isCoopHost) {
+        stepSyncedRemoteEnemies();
+    }
+
     const activeEnemies = getActiveEnemies();
-    
-    // Actualizar IA de cada enemigo antes de mover
-    for (let i = 0; i < activeEnemies.length; i++) {
-        updateEnemyAI(activeEnemies[i], deltaTime);
+
+    if (isCoopHost) {
+        // Actualizar IA de cada enemigo antes de mover
+        for (let i = 0; i < activeEnemies.length; i++) {
+            updateEnemyAI(activeEnemies[i], deltaTime);
+        }
+
+        if (gameState.useSpatialHash) {
+            detectEnemyCollisions_Spatial();
+        } else {
+            detectEnemyCollisions();
+        }
+
+        detectObstacleCollisions();
+        detectBorderCollisions();
+
+        for (let i = 0; i < activeEnemies.length; i++) {
+            const e = activeEnemies[i];
+            if (!e) continue;
+            e._realVx = Number.isFinite(e.prevX) ? (e.x - e.prevX) : 0;
+            e._realVy = Number.isFinite(e.prevY) ? (e.y - e.prevY) : 0;
+        }
     }
-    
-    // Spatial Hash collision system (feature flag): SOLO colisiones enemigo-enemigo.
-    // Las colisiones proyectil-enemigo se resuelven en updateProjectiles (loop manual,
-    // unica fuente de verdad: swept para penetrantes, hitEnemies, perdida de energia por
-    // enemigo y bazooka con area). El duplicado updateProjectileCollisions_Spatial fue
-    // eliminado: llamaba a damageEnemy() (no definida -> ReferenceError en runtime) y
-    // usaba radio mas permisivo (radius+8 vs 0.5+radius) -> doble dano potencial y rompia
-    // la penetracion del sniper (quita la bala al primer golpe).
-    if (gameState.useSpatialHash) {
-        detectEnemyCollisions_Spatial();
-    } else {
-        detectEnemyCollisions();
-    }
-    
-    detectObstacleCollisions();
-    detectBorderCollisions();
+
     updateVioletAuraAndEffects(activeEnemies);
     if (!gameState.gameActive) return;
-    
+
     for (let i = 0; i < activeEnemies.length; i++) {
         const enemy = activeEnemies[i];
-        
+
         if (enemy.element && !enemy.element.classList.contains('dead-fuxia') && !enemy.element.classList.contains('dead-green') && !enemy.element.classList.contains('dead-blue')) {
-            // Con canvas render: NO escribir al DOM (el canvas lo dibuja)
             if (!(USE_CANVAS_RENDER && window.CANVAS_RENDER)) {
                 if (gameState.useRenderBatching && window.RENDER_BATCH) {
                     RENDER_BATCH.add(() => {
@@ -4439,14 +4738,12 @@ function updateEnemies(deltaTime) {
                 }
             }
         }
-        
+
         if ((enemy.type === 'green' || enemy.type === 'blue') && enemy.active) {
             TENTACLE_SYSTEM.updateTentacles(enemy, deltaTime);
         }
-        
-        // T3: Inmunidad del jugador durante el Turbo Negro o protección breve al aparecer
+
         if (gameState.blackTurboActive || (gameState.spawnInvulnerableUntil && Date.now() < gameState.spawnInvulnerableUntil)) {
-            // El jugador atraviesa enemigos sin recibir daño durante protección de spawn o Turbo Negro
             continue;
         }
 
@@ -4455,7 +4752,7 @@ function updateEnemies(deltaTime) {
         const dx = gameState.playerX - enemy.x;
         const dy = gameState.playerY - enemy.y;
         const collisionDistance = 12 + getEnemyCollisionRadius(enemy);
-        
+
         if (dx * dx + dy * dy < collisionDistance * collisionDistance) {
             if (enemy.type === 'violet') {
                 const now = Date.now();
@@ -4534,7 +4831,9 @@ function updateEnemies(deltaTime) {
             }
 
             if (enemy.type === 'green') {
-                TENTACLE_SYSTEM.removeAllTentaclesForEnemy(enemy.id);
+                if (isCoopHost) {
+                    TENTACLE_SYSTEM.removeAllTentaclesForEnemy(enemy.id);
+                }
                 gameState.playerLives = 0;
             } else if (enemy.type === 'orange') {
                 gameState.playerLives = Math.max(0, gameState.playerLives - 3);
@@ -4550,73 +4849,94 @@ function updateEnemies(deltaTime) {
                 gameState.playerLives = Math.max(0, gameState.playerLives - 1);
             }
             updateHealthBar();
-            
+
             if (typeof player !== 'undefined' && player) {
                 player.style.opacity = '0.5';
                 setTimeout(() => {
                     if (gameState.gameActive) player.style.opacity = '1';
                 }, 200);
             }
-            
-            if (!enemy.deadClass) {
-                if (enemy.type === 'green') {
-                    TENTACLE_SYSTEM.removeAllTentaclesForEnemy(enemy.id);
-                }
 
-                let convertedToCorpse = false;
-                if (enemy.type === 'orange') {
-                    if (typeof createOrganicOrangeExplosion === 'function') {
-                        createOrganicOrangeExplosion(enemy.x, enemy.y, enemy.radius);
+            if (!enemy.deadClass) {
+                const impactAngle = Math.atan2(enemy.y - gameState.playerY, enemy.x - gameState.playerX);
+
+                if (inCoop && !isCoopHost) {
+                    enemy.deadClass = true;
+                    finalizeEnemyDeathEffects(enemy, Number.isFinite(impactAngle) ? impactAngle : 0, false);
+                    const gIdx = gameState.enemies.indexOf(enemy);
+                    if (gIdx !== -1) {
+                        gameState.enemies.splice(gIdx, 1);
                     }
-                    if (typeof DIRECTED_CORPSE_SYSTEM !== 'undefined' && DIRECTED_CORPSE_SYSTEM && typeof DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse === 'function') {
-                        const impactAngle = Math.atan2(enemy.y - gameState.playerY, enemy.x - gameState.playerX);
-                        DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, Number.isFinite(impactAngle) ? impactAngle : 0, {
-                            variant: 'orange',
-                            silentSound: true,
-                            skipStaticStains: true,
-                            skipDamage: true,
-                            duration: 11000
-                        });
-                        convertedToCorpse = true;
+                    gameState.currentEnemyCount = Math.max(0, gameState.enemies.length);
+                    window.MULTIPLAYER_CLIENT.markEnemyKilledLocally(enemy.id);
+                    window.MULTIPLAYER_CLIENT.sendEnemyHit(enemy.id, 999, Number.isFinite(impactAngle) ? impactAngle : 0, enemy, false);
+                } else {
+                    if (enemy.type === 'green') {
+                        TENTACLE_SYSTEM.removeAllTentaclesForEnemy(enemy.id);
                     }
-                } else if (enemy.type === 'fuchsia') {
-                    if (typeof DIRECTED_CORPSE_SYSTEM !== 'undefined' && DIRECTED_CORPSE_SYSTEM && typeof DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse === 'function') {
-                        const impactAngle = Math.atan2(enemy.y - gameState.playerY, enemy.x - gameState.playerX);
-                        DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, impactAngle);
-                        convertedToCorpse = true;
+
+                    let convertedToCorpse = false;
+                    if (enemy.type === 'orange') {
+                        if (typeof createOrganicOrangeExplosion === 'function') {
+                            createOrganicOrangeExplosion(enemy.x, enemy.y, enemy.radius);
+                        }
+                        if (typeof DIRECTED_CORPSE_SYSTEM !== 'undefined' && DIRECTED_CORPSE_SYSTEM && typeof DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse === 'function') {
+                            DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, Number.isFinite(impactAngle) ? impactAngle : 0, {
+                                variant: 'orange',
+                                silentSound: true,
+                                skipStaticStains: true,
+                                skipDamage: true,
+                                duration: 11000
+                            });
+                            convertedToCorpse = true;
+                        }
+                    } else if (enemy.type === 'fuchsia') {
+                        if (typeof DIRECTED_CORPSE_SYSTEM !== 'undefined' && DIRECTED_CORPSE_SYSTEM && typeof DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse === 'function') {
+                            DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, impactAngle);
+                            convertedToCorpse = true;
+                        }
                     }
-                }
-                
-                if (!convertedToCorpse && enemy.element) enemy.element.remove();
-                const globalIndex = gameState.enemies.indexOf(enemy);
-                if (globalIndex !== -1) {
-                    gameState.enemies.splice(globalIndex, 1);
-                }
-                gameState.currentEnemyCount--;
-                
-                if (enemy.type === 'green') {
-                    gameState.greenEnemiesCount--;
-                }
-                
-                if (enemy.type === 'fuchsia') {
-                    if (typeof createEnemy === 'function') createEnemy('fuchsia');
-                } else if (enemy.type === 'orange') {
-                    let currentOrangeCount = gameState.enemies.filter(e => e.type === 'orange').length;
-                    if (currentOrangeCount < gameState.orangeEnemiesToCreate * 3) {
-                        if (typeof createEnemy === 'function') createEnemy('orange');
+
+                    if (!convertedToCorpse && enemy.element) enemy.element.remove();
+                    const globalIndex = gameState.enemies.indexOf(enemy);
+                    if (globalIndex !== -1) {
+                        gameState.enemies.splice(globalIndex, 1);
                     }
-                } else if (enemy.type === 'green') {
-                    if (gameState.playerLives > 0 && typeof shouldCreateGreenEnemy === 'function' && shouldCreateGreenEnemy()) {
-                        if (typeof createGreenEnemy === 'function') createGreenEnemy();
+                    gameState.currentEnemyCount--;
+
+                    if (inCoop && isCoopHost) {
+                        window.MULTIPLAYER_CLIENT.markEnemyKilledLocally(enemy.id);
+                        window.MULTIPLAYER_CLIENT.sendEnemyHit(enemy.id, 999, Number.isFinite(impactAngle) ? impactAngle : 0, enemy, true);
+                    }
+
+                    if (enemy.type === 'green') {
+                        gameState.greenEnemiesCount--;
+                    }
+
+                    if (enemy.type === 'fuchsia') {
+                        if (typeof createEnemy === 'function') createEnemy('fuchsia');
+                    } else if (enemy.type === 'orange') {
+                        let currentOrangeCount = gameState.enemies.filter(e => e.type === 'orange').length;
+                        if (currentOrangeCount < gameState.orangeEnemiesToCreate * 3) {
+                            if (typeof createEnemy === 'function') createEnemy('orange');
+                        }
+                    } else if (enemy.type === 'green') {
+                        if (gameState.playerLives > 0 && typeof shouldCreateGreenEnemy === 'function' && shouldCreateGreenEnemy()) {
+                            if (typeof createGreenEnemy === 'function') createGreenEnemy();
+                        }
                     }
                 }
             }
-            
+
             if (gameState.playerLives <= 0) {
                 endGame();
             }
             break;
         }
+    }
+
+    if (inCoop && isCoopHost && window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.maybeSendEnemiesSync === 'function') {
+        window.MULTIPLAYER_CLIENT.maybeSendEnemiesSync(gameState.enemies, performance.now());
     }
 }
 
@@ -4644,7 +4964,18 @@ function shoot() {
 }
 
 function endGame() {
+    const deathX = Number.isFinite(gameState.playerX) ? gameState.playerX : 900;
+    const deathY = Number.isFinite(gameState.playerY) ? gameState.playerY : 900;
+    const deathRot = Number.isFinite(gameState.playerRotation) ? gameState.playerRotation : 0;
+    const deathBlue = Boolean(gameState.bluePlayerActive);
+    const deathBlack = Boolean(gameState.blackTurboActive);
+    const deathTurbo = Boolean(gameState.turboActive);
+
     gameState.gameActive = false;
+    gameState.playerLives = 0;
+    if (window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.maybeSendPlayerState === 'function') {
+        window.MULTIPLAYER_CLIENT.maybeSendPlayerState(gameState, performance.now(), true);
+    }
     gameState.keys = {};
     if (typeof WEAPON_SYSTEM !== 'undefined' && WEAPON_SYSTEM) {
         WEAPON_SYSTEM.isMouseDown = false;
@@ -4676,13 +5007,14 @@ function endGame() {
     }
     if (player) {
         player.classList.remove('black-turbo', 'blue-player', 'turbo-active');
+        player.style.opacity = '0';
     }
     
     if (typeof cleanupExitTriangle === 'function') {
         cleanupExitTriangle();
     }
     
-    // SONIDO: Detener bucles en curso al morir para no bloquear voces y reproducir game_over
+    // SONIDO: Detener bucles en curso al morir para no bloquear voces y reproducir explosión + game_over
     if (window.SOUND_SYSTEM) {
         if (typeof SOUND_SYSTEM.stopAll === 'function') {
             SOUND_SYSTEM.stopAll({ except: ['game_over'] });
@@ -4699,6 +5031,15 @@ function endGame() {
         SOUND_SYSTEM.play('game_over', 0.6, 1.0);
     }
     gameState.lowHealthSoundActive = false;
+
+    if (typeof createShipDestructionEffect === 'function') {
+        createShipDestructionEffect(deathX, deathY, deathRot, {
+            bluePlayerActive: deathBlue,
+            blackTurboActive: deathBlack,
+            turboActive: deathTurbo,
+            isLocal: true,
+        });
+    }
     
     if (finalScoreElement) finalScoreElement.textContent = `Puntuación: ${formatScore(gameState.score)}`;
     if (document.getElementById('hits-final')) document.getElementById('hits-final').textContent = `Impactos: ${gameState.hits}`;
@@ -5263,8 +5604,9 @@ function emitWorldAnnouncement(text, worldX, worldY, color = '#7dd3fc') {
     }, 2000);
 }
 
-function finalizeTransformedExoBase(anchorX, anchorY) {
+function finalizeTransformedExoBase(anchorX, anchorY, options = {}) {
     if (!gameState) return null;
+    const fromRemote = Boolean(options && options.fromRemote);
     const x = Number.isFinite(anchorX) ? anchorX : gameState.playerX;
     const y = Number.isFinite(anchorY) ? anchorY : gameState.playerY;
 
@@ -5297,8 +5639,17 @@ function finalizeTransformedExoBase(anchorX, anchorY) {
     }
     gameState.homeBases.push(newBase);
 
+    if (!fromRemote && window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.sendBaseCreated === 'function') {
+        window.MULTIPLAYER_CLIENT.sendBaseCreated({
+            x: newBase.x,
+            y: newBase.y,
+            colorCycleDirection: gameState.colorCycleDirection,
+            colorCycleAnchorCount: gameState.colorCycleAnchorCount,
+        });
+    }
+
     if (window.SOUND_SYSTEM) {
-        SOUND_SYSTEM.play('spawn_start', 0.78, 1.0);
+        SOUND_SYSTEM.play('spawn_start', fromRemote ? 0.45 : 0.78, 1.0);
     }
     if (typeof COLOR_SYSTEM !== 'undefined' && COLOR_SYSTEM && typeof COLOR_SYSTEM.getColorForLevel === 'function') {
         COLOR_SYSTEM.applyColorTransition(COLOR_SYSTEM.getColorForLevel(gameState.currentLevel || 0));
@@ -5322,7 +5673,7 @@ function finalizeTransformedExoBase(anchorX, anchorY) {
         }
     }
 
-    emitWorldAnnouncement('¡NUEVA BASE ACTIVA!', newBase.x, newBase.y, '#e0f2fe');
+    emitWorldAnnouncement(fromRemote ? '¡NUEVA BASE ALIADA!' : '¡NUEVA BASE ACTIVA!', newBase.x, newBase.y, '#e0f2fe');
     minimapRegionCache = null;
     if (typeof updateMinimapCached === 'function') {
         updateMinimapCached();
@@ -5331,6 +5682,764 @@ function finalizeTransformedExoBase(anchorX, anchorY) {
         window.TRIANGUL0_PERSISTENCE.onProgressChange();
     }
     return newBase;
+}
+
+const _recentShipWreckBursts = new Map();
+
+function addPermanentShipWreckStain(rawWreck) {
+    if (!window.gameState || !rawWreck || !Number.isFinite(rawWreck.x) || !Number.isFinite(rawWreck.y)) {
+        return null;
+    }
+    if (!Array.isArray(gameState.stains)) {
+        gameState.stains = [];
+    }
+    const rx = Math.round(Number(rawWreck.x) * 10) / 10;
+    const ry = Math.round(Number(rawWreck.y) * 10) / 10;
+    const rotDeg = Number.isFinite(rawWreck.rot) ? rawWreck.rot : 0;
+    const shape = typeof rawWreck.shape === 'number' && Number.isFinite(rawWreck.shape)
+        ? Math.max(0, Math.min(1, rawWreck.shape))
+        : Number(((((rotDeg % 360) + 360) % 360) / 360).toFixed(2));
+    const color = typeof rawWreck.color === 'string' && rawWreck.color
+        ? rawWreck.color
+        : (rawWreck.blackTurboActive
+            ? '#181a24'
+            : (rawWreck.bluePlayerActive ? '#1f4280' : (rawWreck.turboActive ? '#d99600' : '#e94560')));
+    const size = typeof rawWreck.size === 'number' && Number.isFinite(rawWreck.size)
+        ? rawWreck.size
+        : (rawWreck.blackTurboActive ? 1.2 : 1);
+    const opacity = typeof rawWreck.opacity === 'number' && Number.isFinite(rawWreck.opacity)
+        ? rawWreck.opacity
+        : 0.92;
+    const grayValue = Number.isFinite(rawWreck.grayValue)
+        ? rawWreck.grayValue
+        : (Math.abs(Math.round(rx * 13 + ry * 7)) % 256);
+
+    const existingDup = gameState.stains.some((s) =>
+        s &&
+        s.type === 'ship-wreck' &&
+        Math.abs(s.x - rx) <= 4 &&
+        Math.abs(s.y - ry) <= 4
+    );
+    if (existingDup) return null;
+
+    const entry = {
+        type: 'ship-wreck',
+        x: rx,
+        y: ry,
+        color,
+        size,
+        opacity,
+        shape,
+        grayValue,
+        createdAt: Date.now(),
+    };
+    gameState.stains.push(entry);
+    return entry;
+}
+
+function createShipDestructionEffect(x, y, rotDeg = 0, opts = {}) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const isBlack = Boolean(opts.blackTurboActive);
+    const isBlue = Boolean(opts.bluePlayerActive);
+    const isTurbo = Boolean(opts.turboActive);
+    const primaryColor = isBlack
+        ? '#4f46e5'
+        : (isBlue ? '#1e90ff' : (isTurbo ? '#ffcc00' : '#e94560'));
+    const sparkAccent = isBlack
+        ? '#c7d2fe'
+        : (isBlue ? '#7dd3fc' : (isTurbo ? '#fff3b0' : '#ff8fa3'));
+    const electricCore = '#7dd3fc';
+    const armorDark = '#1e2430';
+
+    if (window.SOUND_SYSTEM) {
+        let vol = opts.isLocal ? 0.68 : 0.48;
+        if (!opts.isLocal && window.gameState) {
+            const dist = Math.hypot(x - (gameState.playerX || 0), y - (gameState.playerY || 0));
+            if (dist > 950) vol = 0;
+            else vol = Math.max(0.08, 0.48 * (1 - dist / 950));
+        }
+        if (vol > 0.01) {
+            SOUND_SYSTEM.play('tentacle_explosion', vol, 0.72 + Math.random() * 0.14);
+        }
+    }
+
+    if (opts.isLocal && typeof gameContainer !== 'undefined' && gameContainer && gameContainer.classList) {
+        gameContainer.classList.add('screen-shake');
+        setTimeout(() => {
+            if (gameContainer && gameContainer.classList) {
+                gameContainer.classList.remove('screen-shake');
+            }
+        }, 460);
+    }
+
+    if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER && typeof CANVAS_RENDER.spawnParticle === 'function') {
+        // 1) Destello blanco nuclear + halo eléctrico central
+        CANVAS_RENDER.spawnParticle({
+            x,
+            y,
+            life: 0.30,
+            size: 28,
+            color: '#ffffff',
+            shape: 'collision-flash',
+            alphaDecay: 0.92,
+        });
+
+        CANVAS_RENDER.spawnParticle({
+            x,
+            y,
+            life: 0.34,
+            size: 14,
+            expandFrom: 8,
+            expandTo: 66,
+            holdUntil: 0.14,
+            color: electricCore,
+            shape: 'glow',
+            alphaDecay: 0.9,
+            gradientStops: [
+                [0, 'rgba(255, 255, 255, 0.95)'],
+                [0.28, 'rgba(125, 211, 252, 0.85)'],
+                [0.64, 'rgba(56, 189, 248, 0.42)'],
+                [1, 'rgba(0, 0, 0, 0)'],
+            ],
+        });
+
+        // 2) Bola de fuego principal expansiva + columnas de fuego secundarias
+        CANVAS_RENDER.spawnParticle({
+            x,
+            y,
+            life: 0.56,
+            size: 16,
+            expandFrom: 10,
+            expandTo: 82,
+            holdUntil: 0.28,
+            color: '#ff6b1a',
+            shape: 'glow',
+            alphaDecay: 0.92,
+            gradientStops: [
+                [0, 'rgba(255, 252, 224, 0.98)'],
+                [0.24, 'rgba(255, 209, 71, 0.94)'],
+                [0.54, 'rgba(255, 98, 16, 0.78)'],
+                [0.82, isBlue ? 'rgba(30, 144, 255, 0.35)' : 'rgba(217, 38, 56, 0.38)'],
+                [1, 'rgba(0, 0, 0, 0)'],
+            ],
+        });
+
+        for (let f = 0; f < 4; f++) {
+            const ang = (f / 4) * Math.PI * 2 + (Math.random() - 0.5) * 0.6;
+            const dist = 10 + Math.random() * 10;
+            CANVAS_RENDER.spawnParticle({
+                x: x + Math.cos(ang) * dist,
+                y: y + Math.sin(ang) * dist,
+                vx: Math.cos(ang) * (18 + Math.random() * 16),
+                vy: Math.sin(ang) * (18 + Math.random() * 16),
+                life: 0.44 + Math.random() * 0.14,
+                size: 12,
+                expandFrom: 6,
+                expandTo: 44 + Math.random() * 14,
+                holdUntil: 0.2,
+                color: '#ff7b00',
+                shape: 'glow',
+                alphaDecay: 0.92,
+                gradientStops: [
+                    [0, 'rgba(255, 240, 168, 0.92)'],
+                    [0.4, 'rgba(255, 119, 18, 0.8)'],
+                    [0.78, 'rgba(185, 28, 28, 0.38)'],
+                    [1, 'rgba(0, 0, 0, 0)'],
+                ],
+            });
+        }
+
+        // 3) Doble onda expansiva (fuego interno + descarga eléctrica externa)
+        CANVAS_RENDER.spawnParticle({
+            x,
+            y,
+            life: 0.44,
+            size: 16,
+            color: '#ff9e00',
+            shape: 'shockwave',
+            expandFrom: 6,
+            expandTo: 72,
+            startLineWidth: 3.6,
+            endLineWidth: 0.6,
+            alphaDecay: 0.92,
+        });
+
+        CANVAS_RENDER.spawnParticle({
+            x,
+            y,
+            life: 0.52,
+            size: 18,
+            color: electricCore,
+            shape: 'shockwave',
+            expandFrom: 8,
+            expandTo: 98,
+            startLineWidth: 3.0,
+            endLineWidth: 0.5,
+            alphaDecay: 0.92,
+        });
+
+        // 4) Arcos eléctricos radiales con ramificaciones + chispas voltaicas
+        const boltCount = 8;
+        for (let i = 0; i < boltCount; i++) {
+            const ang = (i / boltCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+            const reach = 34 + Math.random() * 30;
+            const endX = x + Math.cos(ang) * reach;
+            const endY = y + Math.sin(ang) * reach;
+            const vida = 0.26 + Math.random() * 0.16;
+            if (typeof RAYO !== 'undefined' && RAYO && typeof RAYO.crearBolt === 'function') {
+                const bolt = RAYO.crearBolt(x, y, endX, endY, {
+                    VIDA: vida,
+                    ESPESOR: 0.85,
+                    DESVIACION: 4.5,
+                    SEGMENTOS: 5,
+                    COLOR_NUCLEO: electricCore,
+                });
+                CANVAS_RENDER.spawnParticle(bolt);
+            } else {
+                const midX = (x + endX) * 0.5 + (Math.random() - 0.5) * 8;
+                const midY = (y + endY) * 0.5 + (Math.random() - 0.5) * 8;
+                CANVAS_RENDER.spawnParticle({
+                    shape: 'bolt',
+                    x,
+                    y,
+                    points: [
+                        { x, y },
+                        { x: midX, y: midY },
+                        { x: endX, y: endY },
+                    ],
+                    branches: [],
+                    strokeWidth: 0.85,
+                    flicker: true,
+                    color: electricCore,
+                    life: vida,
+                    size: 1,
+                });
+            }
+        }
+
+        if (typeof RAYO !== 'undefined' && RAYO && typeof RAYO.crearChispas === 'function') {
+            for (let q = 0; q < 4; q++) {
+                const qAng = (q / 4) * Math.PI * 2 + Math.random() * 0.5;
+                const chispas = RAYO.crearChispas(
+                    x + Math.cos(qAng) * 6,
+                    y + Math.sin(qAng) * 6,
+                    Math.cos(qAng),
+                    Math.sin(qAng),
+                    4,
+                    { COLOR_CHISPA: '#bdf0ff', VIDA: 0.28 }
+                );
+                for (let c = 0; c < chispas.length; c++) {
+                    CANVAS_RENDER.spawnParticle(chispas[c]);
+                }
+            }
+        } else {
+            for (let s = 0; s < 14; s++) {
+                const ang = Math.random() * Math.PI * 2;
+                const spd = 75 + Math.random() * 110;
+                CANVAS_RENDER.spawnParticle({
+                    x,
+                    y,
+                    vx: Math.cos(ang) * spd,
+                    vy: Math.sin(ang) * spd,
+                    life: 0.22 + Math.random() * 0.14,
+                    size: 1.8 + Math.random() * 1.4,
+                    angle: ang,
+                    color: s % 2 === 0 ? '#7dd3fc' : '#ffffff',
+                    shape: 'shard',
+                    alphaDecay: 0.94,
+                });
+            }
+        }
+
+        // 5) Ascuas incandescentes de fuego denso
+        const firePalette = ['#fff3b0', '#ffaa00', '#ff5500', '#ff2a00'];
+        for (let i = 0; i < 26; i++) {
+            const ang = Math.random() * Math.PI * 2;
+            const spd = 35 + Math.random() * 125;
+            CANVAS_RENDER.spawnParticle({
+                x: x + (Math.random() - 0.5) * 8,
+                y: y + (Math.random() - 0.5) * 8,
+                vx: Math.cos(ang) * spd,
+                vy: Math.sin(ang) * spd,
+                life: 0.45 + Math.random() * 0.40,
+                size: 2.6 + Math.random() * 2.6,
+                drag: 2.1,
+                color: firePalette[i % firePalette.length],
+                coreColor: '#fffbe6',
+                shape: 'ember',
+                alphaDecay: 0.92,
+            });
+        }
+
+        // 6) Chispas rápidas de ignición y plasma
+        for (let i = 0; i < 18; i++) {
+            const ang = Math.random() * Math.PI * 2;
+            const spd = 90 + Math.random() * 125;
+            const flameColor = i % 4 === 0 ? '#ffffff' : (i % 4 === 1 ? '#ffd166' : (i % 4 === 2 ? '#ff6b35' : electricCore));
+            CANVAS_RENDER.spawnParticle({
+                x,
+                y,
+                vx: Math.cos(ang) * spd,
+                vy: Math.sin(ang) * spd,
+                life: 0.34 + Math.random() * 0.28,
+                size: 1.8 + Math.random() * 1.6,
+                drag: 2.5,
+                color: flameColor,
+                shape: 'droplet',
+            });
+        }
+
+        // 7) Restos metálicos del casco volando en abanico
+        for (let i = 0; i < 16; i++) {
+            const ang = (i / 16) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+            const spd = 55 + Math.random() * 105;
+            const shardColor = i % 3 === 0 ? primaryColor : (i % 3 === 1 ? armorDark : '#38bdf8');
+            CANVAS_RENDER.spawnParticle({
+                x: x + Math.cos(ang) * 4,
+                y: y + Math.sin(ang) * 4,
+                vx: Math.cos(ang) * spd,
+                vy: Math.sin(ang) * spd,
+                life: 0.70 + Math.random() * 0.40,
+                size: 2.6 + Math.random() * 2.2,
+                angle: Math.random() * Math.PI * 2,
+                spin: (Math.random() - 0.5) * 18,
+                drag: 2.2,
+                color: shardColor,
+                shape: 'debris',
+            });
+        }
+
+        // 8) Humo denso de explosión
+        for (let i = 0; i < 9; i++) {
+            const ang = Math.random() * Math.PI * 2;
+            const spd = 16 + Math.random() * 26;
+            CANVAS_RENDER.spawnParticle({
+                x: x + (Math.random() - 0.5) * 10,
+                y: y + (Math.random() - 0.5) * 10,
+                vx: Math.cos(ang) * spd,
+                vy: Math.sin(ang) * spd,
+                life: 0.75 + Math.random() * 0.40,
+                size: 11 + Math.random() * 9,
+                drag: 1.6,
+                color: i % 2 === 0 ? 'rgba(22, 26, 36, 0.76)' : 'rgba(48, 28, 20, 0.62)',
+                shape: 'smoke',
+            });
+        }
+    }
+
+    return addPermanentShipWreckStain({
+        x,
+        y,
+        rot: rotDeg,
+        bluePlayerActive: isBlue,
+        blackTurboActive: isBlack,
+        turboActive: isTurbo,
+        color: opts.color,
+        shape: opts.shape,
+        size: opts.size,
+        opacity: opts.opacity,
+        grayValue: opts.grayValue,
+    });
+}
+
+function applyRemoteShipWreck(wreck) {
+    if (!wreck) return null;
+    return addPermanentShipWreckStain(wreck);
+}
+
+function onRemotePlayerDestroyed(msg) {
+    if (!msg || !Number.isFinite(msg.x) || !Number.isFinite(msg.y)) return null;
+    const pid = typeof msg.playerId === 'string' && msg.playerId ? msg.playerId : 'remote';
+    const now = Date.now();
+    const prev = _recentShipWreckBursts.get(pid);
+    if (prev && now - prev.at < 700 && Math.abs(prev.x - msg.x) <= 24 && Math.abs(prev.y - msg.y) <= 24) {
+        return addPermanentShipWreckStain(msg);
+    }
+    _recentShipWreckBursts.set(pid, { at: now, x: msg.x, y: msg.y });
+
+    return createShipDestructionEffect(msg.x, msg.y, Number.isFinite(msg.rot) ? msg.rot : 0, {
+        bluePlayerActive: Boolean(msg.bluePlayerActive),
+        blackTurboActive: Boolean(msg.blackTurboActive),
+        turboActive: Boolean(msg.turboActive),
+        color: msg.color,
+        shape: msg.shape,
+        size: msg.size,
+        opacity: msg.opacity,
+        grayValue: msg.grayValue,
+        isLocal: false,
+    });
+}
+
+function applyRemoteBrickDamaged(msg) {
+    if (!msg || !msg.brickKey || typeof gameState === 'undefined' || !gameState) return;
+    if (gameState.destroyedBricks instanceof Set && gameState.destroyedBricks.has(msg.brickKey)) {
+        return;
+    }
+    const nextHealth = Number(msg.health);
+    if (!Number.isFinite(nextHealth) || nextHealth <= 0) return;
+
+    if (!(gameState.damagedBricks instanceof Map)) {
+        gameState.damagedBricks = new Map();
+    }
+    const prevStored = gameState.damagedBricks.get(msg.brickKey);
+    const mergedHealth = prevStored !== undefined ? Math.min(prevStored, nextHealth) : nextHealth;
+    gameState.damagedBricks.set(msg.brickKey, mergedHealth);
+
+    let matchedBrick = null;
+    if (Array.isArray(gameState.obstacles)) {
+        for (let i = 0; i < gameState.obstacles.length; i++) {
+            const o = gameState.obstacles[i];
+            if (!o || !o.isBrick || o.brickKey !== msg.brickKey) continue;
+            o.health = Math.min(Number.isFinite(o.health) ? o.health : mergedHealth, mergedHealth);
+            if (o.damageLevel !== undefined) delete o.damageLevel;
+            if (!matchedBrick) matchedBrick = o;
+            if (typeof BRICK_SYSTEM !== 'undefined' && typeof BRICK_SYSTEM.applyDamageVisual === 'function') {
+                const dmgLevel = BRICK_SYSTEM.BRICK_HEALTH - o.health;
+                BRICK_SYSTEM.applyDamageVisual(o.element, dmgLevel);
+            }
+        }
+    }
+    if (!msg.silentFx && typeof BRICK_SYSTEM !== 'undefined' && typeof BRICK_SYSTEM.createBrickImpactEffect === 'function') {
+        const fxX = Number.isFinite(msg.hitX) ? msg.hitX : (matchedBrick ? matchedBrick.x : null);
+        const fxY = Number.isFinite(msg.hitY) ? msg.hitY : (matchedBrick ? matchedBrick.y : null);
+        if (Number.isFinite(fxX) && Number.isFinite(fxY)) {
+            const dmgLevel = BRICK_SYSTEM.BRICK_HEALTH - (matchedBrick ? matchedBrick.health : mergedHealth);
+            BRICK_SYSTEM.createBrickImpactEffect(fxX, fxY, dmgLevel, { fromRemote: true });
+        }
+    }
+}
+
+function applyRemoteBrickDestroyed(brickKey) {
+    if (!brickKey || typeof gameState === 'undefined' || !gameState) return;
+    if (gameState.damagedBricks instanceof Map) {
+        gameState.damagedBricks.delete(brickKey);
+    }
+    if (gameState.destroyedBricks instanceof Set && gameState.destroyedBricks.has(brickKey)) {
+        return;
+    }
+    if (gameState.destroyedBricks instanceof Set) {
+        gameState.destroyedBricks.add(brickKey);
+    }
+    if (gameState.restoredRubbleBricks instanceof Set) {
+        gameState.restoredRubbleBricks.add(brickKey);
+    }
+    if (Array.isArray(gameState.obstacles)) {
+        const brick = gameState.obstacles.find((o) => o && o.isBrick && o.brickKey === brickKey);
+        if (brick && typeof BRICK_SYSTEM !== 'undefined' && typeof BRICK_SYSTEM.destroyBrick === 'function') {
+            gameState.destroyedBricks.delete(brickKey);
+            BRICK_SYSTEM.destroyBrick(brick, -1, { fromRemote: true, silentScore: true });
+        }
+    }
+}
+
+function applyRemoteBaseCreated(payload) {
+    if (!payload || !Number.isFinite(payload.x) || !Number.isFinite(payload.y) || !window.gameState) return;
+    if (payload.colorCycleDirection === 'to-blue' || payload.colorCycleDirection === 'to-red') {
+        gameState.colorCycleDirection = payload.colorCycleDirection;
+    }
+    if (Number.isFinite(Number(payload.colorCycleAnchorCount))) {
+        gameState.colorCycleAnchorCount = Math.max(gameState.colorCycleAnchorCount || 1, Number(payload.colorCycleAnchorCount));
+    }
+    finalizeTransformedExoBase(payload.x, payload.y, { fromRemote: true });
+}
+
+function syncRemoteEnemiesFromServer(serverEnemies) {
+    if (!window.gameState || !Array.isArray(serverEnemies)) return;
+    if (!Array.isArray(gameState.enemies)) gameState.enemies = [];
+
+    const nowMs = performance.now();
+    const existingById = new Map();
+    for (let i = 0; i < gameState.enemies.length; i++) {
+        const e = gameState.enemies[i];
+        if (e && e.id) existingById.set(e.id, e);
+    }
+
+    const nextList = [];
+    const seenIds = new Set();
+    let greenCount = 0;
+    let blueCount = 0;
+    let violetCount = 0;
+    let fuchsiaCount = 0;
+
+    for (let i = 0; i < serverEnemies.length; i++) {
+        const snap = serverEnemies[i];
+        if (!snap || !snap.id || !snap.type) continue;
+        if (window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.hasKilledEnemy && window.MULTIPLAYER_CLIENT.hasKilledEnemy(snap.id)) {
+            continue;
+        }
+        seenIds.add(snap.id);
+        let enemy = existingById.get(snap.id);
+        if (!enemy) {
+            enemy = createEnemy(snap.type, snap.x, snap.y, { id: snap.id });
+            enemy._syncFromX = snap.x;
+            enemy._syncFromY = snap.y;
+            enemy._syncTargetX = snap.x;
+            enemy._syncTargetY = snap.y;
+            enemy._syncUpdatedAt = nowMs;
+            enemy.speedX = snap.vx || 0;
+            enemy.speedY = snap.vy || 0;
+            enemy.hitsTaken = snap.hitsTaken || 0;
+            if (snap.hitsRequired) enemy.hitsRequired = snap.hitsRequired;
+            enemy.active = snap.active !== undefined ? Boolean(snap.active) : true;
+            enemy.auraSlowed = Boolean(snap.auraSlowed);
+            enemy.absorbedByVioletId = snap.absorbedByVioletId || null;
+        } else {
+            const targetChanged =
+                !Number.isFinite(enemy._syncTargetX) ||
+                !Number.isFinite(enemy._syncTargetY) ||
+                Math.abs(snap.x - enemy._syncTargetX) > 0.01 ||
+                Math.abs(snap.y - enemy._syncTargetY) > 0.01;
+            if (targetChanged) {
+                const jdx = snap.x - enemy.x;
+                const jdy = snap.y - enemy.y;
+                if (jdx * jdx + jdy * jdy > 140 * 140) {
+                    enemy.x = snap.x;
+                    enemy.y = snap.y;
+                    enemy._syncFromX = snap.x;
+                    enemy._syncFromY = snap.y;
+                } else {
+                    enemy._syncFromX = enemy.x;
+                    enemy._syncFromY = enemy.y;
+                }
+                enemy._syncTargetX = snap.x;
+                enemy._syncTargetY = snap.y;
+                enemy._syncUpdatedAt = nowMs;
+            }
+            enemy.speedX = snap.vx || 0;
+            enemy.speedY = snap.vy || 0;
+            enemy.hitsTaken = Math.max(enemy.hitsTaken || 0, snap.hitsTaken || 0);
+            if (snap.hitsRequired) enemy.hitsRequired = snap.hitsRequired;
+            enemy.auraSlowed = Boolean(snap.auraSlowed);
+            enemy.absorbedByVioletId = snap.absorbedByVioletId || null;
+            enemy.active = snap.active !== undefined ? Boolean(snap.active) : true;
+        }
+
+        if (enemy.type === 'green') greenCount++;
+        else if (enemy.type === 'blue') blueCount++;
+        else if (enemy.type === 'violet') violetCount++;
+        else if (enemy.type === 'fuchsia') fuchsiaCount++;
+
+        nextList.push(enemy);
+    }
+
+    for (const [id, oldEnemy] of existingById.entries()) {
+        if (!seenIds.has(id) && !oldEnemy.deadClass) {
+            if ((oldEnemy.type === 'green' || oldEnemy.type === 'blue') && typeof TENTACLE_SYSTEM !== 'undefined') {
+                TENTACLE_SYSTEM.removeAllTentaclesForEnemy(oldEnemy.id);
+            }
+            if (oldEnemy.element && oldEnemy.element.parentNode) {
+                oldEnemy.element.remove();
+            }
+        }
+    }
+
+    gameState.enemies = nextList;
+    gameState.currentEnemyCount = nextList.length;
+    gameState.greenEnemiesCount = greenCount;
+    gameState.blueEnemiesCount = blueCount;
+    gameState.violetEnemiesCount = violetCount;
+    gameState.fuchsiaEnemiesCount = fuchsiaCount;
+}
+
+function applyRemoteEnemiesDelta(deltaEnemies, removedIds) {
+    if (!window.gameState) return;
+    if (!Array.isArray(gameState.enemies)) gameState.enemies = [];
+
+    const nowMs = performance.now();
+    const byId = new Map();
+    for (let i = 0; i < gameState.enemies.length; i++) {
+        const e = gameState.enemies[i];
+        if (e && e.id) byId.set(e.id, e);
+    }
+
+    let listChanged = false;
+    if (Array.isArray(removedIds) && removedIds.length > 0) {
+        const remSet = new Set(removedIds);
+        gameState.enemies = gameState.enemies.filter((e) => {
+            if (!e || !remSet.has(e.id)) return true;
+            listChanged = true;
+            byId.delete(e.id);
+            if ((e.type === 'green' || e.type === 'blue') && typeof TENTACLE_SYSTEM !== 'undefined') {
+                TENTACLE_SYSTEM.removeAllTentaclesForEnemy(e.id);
+            }
+            if (e.element && e.element.parentNode) {
+                e.element.remove();
+            }
+            return false;
+        });
+    }
+
+    if (Array.isArray(deltaEnemies)) {
+        for (let i = 0; i < deltaEnemies.length; i++) {
+            const snap = deltaEnemies[i];
+            if (!snap || !snap.id || !snap.type) continue;
+            if (window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.hasKilledEnemy && window.MULTIPLAYER_CLIENT.hasKilledEnemy(snap.id)) {
+                continue;
+            }
+            let enemy = byId.get(snap.id);
+            if (!enemy) {
+                enemy = createEnemy(snap.type, snap.x, snap.y, { id: snap.id });
+                enemy._syncFromX = snap.x;
+                enemy._syncFromY = snap.y;
+                enemy._syncTargetX = snap.x;
+                enemy._syncTargetY = snap.y;
+                enemy._syncUpdatedAt = nowMs;
+                enemy.speedX = snap.vx || 0;
+                enemy.speedY = snap.vy || 0;
+                enemy.hitsTaken = snap.hitsTaken || 0;
+                if (snap.hitsRequired) enemy.hitsRequired = snap.hitsRequired;
+                enemy.active = snap.active !== undefined ? Boolean(snap.active) : true;
+                enemy.auraSlowed = Boolean(snap.auraSlowed);
+                enemy.absorbedByVioletId = snap.absorbedByVioletId || null;
+                byId.set(snap.id, enemy);
+                listChanged = true;
+            } else {
+                const targetChanged =
+                    !Number.isFinite(enemy._syncTargetX) ||
+                    !Number.isFinite(enemy._syncTargetY) ||
+                    Math.abs(snap.x - enemy._syncTargetX) > 0.01 ||
+                    Math.abs(snap.y - enemy._syncTargetY) > 0.01;
+                if (targetChanged) {
+                    const jdx = snap.x - enemy.x;
+                    const jdy = snap.y - enemy.y;
+                    if (jdx * jdx + jdy * jdy > 140 * 140) {
+                        enemy.x = snap.x;
+                        enemy.y = snap.y;
+                        enemy._syncFromX = snap.x;
+                        enemy._syncFromY = snap.y;
+                    } else {
+                        enemy._syncFromX = enemy.x;
+                        enemy._syncFromY = enemy.y;
+                    }
+                    enemy._syncTargetX = snap.x;
+                    enemy._syncTargetY = snap.y;
+                    enemy._syncUpdatedAt = nowMs;
+                }
+                enemy.speedX = snap.vx || 0;
+                enemy.speedY = snap.vy || 0;
+                enemy.hitsTaken = Math.max(enemy.hitsTaken || 0, snap.hitsTaken || 0);
+                if (snap.hitsRequired) enemy.hitsRequired = snap.hitsRequired;
+                enemy.auraSlowed = Boolean(snap.auraSlowed);
+                enemy.absorbedByVioletId = snap.absorbedByVioletId || null;
+                enemy.active = snap.active !== undefined ? Boolean(snap.active) : true;
+            }
+        }
+    }
+
+    if (listChanged) {
+        let greenCount = 0;
+        let blueCount = 0;
+        let violetCount = 0;
+        let fuchsiaCount = 0;
+        for (let i = 0; i < gameState.enemies.length; i++) {
+            const e = gameState.enemies[i];
+            if (!e) continue;
+            if (e.type === 'green') greenCount++;
+            else if (e.type === 'blue') blueCount++;
+            else if (e.type === 'violet') violetCount++;
+            else if (e.type === 'fuchsia') fuchsiaCount++;
+        }
+        gameState.currentEnemyCount = gameState.enemies.length;
+        gameState.greenEnemiesCount = greenCount;
+        gameState.blueEnemiesCount = blueCount;
+        gameState.violetEnemiesCount = violetCount;
+        gameState.fuchsiaEnemiesCount = fuchsiaCount;
+    }
+}
+
+function applyRemoteEnemyDamaged(msg) {
+    if (!window.gameState || !Array.isArray(gameState.enemies) || !msg || !msg.enemyId) return;
+    const enemy = gameState.enemies.find((e) => e && e.id === msg.enemyId);
+    if (!enemy) return;
+    if (Number.isFinite(msg.hitsTaken)) {
+        enemy.hitsTaken = Math.max(enemy.hitsTaken || 0, Number(msg.hitsTaken));
+    }
+}
+
+function applyRemoteEnemyKilled(msg) {
+    if (!window.gameState || !Array.isArray(gameState.enemies) || !msg || !msg.enemyId) return;
+    const idx = gameState.enemies.findIndex((e) => e && e.id === msg.enemyId);
+    if (idx === -1) return;
+    const enemy = gameState.enemies[idx];
+    enemy.deadClass = true;
+    gameState.enemies.splice(idx, 1);
+    gameState.currentEnemyCount = Math.max(0, gameState.enemies.length);
+
+    const isHost = Boolean(window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isHost && window.MULTIPLAYER_CLIENT.isHost());
+    const localId = window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.getLocalPlayerId ? window.MULTIPLAYER_CLIENT.getLocalPlayerId() : null;
+    const runHostSpawns = isHost && msg.killerId !== localId;
+
+    finalizeEnemyDeathEffects(enemy, Number.isFinite(msg.impactAngle) ? msg.impactAngle : 0, runHostSpawns);
+}
+
+function applyRemoteAcidVolley(volley) {
+    if (!window.gameState || !Array.isArray(volley) || volley.length === 0) return;
+    if (!Array.isArray(gameState.acidSpits)) gameState.acidSpits = [];
+    for (let i = 0; i < volley.length; i++) {
+        const v = volley[i];
+        if (!v || !Number.isFinite(v.x) || !Number.isFinite(v.y)) continue;
+        gameState.acidSpits.push({
+            x: v.x,
+            y: v.y,
+            vx: v.vx,
+            vy: v.vy,
+            life: v.life || 1.2,
+            maxLife: v.life || 1.2,
+            radius: v.radius || 5,
+            damage: v.damage || 6,
+        });
+    }
+}
+
+function applyRemotePickupSpawned(msg) {
+    if (!window.gameState || !msg || !msg.id) return;
+    spawnAmmoPickup(msg.startX, msg.startY, msg.ammo, msg.color, {
+        id: msg.id,
+        targetX: msg.targetX,
+        targetY: msg.targetY,
+        fromRemote: true,
+    });
+}
+
+function applyRemotePickupCollected(msg) {
+    if (!window.gameState || !Array.isArray(gameState.ammoPickups) || !msg || !msg.pickupId) return;
+    const idx = gameState.ammoPickups.findIndex((p) => p && p.id === msg.pickupId);
+    const pickup = idx !== -1 ? gameState.ammoPickups[idx] : null;
+    const localId = window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.getLocalPlayerId ? window.MULTIPLAYER_CLIENT.getLocalPlayerId() : null;
+
+    if (localId && msg.collectorId === localId) {
+        if (window.SOUND_SYSTEM) {
+            SOUND_SYSTEM.play('ammo_pickup', 0.6, 1.0);
+        }
+        const ammo = (pickup && pickup.ammo) || msg.ammo || {};
+        for (const [weaponType, amount] of Object.entries(ammo)) {
+            if (window.WEAPON_SYSTEM && window.WEAPON_SYSTEM.addAmmo) {
+                window.WEAPON_SYSTEM.addAmmo(weaponType, amount);
+            }
+        }
+    }
+
+    if (pickup) {
+        if (pickup.element && pickup.element.parentNode) {
+            pickup.element.remove();
+        }
+        gameState.ammoPickups.splice(idx, 1);
+    }
+}
+
+if (typeof window !== 'undefined') {
+    window.applyRemoteBrickDamaged = applyRemoteBrickDamaged;
+    window.applyRemoteBrickDestroyed = applyRemoteBrickDestroyed;
+    window.onRemotePlayerDestroyed = onRemotePlayerDestroyed;
+    window.applyRemoteShipWreck = applyRemoteShipWreck;
+    window.applyRemoteBaseCreated = applyRemoteBaseCreated;
+    window.syncRemoteEnemiesFromServer = syncRemoteEnemiesFromServer;
+    window.applyRemoteEnemiesDelta = applyRemoteEnemiesDelta;
+    window.applyRemoteEnemyDamaged = applyRemoteEnemyDamaged;
+    window.applyRemoteEnemyKilled = applyRemoteEnemyKilled;
+    window.applyRemoteAcidVolley = applyRemoteAcidVolley;
+    window.applyRemotePickupSpawned = applyRemotePickupSpawned;
+    window.applyRemotePickupCollected = applyRemotePickupCollected;
 }
 
 function updateDetachedExoShip(deltaTime) {

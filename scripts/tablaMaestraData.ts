@@ -1029,4 +1029,5 @@ export const WORLD_RULES_SUMMARY = [
   { label: 'Alineación Punta / Fogonazos', value: '600 × 600 · +8 px', note: 'content-box exacto, rotación sin transición y followPlayer en 7 armas.' },
   { label: 'Nave, Casco y Propulsión', value: 'Fuselaje + alas + cabina celeste', note: 'Degradé central de fuselaje, triángulos rectos planos laterales y cabina celeste; flotación ±0.68×0.76 px y audio prio 0 (0.725 → 1.09) con ducking ×0.22.' },
   { label: 'Progresión Cromática y Entropía', value: 'Ciclo #16213e ↔ #e94560', note: '0→32 azul inicial → rojo global; Turbo Negro descomprime y al terminar reinvierte a contractiva (solo regiones nuevas) devolviendo suelo y barra del rojo al azul inicial en 32 regiones.' },
+  { label: 'Salas Co-op en Línea (2–4)', value: 'WS 20 Hz · Código 4 chars', note: 'Semilla determinista compartida (?room=XXXX), interpolación de naves, trazadoras espaciales, ladrillos y bases extra sincronizados sin alterar el modo 1P.' },
 ];

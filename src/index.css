@@ -231,3 +231,115 @@
   padding: 16px;
 }
 
+.t0-coop-divider {
+  margin: 14px 0 12px;
+  border-top: 1px solid rgba(12, 192, 223, 0.28);
+  padding-top: 12px;
+  text-align: left;
+}
+
+.t0-coop-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.t0-coop-badge {
+  font-size: 10px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: #00ff88;
+  border: 1px solid rgba(0, 255, 136, 0.45);
+  background: rgba(0, 255, 136, 0.08);
+  padding: 2px 7px;
+  border-radius: 3px;
+}
+
+.t0-coop-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.t0-code-input {
+  text-transform: uppercase;
+  letter-spacing: 3px;
+  font-weight: bold;
+  text-align: center;
+}
+
+.t0-squad-hud {
+  position: fixed;
+  bottom: 12px;
+  right: 12px;
+  z-index: 1002;
+  min-width: 196px;
+  max-width: 240px;
+  background: rgba(6, 10, 24, 0.84);
+  border: 1px solid rgba(12, 192, 223, 0.52);
+  box-shadow: 0 0 16px rgba(12, 192, 223, 0.2);
+  border-radius: 6px;
+  padding: 8px 10px;
+  color: #e6f7ff;
+  font-family: 'Courier New', monospace;
+  pointer-events: auto;
+}
+
+.t0-squad-hud-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.t0-squad-title {
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 0.8px;
+  color: #0cc0df;
+}
+
+.t0-squad-copy {
+  background: rgba(12, 192, 223, 0.16);
+  color: #e6f7ff;
+  border: 1px solid rgba(12, 192, 223, 0.55);
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-family: 'Courier New', monospace;
+  font-size: 10px;
+  font-weight: bold;
+  letter-spacing: 0.6px;
+  cursor: pointer;
+}
+
+.t0-squad-copy:hover {
+  background: rgba(12, 192, 223, 0.32);
+}
+
+.t0-squad-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.t0-squad-member {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: #d8f1ff;
+}
+
+.t0-squad-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 6px currentColor;
+}
+
+

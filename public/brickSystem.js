@@ -124,13 +124,46 @@ const BRICK_SYSTEM = {
         }
     },
     
-    createBrickImpactEffect(x, y, damageLevel) {
-            // SONIDO: Impacto (ligero throttling en ráfagas rápidas)
+    syncBrickDamage(brick, hitX, hitY) {
+        if (!brick || !brick.brickKey || !Number.isFinite(brick.health) || brick.health <= 0) return;
+        const gs = (typeof gameState !== 'undefined' && gameState)
+            ? gameState
+            : (typeof window !== 'undefined' ? window.gameState : null);
+        let syncedHealth = brick.health;
+        if (gs) {
+            if (!(gs.damagedBricks instanceof Map)) {
+                gs.damagedBricks = new Map();
+            }
+            const prev = gs.damagedBricks.get(brick.brickKey);
+            syncedHealth = prev !== undefined ? Math.min(prev, brick.health) : brick.health;
+            gs.damagedBricks.set(brick.brickKey, syncedHealth);
+        }
+        if (typeof window !== 'undefined' && window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.sendBrickDamaged === 'function') {
+            window.MULTIPLAYER_CLIENT.sendBrickDamaged(
+                brick.brickKey,
+                syncedHealth,
+                Number.isFinite(hitX) ? hitX : brick.x,
+                Number.isFinite(hitY) ? hitY : brick.y
+            );
+        }
+    },
+
+    createBrickImpactEffect(x, y, damageLevel, options = {}) {
+            const fromRemote = Boolean(options && options.fromRemote);
+            // SONIDO: Impacto (ligero throttling en ráfagas rápidas + atenuación si viene de compañero)
             if (window.SOUND_SYSTEM) {
                 const now = Date.now();
                 if (!this._lastBrickHitSoundAt || now - this._lastBrickHitSoundAt >= 35) {
-                    this._lastBrickHitSoundAt = now;
-                    SOUND_SYSTEM.play('brick_hit', 0.4, 0.9 + Math.random() * 0.2);
+                    let vol = 0.4;
+                    if (fromRemote && window.gameState) {
+                        const dist = Math.hypot((x || 0) - (gameState.playerX || 0), (y || 0) - (gameState.playerY || 0));
+                        if (dist > 900) vol = 0;
+                        else vol = Math.max(0.06, 0.3 * (1 - dist / 900));
+                    }
+                    if (vol > 0.01) {
+                        this._lastBrickHitSoundAt = now;
+                        SOUND_SYSTEM.play('brick_hit', vol, 0.9 + Math.random() * 0.2);
+                    }
                 }
             }
             // Con canvas render: los efectos efímeros se dibujan como partículas (sin divs)
@@ -198,17 +231,30 @@ const BRICK_SYSTEM = {
             }, 200);
         },
     
-    destroyBrick(brick, index) {
-            // SONIDO: Destrucción (throttled durante ráfagas de Turbo Negro)
+    destroyBrick(brick, index, options = {}) {
+            const fromRemote = Boolean(options && options.fromRemote);
+            const silentScore = Boolean(options && (options.silentScore || fromRemote));
+
+            if (brick && brick.brickKey && window.gameState && gameState.destroyedBricks instanceof Set && fromRemote && gameState.destroyedBricks.has(brick.brickKey)) {
+                return;
+            }
+
+            // SONIDO: Destrucción (throttled durante ráfagas de Turbo Negro y atenuado si viene de compañero lejano)
             if (window.SOUND_SYSTEM) {
                 const now = Date.now();
                 if (!this._lastBrickDestroySoundAt || now - this._lastBrickDestroySoundAt >= 35) {
-                    this._lastBrickDestroySoundAt = now;
-                    SOUND_SYSTEM.play('brick_destroy', 0.5, 0.9 + Math.random() * 0.2);
+                    let vol = 0.5;
+                    if (fromRemote && window.gameState) {
+                        const dist = Math.hypot((brick.x || 0) - (gameState.playerX || 0), (brick.y || 0) - (gameState.playerY || 0));
+                        if (dist > 900) vol = 0;
+                        else vol = Math.max(0.08, 0.38 * (1 - dist / 900));
+                    }
+                    if (vol > 0.01) {
+                        this._lastBrickDestroySoundAt = now;
+                        SOUND_SYSTEM.play('brick_destroy', vol, 0.9 + Math.random() * 0.2);
+                    }
                 }
             }
-            // Con canvas render, los bricks no tienen element DOM; no retornar, seguir para crear escombros
-            // if (!brick.element) return;
 
             const x = brick.x;
             const y = brick.y;
@@ -216,6 +262,9 @@ const BRICK_SYSTEM = {
             const height = brick.height;
 
             if (brick.brickKey && window.gameState) {
+                if (gameState.damagedBricks instanceof Map) {
+                    gameState.damagedBricks.delete(brick.brickKey);
+                }
                 if (gameState.destroyedBricks instanceof Set) {
                     gameState.destroyedBricks.add(brick.brickKey);
                 }
@@ -229,7 +278,6 @@ const BRICK_SYSTEM = {
             this.createGreyDebris(x, y, width, height);
             this.createPersistentBrickRubble(x, y, width, height);
 
-            // Con canvas render, los bricks no tienen element DOM; solo remover si existe
             if (brick.element) brick.element.remove();
 
             let removeIndex = index;
@@ -241,14 +289,20 @@ const BRICK_SYSTEM = {
             }
             // Quitar del spatial hash para que no bloquee al jugador (muro fantasma)
             if (obstacleGrid.removeObstacle) obstacleGrid.removeObstacle(brick);
-        
-        gameState.score += this.BRICK_SCORE;
-        gameState.wallsDestroyed++;
-        updateScoreDisplay();
-        
-        if (document.getElementById('walls-destroyed')) {
-            document.getElementById('walls-destroyed').textContent = `Ladrillos destruidos: ${gameState.wallsDestroyed}`;
-        }
+
+            if (!fromRemote && brick.brickKey && window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.sendBrickDestroyed === 'function') {
+                window.MULTIPLAYER_CLIENT.sendBrickDestroyed(brick.brickKey);
+            }
+
+            if (!silentScore) {
+                gameState.score += this.BRICK_SCORE;
+                gameState.wallsDestroyed++;
+                updateScoreDisplay();
+
+                if (document.getElementById('walls-destroyed')) {
+                    document.getElementById('walls-destroyed').textContent = `Ladrillos destruidos: ${gameState.wallsDestroyed}`;
+                }
+            }
     },
     
     createDustCloud(x, y, size) {

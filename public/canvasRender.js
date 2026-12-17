@@ -1210,15 +1210,16 @@
             if (o.isBrick || (element && element.classList && element.classList.contains('brick'))) {
                 const brickHealth = (typeof BRICK_SYSTEM !== 'undefined' && BRICK_SYSTEM) ? BRICK_SYSTEM.BRICK_HEALTH : 5;
                 const dmg = o.damageLevel != null
-                    ? o.damageLevel
-                    : brickHealth - (o.health != null ? o.health : brickHealth);
-                const clampedDmg = Math.max(0, Math.min(6, dmg));
-                const brickTones = [132, 144, 158, 174, 196, 222, 240];
-                const baseTone = brickTones[clampedDmg] || 132;
+                    ? Number(o.damageLevel)
+                    : brickHealth - (o.health != null ? Number(o.health) : brickHealth);
+                const clampedDmg = Math.max(0, Math.min(6, Number.isFinite(dmg) ? dmg : 0));
+                const dmgTier = clampedDmg > 0 ? Math.max(1, Math.min(6, Math.ceil(clampedDmg))) : 0;
+                const brickTones = [132, 160, 182, 202, 224, 240, 248];
+                const baseTone = brickTones[dmgTier] || 132;
                 const variation = texMod ? Math.round((texMod.hash2D(o.x, o.y, 13) - 0.5) * 18) : 0;
-                const rTone = Math.max(40, Math.min(248, baseTone + variation + (clampedDmg >= 4 ? 8 : 0)));
-                const gTone = Math.max(40, Math.min(245, baseTone + variation));
-                const bTone = Math.max(40, Math.min(242, baseTone + variation - 6));
+                const rTone = Math.max(40, Math.min(250, baseTone + variation + (dmgTier >= 3 ? 10 : 0)));
+                const gTone = Math.max(40, Math.min(246, baseTone + variation));
+                const bTone = Math.max(40, Math.min(242, baseTone + variation - (dmgTier >= 3 ? 10 : 6)));
 
                 ctx.save();
                 ctx.fillStyle = `rgb(${rTone},${gTone},${bTone})`;
@@ -1263,13 +1264,25 @@
                     ctx.stroke();
                 }
 
-                // Grietas progresivas según nivel de daño
-                if (clampedDmg >= 1 && texMod) {
+                // Grietas progresivas según nivel de daño (con borde astillado claro + fisura profunda)
+                if (dmgTier >= 1 && texMod) {
                     const seed = texMod.hash2D(o.x, o.y, 97);
-                    const cracks = texMod.computeBrickCracks(seed, clampedDmg, w, h);
+                    const cracks = texMod.computeBrickCracks(seed, dmgTier, w, h);
                     if (cracks.length > 0) {
-                        ctx.strokeStyle = 'rgba(14, 17, 22, 0.88)';
-                        ctx.lineWidth = Math.max(1, Math.min(1.8, Math.min(w, h) * 0.14));
+                        const crackWidth = Math.max(1.15, Math.min(2.1, Math.min(w, h) * 0.24));
+                        ctx.strokeStyle = 'rgba(255, 248, 232, 0.42)';
+                        ctx.lineWidth = crackWidth;
+                        ctx.beginPath();
+                        for (let c = 0; c < cracks.length; c++) {
+                            const seg = cracks[c];
+                            ctx.moveTo(left + seg.x0 + 0.6, top + seg.y0 + 0.6);
+                            ctx.lineTo(left + seg.midX + 0.6, top + seg.midY + 0.6);
+                            ctx.lineTo(left + seg.endX + 0.6, top + seg.endY + 0.6);
+                        }
+                        ctx.stroke();
+
+                        ctx.strokeStyle = 'rgba(10, 12, 16, 0.96)';
+                        ctx.lineWidth = crackWidth;
                         ctx.beginPath();
                         for (let c = 0; c < cracks.length; c++) {
                             const seg = cracks[c];
@@ -1281,7 +1294,7 @@
                     }
                 }
 
-                if (o.isCritical || clampedDmg >= 5 || (element && element.classList && element.classList.contains('critical'))) {
+                if (o.isCritical || dmgTier >= 4 || (element && element.classList && element.classList.contains('critical'))) {
                     const pulse = 0.5 + 0.5 * Math.sin(this._frameNow * 0.005);
                     ctx.strokeStyle = `rgba(255,153,0,${(0.5 + 0.45 * pulse).toFixed(2)})`;
                     ctx.lineWidth = 2;
@@ -1524,9 +1537,147 @@
             for (let i = 0; i < blackBucket.length; i++) this.drawObstacle(blackBucket[i]);
         },
     
+        _drawShipWreckStain(ctx, s, originX, originY) {
+            const sx = s.x - originX;
+            const sy = s.y - originY;
+            const rotRad = ((typeof s.shape === 'number' ? s.shape : 0.5) * 360) * (Math.PI / 180);
+            const seed = Number.isFinite(s.grayValue)
+                ? s.grayValue
+                : (Math.abs(Math.round(s.x * 13 + s.y * 7)) % 256);
+            const isBlackWreck = s.color === '#181a24' || (typeof s.size === 'number' && s.size > 1.1);
+            const isBlueWreck = s.color === '#1f4280' || s.color === '#1e90ff';
+            const isTurboWreck = s.color === '#d99600';
+
+            const hullFill = isBlackWreck
+                ? '#1e2433'
+                : (isBlueWreck ? '#1d4ed8' : (isTurboWreck ? '#9a6708' : '#881f33'));
+            const hullEdge = isBlackWreck
+                ? '#64748b'
+                : (isBlueWreck ? '#60a5fa' : (isTurboWreck ? '#f59e0b' : '#e1425d'));
+            const scale = isBlackWreck ? 1.32 : 1.18;
+
+            ctx.save();
+            ctx.translate(sx, sy);
+
+            // 1) Halo de hollín / quemadura radial en el piso
+            ctx.globalAlpha = 0.56;
+            ctx.fillStyle = '#090b10';
+            ctx.beginPath();
+            ctx.ellipse(0, 0, 15.5 * scale, 12.2 * scale, rotRad + 0.35, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.globalAlpha = 0.72;
+            ctx.fillStyle = '#040508';
+            ctx.beginPath();
+            ctx.ellipse(0, 0, 9.0 * scale, 7.4 * scale, rotRad - 0.25, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Salpicaduras discretas de ceniza y esquirlas quemadas
+            for (let k = 0; k < 5; k++) {
+                const a = rotRad + (k * 1.2566) + ((seed % 11) * 0.14);
+                const d = (8.8 + ((seed + k * 29) % 7)) * scale;
+                const r = 1.2 + ((seed + k * 13) % 3) * 0.65;
+                ctx.globalAlpha = 0.6;
+                ctx.fillStyle = k % 2 === 0 ? '#181c24' : '#4a2b1d';
+                ctx.beginPath();
+                ctx.arc(Math.cos(a) * d, Math.sin(a) * d, r, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            ctx.rotate(rotRad);
+            ctx.globalAlpha = typeof s.opacity === 'number' ? Math.max(0.92, s.opacity) : 0.96;
+
+            // 2) Ala izquierda desprendida y torcida
+            ctx.save();
+            ctx.translate(-2.4 * scale, 1.4 * scale);
+            ctx.rotate(-0.28);
+            ctx.fillStyle = hullFill;
+            ctx.beginPath();
+            ctx.moveTo(-1.2 * scale, -1.6 * scale);
+            ctx.lineTo(-1.2 * scale, 5.8 * scale);
+            ctx.lineTo(-6.2 * scale, 5.8 * scale);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(226, 232, 240, 0.55)';
+            ctx.lineWidth = 1.0;
+            ctx.stroke();
+            ctx.restore();
+
+            // 3) Ala derecha desprendida hacia el lado opuesto
+            ctx.save();
+            ctx.translate(2.5 * scale, 1.6 * scale);
+            ctx.rotate(0.32);
+            ctx.fillStyle = hullFill;
+            ctx.beginPath();
+            ctx.moveTo(1.2 * scale, -1.4 * scale);
+            ctx.lineTo(1.2 * scale, 5.8 * scale);
+            ctx.lineTo(6.3 * scale, 5.8 * scale);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(226, 232, 240, 0.55)';
+            ctx.lineWidth = 1.0;
+            ctx.stroke();
+            ctx.restore();
+
+            // 4) Nariz / fuselaje central partido
+            const noseTilt = (((seed % 7) - 3) * 0.08);
+            ctx.save();
+            ctx.translate(0.4 * scale, -1.5 * scale);
+            ctx.rotate(noseTilt);
+            ctx.fillStyle = hullEdge;
+            ctx.beginPath();
+            ctx.moveTo(0, -6.8 * scale);
+            ctx.lineTo(3.4 * scale, 0.8 * scale);
+            ctx.lineTo(2.6 * scale, 4.6 * scale);
+            ctx.lineTo(-2.8 * scale, 4.2 * scale);
+            ctx.lineTo(-3.4 * scale, 0.6 * scale);
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.strokeStyle = '#090b0f';
+            ctx.lineWidth = 1.1;
+            ctx.stroke();
+
+            // Cabina astillada / oscura con reflejo tenue roto
+            ctx.fillStyle = '#0a3342';
+            ctx.beginPath();
+            ctx.ellipse(0, 0.8 * scale, 1.45 * scale, 2.5 * scale, 0.08, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.strokeStyle = 'rgba(125, 226, 248, 0.85)';
+            ctx.lineWidth = 0.8;
+            ctx.beginPath();
+            ctx.moveTo(-0.8 * scale, -0.5 * scale);
+            ctx.lineTo(0.4 * scale, 1.1 * scale);
+            ctx.lineTo(-0.3 * scale, 2.4 * scale);
+            ctx.stroke();
+            ctx.restore();
+
+            // 5) Contorno metálico nítido + micro-esquirlas metálicas y restos de brasa en el quiebre central
+            ctx.strokeStyle = 'rgba(241, 245, 249, 0.72)';
+            ctx.lineWidth = 0.9;
+            ctx.beginPath();
+            ctx.moveTo(0.4 * scale, -8.3 * scale);
+            ctx.lineTo(3.8 * scale, -0.7 * scale);
+            ctx.lineTo(-3.0 * scale, -0.9 * scale);
+            ctx.closePath();
+            ctx.stroke();
+
+            ctx.fillStyle = '#cbd5e1';
+            ctx.fillRect(-1.8 * scale, 2.8 * scale, 2.4, 1.6);
+            ctx.fillStyle = '#fb923c';
+            ctx.fillRect(0.6 * scale, 3.6 * scale, 2.0, 1.4);
+
+            ctx.restore();
+            ctx.globalAlpha = 1;
+        },
+
         _drawSingleStain(ctx, s, originX, originY) {
             if (!s) return;
             const t = s.type;
+            if (t === 'ship-wreck') {
+                return;
+            }
             const isRubble = t === 'brick' || t === 'brick-fragment';
             const isViscous =
                 t === 'violet' ||
@@ -1823,7 +1974,7 @@
                 let removed = 0;
                 for (let i = 0; i < stains.length && removed < 400; i++) {
                     const t = stains[i] && stains[i].type;
-                    if (t !== 'brick' && t !== 'brick-fragment') {
+                    if (t !== 'brick' && t !== 'brick-fragment' && t !== 'ship-wreck') {
                         stains.splice(i, 1);
                         i--;
                         removed++;
@@ -2505,6 +2656,33 @@
             }
         },
 
+        drawShipWrecks() {
+            const stains = typeof gameState !== 'undefined' && gameState ? gameState.stains : null;
+            if (!Array.isArray(stains) || stains.length === 0 || !this.ctx) return;
+            const ctx = this.ctx;
+            const camX = gameState.cameraX || 0;
+            const camY = gameState.cameraY || 0;
+            const logW = this.logicalW || 600;
+            const logH = this.logicalH || 600;
+            const pad = 42;
+
+            for (let i = 0; i < stains.length; i++) {
+                const s = stains[i];
+                if (!s || s.type !== 'ship-wreck') continue;
+                if (!Number.isFinite(s.x) || !Number.isFinite(s.y)) continue;
+                if (
+                    s.x < camX - pad ||
+                    s.x > camX + logW + pad ||
+                    s.y < camY - pad ||
+                    s.y > camY + logH + pad
+                ) {
+                    continue;
+                }
+                this._drawShipWreckStain(ctx, s, camX, camY);
+            }
+            ctx.globalAlpha = 1;
+        },
+
         _getShipThrusterPalette() {
             if (typeof gameState === 'undefined' || !gameState) {
                 return { outer: '#e94560', mid: '#ff6b81', core: '#ffd6dc', glowRgb: '233,69,96' };
@@ -2582,43 +2760,39 @@
             ctx.fill();
         },
 
-        drawPlayerShip(ctx, sx, sy, rotRad) {
+        drawShipHull(ctx, sx, sy, rotRad, opts = {}) {
             const shipLogic = typeof SHIP_EFFECTS_LOGIC !== 'undefined' ? SHIP_EFFECTS_LOGIC : null;
             if (!shipLogic || typeof shipLogic.getPlayerShipHullGeometry !== 'function') return;
 
             const geom = shipLogic.getPlayerShipHullGeometry();
-            if (!this._playerEl && typeof document !== 'undefined' && typeof document.getElementById === 'function') {
-                this._playerEl = document.getElementById('player');
-            }
-            const playerEl = this._playerEl;
-            const isSplashHit = Boolean(playerEl && playerEl.classList && playerEl.classList.contains('splash-hit'));
+            const isSplashHit = Boolean(opts.splashHit);
 
             const pal = shipLogic.getPlayerShipPalette({
-                blackTurboActive: gameState.blackTurboActive,
-                turboActive: gameState.turboActive,
-                bluePlayerActive: gameState.bluePlayerActive,
-                isOnRubble: gameState.isOnRubble,
-                isInVioletAura: gameState.isInVioletAura,
-                isOnVioletStain: gameState.isOnVioletStain,
-                isInCorpse: gameState.isInCorpse,
-                slowZonesCount: gameState.playerSlowZonesCount || 0,
+                blackTurboActive: Boolean(opts.blackTurboActive),
+                turboActive: Boolean(opts.turboActive),
+                bluePlayerActive: Boolean(opts.bluePlayerActive),
+                isOnRubble: Boolean(opts.isOnRubble),
+                isInVioletAura: Boolean(opts.isInVioletAura),
+                isOnVioletStain: Boolean(opts.isOnVioletStain),
+                isInCorpse: Boolean(opts.isInCorpse),
+                slowZonesCount: opts.slowZonesCount || 0,
                 splashHit: isSplashHit,
             });
 
-            const shipState = gameState.shipVisualState || {};
+            const shipState = opts.shipVisualState || {};
             const nowMs = this._frameNow || Date.now();
             let glowBlur = pal.glowBlur;
             let glowAlpha = pal.glowAlpha;
             if (
                 !isSplashHit &&
-                !gameState.blackTurboActive &&
-                !gameState.turboActive &&
-                !gameState.bluePlayerActive &&
-                !gameState.isOnRubble &&
-                !gameState.isInVioletAura &&
-                !gameState.isOnVioletStain &&
-                !gameState.isInCorpse &&
-                !(gameState.playerSlowZonesCount > 0) &&
+                !opts.blackTurboActive &&
+                !opts.turboActive &&
+                !opts.bluePlayerActive &&
+                !opts.isOnRubble &&
+                !opts.isInVioletAura &&
+                !opts.isOnVioletStain &&
+                !opts.isInCorpse &&
+                !(opts.slowZonesCount > 0) &&
                 shipState.idleBlend > 0.01 &&
                 typeof shipLogic.computeIdleRedGlow === 'function'
             ) {
@@ -2630,7 +2804,7 @@
             let drawX = sx;
             let drawY = sy;
             let extraRot = 0;
-            if (gameState.isOnRubble) {
+            if (opts.isOnRubble) {
                 drawX += Math.sin(nowMs * 0.055) * 0.9;
                 extraRot = Math.cos(nowMs * 0.055) * 0.012;
             }
@@ -2643,7 +2817,7 @@
             }
 
             // Exonave / propulsor extra encastrado durante Turbo Negro
-            if (gameState.blackTurboActive) {
+            if (opts.blackTurboActive) {
                 const dockedSprite = this._getExoShipSprite(true);
                 const exoSize = (shipLogic.EXO_BOOSTER_SPEC && shipLogic.EXO_BOOSTER_SPEC.worldSize) || 32;
                 const halfExo = exoSize * 0.5;
@@ -2658,7 +2832,7 @@
                 }
             }
 
-            // 1) Silueta exterior con resplandor de estado
+            // 1) Silueta exterior con resplandor de estado o color de escuadra remoto
             ctx.save();
             ctx.shadowColor = `rgba(${pal.glowRgb}, ${glowAlpha.toFixed(3)})`;
             ctx.shadowBlur = glowBlur;
@@ -2731,8 +2905,15 @@
                 ctx.fill();
             }
 
+            // Acento discreto de escuadra en punteras de ala para identificar compañeros sin alterar el casco
+            if (opts.squadColor) {
+                ctx.fillStyle = opts.squadColor;
+                ctx.fillRect(-geom.wingRootX - 2.4, geom.baseY - 1.6, 1.5, 1.6);
+                ctx.fillRect(geom.wingRootX + 0.9, geom.baseY - 1.6, 1.5, 1.6);
+            }
+
             // Mordazas frontales visibles sobre los hombros al ir encastrada en Turbo Negro
-            if (gameState.blackTurboActive) {
+            if (opts.blackTurboActive) {
                 ctx.fillStyle = '#526085';
                 ctx.fillRect(-6.8, 4.1, 2.2, 1.5);
                 ctx.fillRect(4.6, 4.1, 2.2, 1.5);
@@ -2742,6 +2923,108 @@
             }
 
             ctx.restore();
+        },
+
+        drawRemotePlayers() {
+            if (typeof window === 'undefined' || !window.MULTIPLAYER_CLIENT || typeof window.MULTIPLAYER_CLIENT.getRemotePlayersSnapshot !== 'function') {
+                return;
+            }
+            const remotes = window.MULTIPLAYER_CLIENT.getRemotePlayersSnapshot(performance.now());
+            if (!remotes || remotes.length === 0) return;
+
+            const ctx = this.ctx;
+            if (!ctx || !gameState) return;
+            const camX = gameState.cameraX || 0;
+            const camY = gameState.cameraY || 0;
+
+            for (let i = 0; i < remotes.length; i++) {
+                const rp = remotes[i];
+                if (!rp || rp.alive === false || Number(rp.hp) <= 0 || !Number.isFinite(rp.x) || !Number.isFinite(rp.y)) continue;
+                const sx = rp.x - camX;
+                const sy = rp.y - camY;
+                if (sx < -48 || sx > this.logicalW + 48 || sy < -48 || sy > this.logicalH + 48) continue;
+
+                const shipState = rp.shipVisualState || {};
+                const rotRad = (Number.isFinite(rp.rot) ? rp.rot : 0) * (Math.PI / 180);
+                const rearTrail = Number.isFinite(shipState.rearTrail) ? shipState.rearTrail : 0;
+                const leftTrail = Number.isFinite(shipState.leftTrail) ? shipState.leftTrail : 0;
+                const rightTrail = Number.isFinite(shipState.rightTrail) ? shipState.rightTrail : 0;
+                const leftRev = Number.isFinite(shipState.leftReverseBlend) ? shipState.leftReverseBlend : 0;
+                const rightRev = Number.isFinite(shipState.rightReverseBlend) ? shipState.rightReverseBlend : 0;
+
+                if (rearTrail > 0.02 || leftTrail > 0.02 || rightTrail > 0.02) {
+                    const savedBlue = gameState.bluePlayerActive;
+                    const savedBlack = gameState.blackTurboActive;
+                    const savedTurbo = gameState.turboActive;
+                    gameState.bluePlayerActive = Boolean(rp.bluePlayerActive);
+                    gameState.blackTurboActive = Boolean(rp.blackTurboActive);
+                    gameState.turboActive = Boolean(rp.turboActive);
+                    const palette = this._getShipThrusterPalette();
+                    gameState.bluePlayerActive = savedBlue;
+                    gameState.blackTurboActive = savedBlack;
+                    gameState.turboActive = savedTurbo;
+
+                    ctx.save();
+                    ctx.translate(sx, sy);
+                    ctx.rotate(rotRad);
+                    if (rearTrail > 0.02) {
+                        this._drawThrusterPlume(ctx, 0, 8, Math.PI / 2, rearTrail, palette, 1.0, 1.0);
+                    }
+                    if (leftTrail > 0.02) {
+                        this._drawThrusterPlume(ctx, -4.6 + leftRev * 1.4, 1.4 - leftRev * 2.6, Math.PI - 0.28 + leftRev * 1.0, leftTrail, palette, 0.78, 0.8);
+                    }
+                    if (rightTrail > 0.02) {
+                        this._drawThrusterPlume(ctx, 4.6 - rightRev * 1.4, 1.4 - rightRev * 2.6, 0.28 - rightRev * 1.0, rightTrail, palette, 0.78, 0.8);
+                    }
+                    ctx.restore();
+                    ctx.globalAlpha = 1;
+                }
+
+                this.drawShipHull(ctx, sx, sy, rotRad, {
+                    blackTurboActive: rp.blackTurboActive,
+                    turboActive: rp.turboActive,
+                    bluePlayerActive: rp.bluePlayerActive,
+                    shipVisualState: shipState,
+                    squadColor: rp.color || '#0cc0df',
+                });
+
+                const label = (rp.name || 'Piloto').slice(0, 16);
+                const badgeColor = rp.color || '#0cc0df';
+                ctx.save();
+                ctx.font = 'bold 8.5px "Courier New", monospace';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'bottom';
+                const textW = Math.min(84, ctx.measureText(label).width + 8);
+                ctx.fillStyle = 'rgba(5, 8, 20, 0.72)';
+                ctx.fillRect(sx - textW * 0.5, sy - 23, textW, 11);
+                ctx.strokeStyle = badgeColor;
+                ctx.lineWidth = 0.7;
+                ctx.strokeRect(sx - textW * 0.5, sy - 23, textW, 11);
+                ctx.fillStyle = '#e6f7ff';
+                ctx.fillText(label, sx, sy - 13.5);
+                ctx.restore();
+            }
+        },
+
+        drawPlayerShip(ctx, sx, sy, rotRad) {
+            if (!this._playerEl && typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+                this._playerEl = document.getElementById('player');
+            }
+            const playerEl = this._playerEl;
+            const isSplashHit = Boolean(playerEl && playerEl.classList && playerEl.classList.contains('splash-hit'));
+
+            this.drawShipHull(ctx, sx, sy, rotRad, {
+                blackTurboActive: gameState.blackTurboActive,
+                turboActive: gameState.turboActive,
+                bluePlayerActive: gameState.bluePlayerActive,
+                isOnRubble: gameState.isOnRubble,
+                isInVioletAura: gameState.isInVioletAura,
+                isOnVioletStain: gameState.isOnVioletStain,
+                isInCorpse: gameState.isInCorpse,
+                slowZonesCount: gameState.playerSlowZonesCount || 0,
+                splashHit: isSplashHit,
+                shipVisualState: gameState.shipVisualState || {},
+            });
         },
 
         drawPlayerEffects() {
@@ -3224,6 +3507,7 @@
             this.drawStains();
             this.drawAcidPools();
             this.drawCorpses();
+            this.drawShipWrecks();
             this.drawObstacles();
             this.drawHomeBase();
             this.drawExitTriangle();
@@ -3258,6 +3542,7 @@
 
             this.drawAcidSpits();
 
+            this.drawRemotePlayers();
             this.drawPlayerEffects();
             this.drawParticles(deltaTime);
         },

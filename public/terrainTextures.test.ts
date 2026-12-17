@@ -68,13 +68,17 @@ test('computeBrickCracks produces deterministic progressive fracture geometry ac
   const tex = loadTerrainTextures();
   assert.equal(tex.computeBrickCracks(0.42, 0, 24, 12).length, 0);
 
+  const dmgFrac = tex.computeBrickCracks(0.42, 0.35, 24, 12);
   const dmg1 = tex.computeBrickCracks(0.42, 1, 24, 12);
   const dmg4 = tex.computeBrickCracks(0.42, 4, 24, 12);
   const dmg4Repeat = tex.computeBrickCracks(0.42, 4, 24, 12);
+  const menorBrick = tex.computeBrickCracks(0.42, 1, 16, 4);
 
-  assert.equal(dmg1.length, 1);
-  assert.equal(dmg4.length, 3);
+  assert.equal(dmgFrac.length, 2);
+  assert.equal(dmg1.length, 2);
+  assert.equal(dmg4.length, 4);
   assert.equal(JSON.stringify(dmg4), JSON.stringify(dmg4Repeat));
+  assert.ok(menorBrick.length >= 2, 'thin menor bricks (16x4) must also produce visible cracks');
 
   for (const seg of dmg4) {
     assert.ok(seg.midX >= 0 && seg.midX <= 24);
@@ -1358,10 +1362,344 @@ test('green corpses launch droplets farther via lower drag/arc while tightening 
   assert.ok(gs.playerLives < 50, 'player close to green corpse (150px) still takes splash damage');
 });
 
+test('CANVAS_RENDER layers ship-wreck permanence strictly above beast corpses and preserves it during stain cleanup', () => {
+  const order: string[] = [];
+  const fakeCtx = {
+    clearRect: () => {},
+    save: () => {},
+    restore: () => {},
+    translate: () => {},
+    rotate: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    quadraticCurveTo: () => {},
+    bezierCurveTo: () => {},
+    arcTo: () => {},
+    arc: () => {},
+    ellipse: () => {},
+    rect: () => {},
+    roundRect: () => {},
+    clip: () => {},
+    fill: () => {},
+    stroke: () => {},
+    fillRect: () => {},
+    strokeRect: () => {},
+    drawImage: () => {},
+    createPattern: () => ({ setTransform: () => {} }),
+    setTransform: () => {},
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+  };
 
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Set,
+    Map,
+    Array,
+    USE_CANVAS_RENDER: true,
+    DIRECTED_CORPSE_SYSTEM: {
+      permanentCorpses: [{ id: 'c1', x: 900, y: 900, radius: 50, impactAngle: 0, variant: 'green', isGreen: true, isPermanent: true }],
+      activeCorpses: [],
+      fadingCorpses: [],
+    },
+    gameState: {
+      gameStarted: true,
+      cameraX: 600,
+      cameraY: 600,
+      obstacles: [],
+      enemies: [],
+      projectiles: [],
+      acidPools: [],
+      acidSpits: [],
+      tentacles: [],
+      stains: [
+        { type: 'corpse-green', x: 900, y: 900, size: 8, color: '#00aa00', opacity: 0.5, shape: 0.2 },
+        { type: 'ship-wreck', x: 900, y: 900, rot: 35, size: 1, opacity: 0.96, bluePlayerActive: false, blackTurboActive: false, turboActive: false },
+      ],
+    },
+    document: {
+      createElement: () => ({ width: 0, height: 0, getContext: () => fakeCtx, style: {} }),
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${terrainCode}; ${canvasCode}; this.__C = CANVAS_RENDER;`, sandbox);
 
+  const CANVAS = sandbox.__C as {
+    ctx: unknown;
+    logicalW: number;
+    logicalH: number;
+    _stainTiles: Map<string, { items: Array<{ type: string }> }>;
+    drawStains: () => void;
+    drawCorpses: () => void;
+    drawShipWrecks: () => void;
+    drawObstacles: () => void;
+    render: (dt: number) => void;
+  };
+  CANVAS.ctx = fakeCtx;
+  CANVAS.logicalW = 600;
+  CANVAS.logicalH = 600;
 
+  const origStains = CANVAS.drawStains.bind(CANVAS);
+  const origCorpses = CANVAS.drawCorpses.bind(CANVAS);
+  const origWrecks = CANVAS.drawShipWrecks.bind(CANVAS);
+  const origObs = CANVAS.drawObstacles.bind(CANVAS);
+  CANVAS.drawStains = () => { order.push('stains'); return origStains(); };
+  CANVAS.drawCorpses = () => { order.push('corpses'); return origCorpses(); };
+  CANVAS.drawShipWrecks = () => { order.push('shipWrecks'); return origWrecks(); };
+  CANVAS.drawObstacles = () => { order.push('obstacles'); return origObs(); };
 
+  CANVAS.render(0.016);
 
+  const stainsIdx = order.indexOf('stains');
+  const corpsesIdx = order.indexOf('corpses');
+  const wrecksIdx = order.indexOf('shipWrecks');
+  const obsIdx = order.indexOf('obstacles');
+  assert.ok(stainsIdx >= 0 && corpsesIdx > stainsIdx, 'corpses render above floor stains');
+  assert.ok(wrecksIdx > corpsesIdx, 'shipWrecks must render strictly AFTER beast corpses so corpses never cover ship debris');
+  assert.ok(obsIdx > wrecksIdx, 'shipWrecks must still render below vertical walls/obstacles');
 
+  const tile = CANVAS._stainTiles.get('1,1');
+  assert.ok(tile && !tile.items.some((i) => i.type === 'ship-wreck'), 'floor stain tile cache must exclude ship-wreck');
+});
 
+test('createShipDestructionEffect spawns multi-layer fire and electric bolts while leaving a ship-wreck stain', () => {
+  const gfCode = fs.readFileSync(path.resolve(process.cwd(), 'public/gameFunctions.js'), 'utf8');
+  const rayoCode = fs.readFileSync(path.resolve(process.cwd(), 'public/rayoElectrico.js'), 'utf8');
+
+  const spawned: Array<Record<string, unknown>> = [];
+  const stains: Array<Record<string, unknown>> = [];
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Set,
+    Map,
+    Array,
+    Object,
+    console,
+    REGION_WIDTH: 600,
+    REGION_HEIGHT: 600,
+    USE_CANVAS_RENDER: true,
+    WEAPON_SYSTEM: { RIFLE: {}, SHOTGUN: {}, MACHINEGUN: {}, SNIPER: {}, BAZOOKA: {}, MINIGUN: {} },
+    COLOR_SYSTEM: { MAX_LEVEL: 32 },
+    CANVAS_RENDER: {
+      spawnParticle: (p: Record<string, unknown>) => { spawned.push(p); },
+    },
+    gameState: {
+      playerX: 900,
+      playerY: 900,
+      stains,
+      damagedBricks: new Map(),
+      destroyedBricks: new Set(),
+      obstacles: [],
+    },
+    gameContainer: { classList: { add: () => {}, remove: () => {} } },
+    document: { getElementById: () => null },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${rayoCode}; ${gfCode}; this.__explode = createShipDestructionEffect; this.__cleanup = cleanupOldStains;`,
+    sandbox
+  );
+
+  const explode = sandbox.__explode as (x: number, y: number, rot: number, opts: Record<string, unknown>) => Record<string, unknown>;
+  const cleanup = sandbox.__cleanup as () => void;
+  const wreck = explode(900, 900, 42, { isLocal: true, bluePlayerActive: true });
+
+  assert.equal(wreck.type, 'ship-wreck');
+  assert.ok(spawned.some((p) => p.shape === 'glow' && Number(p.expandTo) >= 80), 'explosion should emit large expanding fireball glow');
+  assert.ok(spawned.filter((p) => p.shape === 'shockwave').length >= 2, 'explosion should emit dual fire + electric shockwaves');
+  assert.ok(spawned.filter((p) => p.shape === 'bolt').length >= 8, 'explosion should emit radial electric lightning bolts');
+  assert.ok(spawned.filter((p) => p.shape === 'ember').length >= 24, 'explosion should emit dense fire embers');
+  assert.ok(spawned.filter((p) => p.shape === 'debris').length >= 14, 'explosion should emit flying ship debris');
+
+  // Even when thousands of old stains accumulate, ship-wreck persists permanently
+  for (let i = 0; i < 600; i++) {
+    stains.unshift({ type: 'brick', x: i, y: i, size: 1 });
+  }
+  cleanup();
+  assert.ok(stains.some((s) => s.type === 'ship-wreck'), 'cleanupOldStains must permanently retain ship-wreck');
+});
+
+test('brick damage sync and canvas rendering show cracks on teammates screens even for single-hit and fractional damage', () => {
+  const brickCode = fs.readFileSync(path.resolve(process.cwd(), 'public/brickSystem.js'), 'utf8');
+  const gfCode = fs.readFileSync(path.resolve(process.cwd(), 'public/gameFunctions.js'), 'utf8');
+
+  // 1) Local shooter syncs brick damage to multiplayer client
+  const sentPayloads: Array<{ brickKey: string; health: number; hitX: number; hitY: number }> = [];
+  const shooterSandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Map,
+    Set,
+    Array,
+    USE_CANVAS_RENDER: true,
+    gameState: {
+      damagedBricks: new Map(),
+      destroyedBricks: new Set(),
+      obstacles: [{ brickKey: '1,1:0:2', x: 820, y: 760, health: 4, isBrick: true }],
+    },
+    MULTIPLAYER_CLIENT: {
+      sendBrickDamaged: (brickKey: string, health: number, hitX: number, hitY: number) => {
+        sentPayloads.push({ brickKey, health, hitX, hitY });
+      },
+    },
+  };
+  shooterSandbox.window = shooterSandbox;
+  shooterSandbox.globalThis = shooterSandbox;
+  vm.createContext(shooterSandbox);
+  vm.runInContext(`${brickCode}; this.__BS = BRICK_SYSTEM;`, shooterSandbox);
+  const shooterBS = shooterSandbox.__BS as { syncBrickDamage: (b: Record<string, unknown>, hx: number, hy: number) => void };
+  shooterBS.syncBrickDamage({ brickKey: '1,1:0:2', x: 820, y: 760, health: 4 }, 820, 760);
+  assert.equal(sentPayloads.length, 1);
+  assert.equal(sentPayloads[0].brickKey, '1,1:0:2');
+  assert.equal(sentPayloads[0].health, 4);
+
+  // 2) Remote teammate receives brick:damaged -> updates obstacle health, clears stale damageLevel, and triggers impact FX
+  const remoteImpactCalls: Array<{ x: number; y: number; dmg: number; opts: Record<string, unknown> }> = [];
+  const remoteBrick = {
+    brickKey: '1,1:0:2',
+    x: 820,
+    y: 760,
+    width: 24,
+    height: 12,
+    isBrick: true,
+    health: 5,
+    damageLevel: 0,
+    element: null,
+  };
+  const remoteSandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Map,
+    Set,
+    Array,
+    Object,
+    console,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    REGION_WIDTH: 600,
+    REGION_HEIGHT: 600,
+    USE_CANVAS_RENDER: true,
+    WEAPON_SYSTEM: { RIFLE: {}, SHOTGUN: {}, MACHINEGUN: {}, SNIPER: {}, BAZOOKA: {}, MINIGUN: {} },
+    COLOR_SYSTEM: { MAX_LEVEL: 32 },
+    BRICK_SYSTEM: {
+      BRICK_HEALTH: 5,
+      applyDamageVisual: () => {},
+      createBrickImpactEffect: (x: number, y: number, dmg: number, opts: Record<string, unknown>) => {
+        remoteImpactCalls.push({ x, y, dmg, opts });
+      },
+    },
+    gameState: {
+      cameraX: 600,
+      cameraY: 600,
+      damagedBricks: new Map(),
+      destroyedBricks: new Set(),
+      obstacles: [remoteBrick],
+    },
+    document: { getElementById: () => null },
+  };
+  remoteSandbox.window = remoteSandbox;
+  remoteSandbox.globalThis = remoteSandbox;
+  vm.createContext(remoteSandbox);
+  vm.runInContext(`${gfCode}; this.__applyRemoteBrickDamaged = applyRemoteBrickDamaged;`, remoteSandbox);
+
+  const applyRemoteBrickDamaged = remoteSandbox.__applyRemoteBrickDamaged as (m: Record<string, unknown>) => void;
+  applyRemoteBrickDamaged({ brickKey: '1,1:0:2', health: 4, hitX: 822, hitY: 758 });
+
+  assert.equal(remoteBrick.health, 4);
+  assert.equal((remoteBrick as { damageLevel?: number }).damageLevel, undefined, 'stale cached damageLevel must be cleared');
+  assert.equal(remoteImpactCalls.length, 1);
+  assert.equal(remoteImpactCalls[0].dmg, 1);
+  assert.equal(remoteImpactCalls[0].opts.fromRemote, true);
+
+  // 3) Remote CANVAS_RENDER draws dual-stroke cracks for dmg=1 and critical orange border when dmgTier=4 (health=1)
+  const strokes: string[] = [];
+  const offCtx = () => ({
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    fillRect: () => {},
+    strokeRect: () => {},
+    clearRect: () => {},
+    beginPath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    bezierCurveTo: () => {},
+    arc: () => {},
+    fill: () => {},
+    stroke: () => {},
+  });
+  const renderCtx = {
+    clearRect: () => {},
+    save: () => {},
+    restore: () => {},
+    translate: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    arcTo: () => {},
+    arc: () => {},
+    rect: () => {},
+    roundRect: () => {},
+    clip: () => {},
+    fill: () => {},
+    stroke: () => { strokes.push(String(renderCtx.strokeStyle)); },
+    fillRect: () => {},
+    strokeRect: () => { strokes.push(String(renderCtx.strokeStyle)); },
+    createPattern: () => ({ setTransform: () => {} }),
+    setTransform: () => {},
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+  };
+  const renderSandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Set,
+    Map,
+    Array,
+    DOMMatrix: class { translate() { return this; } },
+    BRICK_SYSTEM: { BRICK_HEALTH: 5 },
+    gameState: {
+      gameStarted: true,
+      cameraX: 600,
+      cameraY: 600,
+      obstacles: [
+        { x: 820, y: 760, width: 24, height: 12, isBrick: true, health: 4 },
+        { x: 860, y: 760, width: 24, height: 12, isBrick: true, health: 1 },
+      ],
+    },
+    document: { createElement: () => ({ width: 0, height: 0, getContext: offCtx, style: {} }) },
+  };
+  renderSandbox.window = renderSandbox;
+  renderSandbox.globalThis = renderSandbox;
+  vm.createContext(renderSandbox);
+  vm.runInContext(`${terrainCode}; ${canvasCode}; this.__C = CANVAS_RENDER;`, renderSandbox);
+  const CR = renderSandbox.__C as { ctx: unknown; logicalW: number; logicalH: number; drawObstacles: () => void };
+  CR.ctx = renderCtx;
+  CR.logicalW = 600;
+  CR.logicalH = 600;
+  strokes.length = 0;
+  CR.drawObstacles();
+
+  assert.ok(strokes.includes('rgba(255, 248, 232, 0.42)'), 'damaged bricks must render pale chipped edge highlight along cracks');
+  assert.ok(strokes.includes('rgba(10, 12, 16, 0.96)'), 'damaged bricks must render deep dark fissure cracks');
+  assert.ok(strokes.some((s) => s.startsWith('rgba(255,153,0,')), 'critical brick at health=1 (dmgTier=4) must render pulsing orange border');
+});

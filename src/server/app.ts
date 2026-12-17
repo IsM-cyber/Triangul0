@@ -9,6 +9,8 @@ import {
   validateUsername,
 } from '../shared/saveRules.ts';
 import { hashPassword, signAuthToken, verifyAuthToken, verifyPassword } from './auth.ts';
+import { normalizeRoomCode } from '../shared/roomRules.ts';
+import { RoomManager } from './rooms.ts';
 import {
   createUserAccount,
   DatabaseConfigError,
@@ -156,7 +158,7 @@ async function ensureMigratedUser(user: StoredUserRecord): Promise<StoredUserRec
   return updated ?? profile;
 }
 
-export function createApiApp(): express.Express {
+export function createApiApp(roomManager: RoomManager = new RoomManager()): express.Express {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
@@ -172,6 +174,40 @@ export function createApiApp(): express.Express {
       }
       res.status(500).json({ ok: false, error: 'Error verificando almacenamiento.' });
     }
+  });
+
+  app.post('/api/rooms', (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const room = roomManager.createRoom({
+      roomCode: typeof body.roomCode === 'string' ? body.roomCode : undefined,
+      seed: typeof body.seed === 'string' ? body.seed : undefined,
+      centralRegionTemplate:
+        body.centralRegionTemplate && typeof body.centralRegionTemplate === 'object'
+          ? (body.centralRegionTemplate as { obstacles: Array<Record<string, unknown>> })
+          : null,
+      destroyedBricks: Array.isArray(body.destroyedBricks) ? (body.destroyedBricks as string[]) : undefined,
+      extraBases: Array.isArray(body.extraBases)
+        ? (body.extraBases as Array<{ x: number; y: number }>)
+        : undefined,
+      colorCycleDirection:
+        body.colorCycleDirection === 'to-blue' || body.colorCycleDirection === 'to-red'
+          ? body.colorCycleDirection
+          : undefined,
+      colorCycleAnchorCount: Number.isFinite(Number(body.colorCycleAnchorCount))
+        ? Number(body.colorCycleAnchorCount)
+        : undefined,
+    });
+    res.status(201).json({ ok: true, room });
+  });
+
+  app.get('/api/rooms/:code', (req, res) => {
+    const code = normalizeRoomCode(req.params.code);
+    const room = roomManager.getRoomSummary(code);
+    if (!room) {
+      res.status(404).json({ ok: false, error: 'La sala no existe o ya cerró.' });
+      return;
+    }
+    res.json({ ok: true, room });
   });
 
   app.post('/api/register', async (req, res, next) => {

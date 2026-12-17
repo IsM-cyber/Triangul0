@@ -37,7 +37,8 @@ export type PersistedStainType =
   | 'acid'
   | 'violet'
   | 'brick'
-  | 'brick-fragment';
+  | 'brick-fragment'
+  | 'ship-wreck';
 
 export interface PersistedStain {
   type: PersistedStainType;
@@ -140,6 +141,7 @@ const ALLOWED_STAIN_TYPES = new Set<PersistedStainType>([
   'violet',
   'brick',
   'brick-fragment',
+  'ship-wreck',
 ]);
 const ALLOWED_ORANGE_SIZES = new Set(['small', 'medium', 'large']);
 const SAFE_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|rgba?\([0-9.,\s]{3,32}\))$/;
