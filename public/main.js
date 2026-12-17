@@ -238,17 +238,32 @@
             currentLevel: hydratedSave ? Number(hydratedSave.currentLevel || 0) : 0,
             previousLevel: hydratedSave ? Number(hydratedSave.previousLevel || 0) : 0,
             maxLevelReached: hydratedSave ? Number(hydratedSave.maxLevelReached || 0) : 0,
+            colorCycleDirection: hydratedSave && hydratedSave.colorCycleDirection === 'to-blue' ? 'to-blue' : 'to-red',
+            colorCycleAnchorCount: hydratedSave && Number.isFinite(hydratedSave.colorCycleAnchorCount)
+                ? Math.max(1, Math.floor(hydratedSave.colorCycleAnchorCount))
+                : 1,
+            colorCycleStartRgb: (hydratedSave && hydratedSave.colorCycleStartRgb) || null,
+            colorCycleLevel: 0,
+            previousColorCycleLevel: 0,
             regionBackgrounds: [],
             levelUpdateCooldown: 0,
             exploredRegions: restoredExplored,
             decompressionMode: Boolean(hydratedSave && hydratedSave.decompressionMode),
             decompressionOrigin: (hydratedSave && hydratedSave.decompressionOrigin) || null,
+            contractionOrigin: (hydratedSave && hydratedSave.contractionOrigin) || null,
+            contractionBaseScale: hydratedSave && Number.isFinite(hydratedSave.contractionBaseScale)
+                ? Number(hydratedSave.contractionBaseScale)
+                : 1.0,
+            contractionRadiusOffset: hydratedSave && Number.isFinite(hydratedSave.contractionRadiusOffset)
+                ? Number(hydratedSave.contractionRadiusOffset)
+                : 2,
             blackTurboActive: false,
             blackTurboRemainingMs: 0,
             blackTurboTotalMs: 0,
             blackTurboTimer: null,
             detachedExoShip: null,
             bluePlayerActive: Boolean(hydratedSave && hydratedSave.bluePlayerActive),
+            preBlackTurboBlueActive: false,
             isOnRubble: false,
             rubbleDeviationX: 0,
             rubbleDeviationY: 0,
@@ -407,9 +422,16 @@
         const computedLevel = Math.min(COLOR_SYSTEM.MAX_LEVEL, Math.max(0, gameState.exploredRegions.size - 1));
         gameState.currentLevel = Math.max(gameState.currentLevel, computedLevel);
         gameState.maxLevelReached = Math.max(gameState.maxLevelReached, gameState.currentLevel);
-        const startColor = COLOR_SYSTEM.getColorForLevel(gameState.currentLevel);
+        const hydratedCycle = typeof COLOR_SYSTEM.getCycleProgress === 'function'
+            ? COLOR_SYSTEM.getCycleProgress(gameState)
+            : { direction: 'to-red', stepsExplored: gameState.currentLevel, floorColor: COLOR_SYSTEM.getColorForLevel(gameState.currentLevel) };
+        gameState.colorCycleLevel = hydratedCycle.stepsExplored;
+        gameState.previousColorCycleLevel = hydratedCycle.stepsExplored;
+        document.body.dataset.colorCycleDirection = hydratedCycle.direction;
+        document.body.dataset.colorCycleLevel = String(hydratedCycle.stepsExplored);
+        const startColor = hydratedCycle.floorColor;
         updateGameContainerColor(startColor);
-        COLOR_SYSTEM.updateVisualProgress(gameState.currentLevel);
+        COLOR_SYSTEM.updateVisualProgress(gameState);
 
         if (cursor) cursor.style.display = 'block';
 
@@ -584,6 +606,9 @@
                             if (typeof detectIsolation === 'function') {
                                 detectIsolation();
                             }
+                        }
+                        if (gameState.exitTriangle && (!window.lastExoAccessCheck || timestamp - window.lastExoAccessCheck > 400)) {
+                            window.lastExoAccessCheck = timestamp;
                             if (typeof ensureActiveExitTriangleAccessible === 'function') {
                                 ensureActiveExitTriangleAccessible();
                             }
@@ -679,6 +704,7 @@
             return;
         }
 
+        if (typeof e.key !== 'string') return;
         const key = e.key.toLowerCase();
 
         // Pausa con ESC o P cuando la partida está en curso
@@ -796,6 +822,7 @@
     });
     
     document.addEventListener('keyup', (e) => {
+        if (typeof e.key !== 'string') return;
         const key = e.key.toLowerCase();
         if (key === 'w' || key === 'a' || key === 's' || key === 'd') {
             gameState.keys[key] = false;
@@ -1124,6 +1151,12 @@
             regionScales: Object.fromEntries(regionState.regionScales || []),
             decompressionMode: Boolean(gameState.decompressionMode),
             decompressionOrigin: gameState.decompressionOrigin || null,
+            contractionOrigin: gameState.contractionOrigin || null,
+            contractionBaseScale: Number.isFinite(gameState.contractionBaseScale) ? gameState.contractionBaseScale : 1.0,
+            contractionRadiusOffset: Number.isFinite(gameState.contractionRadiusOffset) ? gameState.contractionRadiusOffset : 2,
+            colorCycleDirection: gameState.colorCycleDirection === 'to-blue' ? 'to-blue' : 'to-red',
+            colorCycleAnchorCount: Number.isFinite(gameState.colorCycleAnchorCount) ? Math.max(1, Math.floor(gameState.colorCycleAnchorCount)) : 1,
+            colorCycleStartRgb: gameState.colorCycleStartRgb || null,
             centralRegionTemplate: {
                 obstacles: (gameState.centralRegionTemplate && gameState.centralRegionTemplate.obstacles) || []
             },

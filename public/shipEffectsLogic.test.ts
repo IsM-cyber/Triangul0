@@ -139,9 +139,11 @@ function loadShipEffects() {
     resolveShipAudioMode: (state: Record<string, unknown>) => 'idle' | 'move' | 'none';
     EXO_SPAWN_SPEC: {
       exoClearancePx: number;
+      minBlackClearancePx: number;
       playerPathRadiusPx: number;
       bfsStepPx: number;
       dockTriggerRadiusPx: number;
+      maxSearchNodes: number;
     };
     isPointClearForExoShip: (
       x: number,
@@ -159,6 +161,18 @@ function loadShipEffects() {
       pad?: number,
       options?: { includeBlack?: boolean; includeDestructible?: boolean; includeSlow?: boolean }
     ) => boolean;
+    isExoPointReachableFromPlayer: (params: {
+      playerX: number;
+      playerY: number;
+      targetX: number;
+      targetY: number;
+      obstacles: Array<Record<string, unknown>>;
+      bounds?: { minX: number; maxX: number; minY: number; maxY: number };
+      clearance?: number;
+      playerRadius?: number;
+      stepPx?: number;
+      maxNodes?: number;
+    }) => boolean;
     findAccessibleExoSpawnPoint: (params: {
       playerX: number;
       playerY: number;
@@ -169,6 +183,25 @@ function loadShipEffects() {
       playerRadius?: number;
       stepPx?: number;
     }) => { x: number; y: number; pass: string } | null;
+    computeRegionScaleFactor: (
+      regionX: number,
+      regionY: number,
+      opts?: Record<string, unknown>
+    ) => number;
+    createContractiveReversionState: (params: Record<string, unknown>) => {
+      decompressionMode: boolean;
+      decompressionOrigin: null;
+      contractionOrigin: { x: number; y: number };
+      contractionBaseScale: number;
+      contractionRadiusOffset: number;
+    };
+    resolvePostBlackTurboShipState: (params?: {
+      nextColorCycleDirection?: string | null;
+      preBlackTurboBlueActive?: boolean;
+    }) => {
+      bluePlayerActive: boolean;
+      shipColorHex: string;
+    };
   };
 }
 
@@ -1339,4 +1372,786 @@ test('detectIsolation, triggerBubbleEvent, and ensureActiveExitTriangleAccessibl
   );
 });
 
+test('14. reversible entropy scale helpers & COLOR_SYSTEM floor/bar invert cleanly back to initial blue', () => {
+  const logic = loadShipEffects();
+  const colorCode = fs.readFileSync(path.resolve(process.cwd(), 'public/colorSystem.js'), 'utf8');
+  const colorSandbox: Record<string, unknown> = { Math, Object, Number, String, Boolean, Array, Set };
+  colorSandbox.window = colorSandbox;
+  colorSandbox.globalThis = colorSandbox;
+  vm.createContext(colorSandbox);
+  vm.runInContext(colorCode, colorSandbox);
+  const colorSys = colorSandbox.COLOR_SYSTEM as {
+    getCycleProgress: (s: unknown) => { stepsExplored: number; floorColor: { r: number; g: number; b: number } };
+    advanceCycleOnBlackTurboFinish: (s: unknown) => Record<string, unknown>;
+    getLevelBarVisualState: (s: unknown) => {
+      direction: string;
+      widthPercent: number;
+      wrapperBackground: string;
+      barBackground: string;
+      floorColor: { r: number; g: number; b: number };
+    };
+  };
 
+  // Phase 1 contractive (initial)
+  assert.equal(logic.computeRegionScaleFactor(1, 1, { decompressionMode: false }), 2.0);
+  assert.equal(logic.computeRegionScaleFactor(10, 1, { decompressionMode: false }), 6.5);
+
+  // Decompression during Black Turbo starting from (10,1) [scale = 6.5]
+  const decOrigin = { x: 10 * 600 + 300, y: 1 * 600 + 300 };
+  const scaleAtLanding = logic.computeRegionScaleFactor(30, 1, {
+    decompressionMode: true,
+    decompressionOrigin: decOrigin,
+  });
+  assert.ok(scaleAtLanding > 3.2 && scaleAtLanding < 3.3, `Expected ~3.25 at +20 regions, got ${scaleAtLanding}`);
+
+  // Revert back to contractive when Black Turbo finishes at (30, 1)
+  const reverted = logic.createContractiveReversionState({
+    playerX: 30 * 600 + 300,
+    playerY: 1 * 600 + 300,
+    decompressionMode: true,
+    decompressionOrigin: decOrigin,
+    regionSize: 600,
+    loadRadius: 2,
+  });
+  assert.equal(reverted.decompressionMode, false);
+  assert.equal(reverted.decompressionOrigin, null);
+  assert.equal(reverted.contractionBaseScale, 3.25);
+
+  // Regions just outside the 5x5 landing ring grow contractively (+0.5 per region from 3.25)
+  assert.equal(logic.computeRegionScaleFactor(32, 1, reverted), 3.25);
+  assert.equal(logic.computeRegionScaleFactor(33, 1, reverted), 3.75);
+  assert.equal(logic.computeRegionScaleFactor(34, 1, reverted), 4.25);
+
+  // Color & Exploration Bar Cycle: 32 steps to red -> invert -> 32 steps back to initial blue
+  const gs: Record<string, unknown> = {
+    exploredRegions: new Set(Array.from({ length: 33 }, (_, i) => `${i},1`)), // 33 regions -> level 32 (full red)
+    colorCycleDirection: 'to-red',
+    colorCycleAnchorCount: 1,
+    colorCycleStartRgb: null,
+  };
+  const pickRgb = (c: { r: number; g: number; b: number }) => ({ r: c.r, g: c.g, b: c.b });
+
+  const peak = colorSys.getCycleProgress(gs);
+  assert.equal(peak.stepsExplored, 32);
+  assert.deepEqual(pickRgb(peak.floorColor), { r: 233, g: 69, b: 96 });
+
+  const inverted = colorSys.advanceCycleOnBlackTurboFinish(gs);
+  assert.equal(inverted.colorCycleDirection, 'to-blue');
+  assert.equal(inverted.colorCycleAnchorCount, 33);
+  assert.deepEqual(pickRgb(inverted.colorCycleStartRgb as { r: number; g: number; b: number }), { r: 233, g: 69, b: 96 });
+
+  Object.assign(gs, inverted);
+  const barAtStartReturn = colorSys.getLevelBarVisualState(gs);
+  assert.equal(barAtStartReturn.direction, 'to-blue');
+  assert.equal(barAtStartReturn.widthPercent, 0);
+  assert.equal(barAtStartReturn.wrapperBackground, 'rgb(233, 69, 96)');
+  assert.deepEqual(pickRgb(barAtStartReturn.floorColor), { r: 233, g: 69, b: 96 });
+
+  // Explore 16 new regions -> halfway from red back to initial blue
+  for (let i = 33; i < 49; i++) {
+    (gs.exploredRegions as Set<string>).add(`${i},1`);
+  }
+  const midBar = colorSys.getLevelBarVisualState(gs);
+  assert.equal(midBar.widthPercent, 50);
+  assert.deepEqual(pickRgb(midBar.floorColor), {
+    r: Math.round(233 + (22 - 233) * 0.5),
+    g: Math.round(69 + (33 - 69) * 0.5),
+    b: Math.round(96 + (62 - 96) * 0.5),
+  });
+
+  // Explore 16 more (total 32 new) -> back to initial floor blue (#16213e)!
+  for (let i = 49; i < 65; i++) {
+    (gs.exploredRegions as Set<string>).add(`${i},1`);
+  }
+  const endBar = colorSys.getLevelBarVisualState(gs);
+  assert.equal(endBar.widthPercent, 100);
+  assert.deepEqual(pickRgb(endBar.floorColor), { r: 22, g: 33, b: 62 });
+  assert.ok(endBar.barBackground.includes('rgb(22, 33, 62)'));
+});
+
+test('15. end-to-end finishBlackTurbo preserves visited regionScales, reverts new regions to contractive, and globally paints floor + bar back to initial blue', () => {
+  const logicCode = fs.readFileSync(path.resolve(process.cwd(), 'public/shipEffectsLogic.js'), 'utf8');
+  const colorCode = fs.readFileSync(path.resolve(process.cwd(), 'public/colorSystem.js'), 'utf8');
+  const regionCode = fs.readFileSync(path.resolve(process.cwd(), 'public/regionSystem.js'), 'utf8');
+  const gfCode = fs.readFileSync(path.resolve(process.cwd(), 'public/gameFunctions.js'), 'utf8');
+
+  const obstacleGridCode = fs.readFileSync(path.resolve(process.cwd(), 'public/obstacleGrid.js'), 'utf8');
+  const collisionCode = fs.readFileSync(path.resolve(process.cwd(), 'public/collisionSystem.js'), 'utf8');
+  const brickCode = fs.readFileSync(path.resolve(process.cwd(), 'public/brickSystem.js'), 'utf8');
+  const spatialHashCode = fs.readFileSync(path.resolve(process.cwd(), 'public/spatialHash.js'), 'utf8');
+
+  const visitedScales = new Map<string, number>([
+    ['1,1', 2.0],
+    ['2,1', 2.5],
+    ['21,1', 1.5],
+  ]);
+
+  const levelBarEl = { style: { width: '100%', background: '', animation: '' } };
+  const wrapperEl = { style: { backgroundColor: '', borderColor: '', boxShadow: '' } };
+  const transitionEl = { style: { background: '', opacity: '0' } };
+  const bg1 = { element: { style: { backgroundColor: 'rgb(233, 69, 96)' } }, regionX: 1, regionY: 1 };
+  const bg2 = { element: { style: { backgroundColor: 'rgb(233, 69, 96)' } }, regionX: 21, regionY: 1 };
+  const worldContainerMock = {
+    contains: () => true,
+    appendChild: () => {},
+  };
+  const gameContainerMock = { style: { backgroundColor: 'rgb(233, 69, 96)', boxShadow: '' } };
+
+  const explored = new Set<string>(Array.from({ length: 33 }, (_, i) => `${i + 1},1`));
+
+  const gameState: Record<string, unknown> = {
+    playerX: 21 * 600 + 300,
+    playerY: 1 * 600 + 300,
+    playerPrevX: 21 * 600 + 300,
+    playerPrevY: 1 * 600 + 300,
+    playerRotation: 0,
+    playerSpeed: 3.75,
+    turboMax: 12.0,
+    turboCurrent: 12.0,
+    turboAngle: 0,
+    currentLevel: 32,
+    previousLevel: 32,
+    maxLevelReached: 32,
+    colorCycleDirection: 'to-red',
+    colorCycleAnchorCount: 1,
+    colorCycleStartRgb: null,
+    colorCycleLevel: 32,
+    previousColorCycleLevel: 32,
+    decompressionMode: true,
+    decompressionOrigin: { x: 600 + 300, y: 600 + 300 },
+    contractionOrigin: null,
+    contractionBaseScale: 1.0,
+    contractionRadiusOffset: 2,
+    blackTurboActive: true,
+    blackTurboTotalMs: 86136,
+    blackTurboRemainingMs: 1000,
+    bluePlayerActive: false,
+    exploredRegions: explored,
+    regionBackgrounds: [bg1, bg2],
+    obstacles: [],
+    enemies: [],
+    stains: [],
+    homeBase: { x: 900, y: 900 },
+    homeBases: [{ x: 900, y: 900 }],
+    centralRegionTemplate: { obstacles: [{ isBlack: true, isSlow: false, width: 30, height: 30, relX: 0.25, relY: 0.25 }] },
+    levelUpdateCooldown: 0,
+    gameActive: true,
+    isPaused: false,
+  };
+
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Date,
+    Set,
+    Map,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Object,
+    JSON,
+    Infinity,
+    console,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    REGION_WIDTH: 600,
+    REGION_HEIGHT: 600,
+    LOAD_RADIUS: 2,
+    REGION_UNLOAD_DISTANCE: 4,
+    MAX_LIVES: 99,
+    USE_CANVAS_RENDER: true,
+    gameState,
+    worldContainer: worldContainerMock,
+    gameContainer: gameContainerMock,
+    CANVAS_RENDER: { canvas: {}, spawnParticle: () => {}, resetStainCache: () => {} },
+    RUBBLE_SYSTEM: { checkPlayerOnRubble: () => false },
+    turboBar: { style: { width: '' } },
+    BLUE_BEAST_LOGIC: { shouldSpawnBlueBeast: () => false },
+    WEAPON_SYSTEM: { CONTACT: {}, RIFLE: {}, SHOTGUN: {}, MACHINEGUN: {}, SNIPER: {}, BAZOOKA: {}, MINIGUN: {} },
+    TENTACLE_SYSTEM: {
+      releaseAllPlayerGrabs: () => {},
+      clearAllTentacles: () => {},
+      createTentaclesForGreenEnemy: () => {},
+      updateTentacles: () => {},
+      removeAllTentaclesForEnemy: () => {},
+    },
+    SOUND_SYSTEM: { play: () => {}, stop: () => {}, stopSource: () => {} },
+    document: {
+      body: { dataset: {} },
+      getElementById: (id: string) => {
+        if (id === 'level-bar') return levelBarEl;
+        if (id === 'level-bar-wrapper') return wrapperEl;
+        if (id === 'color-transition') return transitionEl;
+        return null;
+      },
+      createElement: () => ({ className: '', style: { cssText: '' }, classList: { add: () => {} }, remove: () => {} }),
+    },
+    checkPlayerCollisionAtPosition: (nx: number, ny: number) => ({ collided: false, safeX: nx, safeY: ny }),
+    emitWorldAnnouncement: () => {},
+    ensureBlueEnemiesPack: () => {},
+    updateTurboBar: () => {},
+    updateDynamicLoading: () => {},
+    updateEnemyActivity: () => {},
+    ensureVioletEnemiesInFrontier: () => {},
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${logicCode};\n${colorCode};\n${collisionCode};\n${obstacleGridCode};\n${brickCode};\n${spatialHashCode};\n${regionCode};\nthis.__RS = regionState;`,
+    sandbox
+  );
+  const regionStateObj = sandbox.__RS as { regionScales: Map<string, number> };
+  for (const [k, v] of visitedScales) {
+    regionStateObj.regionScales.set(k, v);
+  }
+  vm.runInContext(gfCode, sandbox);
+
+  const fnFinish = sandbox.finishBlackTurbo as () => void;
+  const fnGetScale = sandbox.getScaleFactorForRegion as (x: number, y: number) => number;
+  const fnUpdateColor = sandbox.updateWorldColorBasedOnLevel as () => void;
+
+  fnFinish();
+
+  assert.equal(gameState.decompressionMode, false, 'finishBlackTurbo reverts decompression back to contractive');
+  assert.equal(gameState.colorCycleDirection, 'to-blue', 'finishBlackTurbo reverses color cycle toward initial blue');
+  assert.equal(gameState.colorCycleAnchorCount, 33);
+
+  // Old visited regions stay sealed at their original scales
+  assert.equal(fnGetScale(1, 1), 2.0);
+  assert.equal(fnGetScale(2, 1), 2.5);
+  assert.equal(fnGetScale(21, 1), 1.5);
+
+  // Brand-new regions beyond the landing 5x5 grow contractively again!
+  const s24 = fnGetScale(24, 1);
+  const s25 = fnGetScale(25, 1);
+  assert.equal(s25 - s24, 0.5, 'Unexplored new regions scale contractively +0.5 per Manhattan region');
+
+  // Bar starts red at 0% on the return trip
+  assert.equal(levelBarEl.style.width, '0%');
+  assert.equal(wrapperEl.style.backgroundColor, 'rgb(233, 69, 96)');
+
+  // Explore 32 new unique regions -> global floor & bar paint smoothly all the way back to initial blue (22, 33, 62)!
+  for (let i = 100; i < 132; i++) {
+    explored.add(`${i},1`);
+  }
+  fnUpdateColor();
+
+  assert.equal(gameContainerMock.style.backgroundColor, 'rgb(22, 33, 62)');
+  assert.equal(bg1.element.style.backgroundColor, 'rgb(22, 33, 62)');
+  assert.equal(bg2.element.style.backgroundColor, 'rgb(22, 33, 62)');
+  assert.equal(levelBarEl.style.width, '100%');
+  assert.ok(levelBarEl.style.background.includes('rgb(22, 33, 62)'));
+});
+
+test('16. 2nd exo-ship refuses <14px black overlap, relocates on newly loaded neighbor giant black block, and checks reachability', () => {
+  const logic = loadShipEffects();
+
+  // Corridor only 24px wide (half-width 12px < 14px minBlackClearance) -> must NOT spawn inside the corridor
+  const tightCorridorWalls = [
+    { x: 960, y: 880, width: 120, height: 16, left: 900, right: 1020, top: 872, bottom: 888, isBlack: true },
+    { x: 960, y: 920, width: 120, height: 16, left: 900, right: 1020, top: 912, bottom: 928, isBlack: true },
+  ];
+  // Corridor opens into a wider chamber at x >= 1040, while player starts at x=880
+  const chosenOut = logic.findAccessibleExoSpawnPoint({
+    playerX: 880,
+    playerY: 900,
+    targetPoint: { x: 960, y: 900 },
+    obstacles: tightCorridorWalls,
+    bounds: { minX: 600, maxX: 1200, minY: 600, maxY: 1200 },
+  });
+  assert.ok(chosenOut);
+  assert.equal(
+    logic.isPointClearForExoShip(chosenOut!.x, chosenOut!.y, tightCorridorWalls, 14, { includeBlack: true }),
+    true,
+    'never accepts bestTier5 inside 24px narrow corridor (<14px black clearance)'
+  );
+
+  // Reachability helper catches when a black wall separates player from an otherwise clear target
+  const dividerWall = [
+    { x: 960, y: 900, width: 16, height: 2400, left: 952, right: 968, top: -300, bottom: 2100, isBlack: true },
+  ];
+  assert.equal(
+    logic.isExoPointReachableFromPlayer({
+      playerX: 900,
+      playerY: 900,
+      targetX: 1050,
+      targetY: 900,
+      obstacles: dividerWall,
+      bounds: { minX: 600, maxX: 1500, minY: 600, maxY: 1200 },
+    }),
+    false
+  );
+  assert.equal(
+    logic.isExoPointReachableFromPlayer({
+      playerX: 900,
+      playerY: 900,
+      targetX: 840,
+      targetY: 900,
+      obstacles: dividerWall,
+      bounds: { minX: 600, maxX: 1500, minY: 600, maxY: 1200 },
+    }),
+    true
+  );
+
+  // VM end-to-end: 2nd exo-ship preloads neighbor region overhanging giant black block & ensureActiveExitTriangleAccessible keeps >= 14px clearance
+  const homeBaseCode = fs.readFileSync(path.resolve(process.cwd(), 'public/homeBaseLogic.js'), 'utf8');
+  const collisionCode = fs.readFileSync(path.resolve(process.cwd(), 'public/collisionSystem.js'), 'utf8');
+  const obstacleGridCode = fs.readFileSync(path.resolve(process.cwd(), 'public/obstacleGrid.js'), 'utf8');
+  const gfCode = fs.readFileSync(path.resolve(process.cwd(), 'public/gameFunctions.js'), 'utf8');
+
+  const loadedRegions = new Map<string, { x: number; y: number }>([
+    ['20,1', { x: 20, y: 1 }],
+    ['21,1', { x: 21, y: 1 }],
+    ['22,1', { x: 22, y: 1 }],
+  ]);
+  const obstacles: Array<Record<string, unknown>> = [];
+  const gameState: Record<string, unknown> = {
+    gameStarted: true,
+    gameActive: true,
+    blackTurboActive: false,
+    bluePlayerActive: true,
+    exitTriangle: null,
+    playerX: 20 * 600 + 300,
+    playerY: 1 * 600 + 300,
+    obstacles,
+    enemies: [],
+    destroyedBricks: new Set(),
+    restoredRubbleBricks: new Set(),
+  };
+
+  let gridRef: { addObstacle: (o: Record<string, unknown>) => void } | null = null;
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Set,
+    Map,
+    Array,
+    Object,
+    console,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    REGION_WIDTH: 600,
+    REGION_HEIGHT: 600,
+    REGION_UNLOAD_DISTANCE: 4,
+    MAX_LIVES: 99,
+    USE_CANVAS_RENDER: true,
+    regionState: { loadedRegions },
+    worldContainer: { appendChild: () => {}, contains: () => false },
+    SOUND_SYSTEM: { play: () => null, stop: () => {}, stopSource: () => {} },
+    CANVAS_RENDER: { canvas: {} },
+    WEAPON_SYSTEM: { RIFLE: {}, SHOTGUN: {}, MACHINEGUN: {}, SNIPER: {}, BAZOOKA: {}, MINIGUN: {} },
+    COLOR_SYSTEM: { MAX_LEVEL: 32 },
+    gameState,
+    getRegionFromWorldCoords: (wx: number, wy: number) => ({ x: Math.floor(wx / 600), y: Math.floor(wy / 600) }),
+    loadRegion: (rx: number, ry: number) => {
+      const k = `${rx},${ry}`;
+      if (loadedRegions.has(k)) return;
+      loadedRegions.set(k, { x: rx, y: ry });
+      // Neighboring region (23, 1) spawns a giant scaled black block that overhangs 140px back into (22, 1)!
+      if (rx === 23 && ry === 1) {
+        const giantOverhang = {
+          x: 23 * 600 + 60,
+          y: 1 * 600 + 300,
+          width: 400,
+          height: 360,
+          left: 23 * 600 - 140,
+          right: 23 * 600 + 260,
+          top: 1 * 600 + 120,
+          bottom: 1 * 600 + 480,
+          isBlack: true,
+          isDestructible: false,
+        };
+        obstacles.push(giantOverhang);
+        gridRef?.addObstacle(giantOverhang);
+      }
+    },
+    document: {
+      createElement: () => ({ className: '', style: { cssText: '', left: '', top: '', display: '' }, remove: () => {} }),
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${logicCode};\n${homeBaseCode};\n${collisionCode};\n${obstacleGridCode};\n${gfCode};\nthis.__GRID = obstacleGrid;`,
+    sandbox
+  );
+  gridRef = sandbox.__GRID as { addObstacle: (o: Record<string, unknown>) => void };
+
+  const fnTrigger = sandbox.triggerBubbleEvent as (p: { x: number; y: number }) => void;
+  // Target sits at x = 23*600 - 40 inside (22, 1), which will be covered by (23, 1)'s giant overhanging black block!
+  fnTrigger({ x: 23 * 600 - 40, y: 1 * 600 + 300 });
+  const et2 = gameState.exitTriangle as { x: number; y: number } | null;
+  assert.ok(et2, '2nd exo-ship spawned safely after preloading neighbor regions');
+  assert.equal(loadedRegions.has('23,1'), true, 'neighbor region 23,1 preloaded before confirming 2nd exo-ship spot');
+  assert.equal(
+    logic.isPointClearForExoShip(et2!.x, et2!.y, obstacles, 14, { includeBlack: true }),
+    true,
+    '2nd exo-ship sits >= 14px clear even of giant overhanging black blocks from neighboring regions'
+  );
+});
+
+test('17. minimap points directional edge arrow to nearest base and always marks distant exitTriangle', () => {
+  const homeBaseCode = fs.readFileSync(path.resolve(process.cwd(), 'public/homeBaseLogic.js'), 'utf8');
+  const collisionCode = fs.readFileSync(path.resolve(process.cwd(), 'public/collisionSystem.js'), 'utf8');
+  const obstacleGridCode = fs.readFileSync(path.resolve(process.cwd(), 'public/obstacleGrid.js'), 'utf8');
+  const gfCode = fs.readFileSync(path.resolve(process.cwd(), 'public/gameFunctions.js'), 'utf8');
+
+  const homeBaseModule = (() => {
+    const sb: Record<string, unknown> = { Math, Number, Array, Object, Date };
+    sb.window = sb;
+    sb.globalThis = sb;
+    vm.createContext(sb);
+    vm.runInContext(homeBaseCode, sb);
+    return sb.HOME_BASE_LOGIC as {
+      getNearestHomeBase: (px: number, py: number, bases: Array<{ x: number; y: number; id?: string }>) => { x: number; y: number; id?: string } | null;
+    };
+  })();
+
+  const baseInitial = { x: 900, y: 900, id: 'init' };
+  const baseExo = { x: 14000, y: 900, id: 'exo1', isExoBase: true };
+  assert.equal(homeBaseModule.getNearestHomeBase(11000, 900, [baseInitial, baseExo])?.id, 'exo1');
+  assert.equal(homeBaseModule.getNearestHomeBase(1200, 900, [baseInitial, baseExo])?.id, 'init');
+
+  const transforms: Array<{ tx: number; ty: number; rot: number | null }> = [];
+  const fills: string[] = [];
+  const strokes: string[] = [];
+  let curTx = 0;
+  let curTy = 0;
+  let curRot: number | null = null;
+  const stack: Array<{ tx: number; ty: number; rot: number | null; strokeStyle: string; fillStyle: string }> = [];
+
+  const mockCtx = {
+    _fillStyle: '',
+    _strokeStyle: '',
+    set fillStyle(v: string) {
+      this._fillStyle = v;
+    },
+    get fillStyle() {
+      return this._fillStyle;
+    },
+    set strokeStyle(v: string) {
+      this._strokeStyle = v;
+    },
+    get strokeStyle() {
+      return this._strokeStyle;
+    },
+    lineWidth: 1,
+    scale: () => {},
+    clearRect: () => {},
+    fillRect: () => {
+      fills.push(mockCtx._fillStyle);
+    },
+    save: () => {
+      stack.push({ tx: curTx, ty: curTy, rot: curRot, strokeStyle: mockCtx._strokeStyle, fillStyle: mockCtx._fillStyle });
+    },
+    restore: () => {
+      const s = stack.pop();
+      if (s) {
+        curTx = s.tx;
+        curTy = s.ty;
+        curRot = s.rot;
+      }
+    },
+    translate: (x: number, y: number) => {
+      curTx = x;
+      curTy = y;
+      transforms.push({ tx: x, ty: y, rot: null });
+    },
+    rotate: (r: number) => {
+      curRot = r;
+      if (transforms.length > 0) transforms[transforms.length - 1].rot = r;
+    },
+    beginPath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    arc: () => {},
+    closePath: () => {},
+    fill: () => {
+      fills.push(mockCtx._fillStyle);
+    },
+    stroke: () => {
+      strokes.push(mockCtx._strokeStyle);
+    },
+  };
+
+  const mockCanvas = {
+    isConnected: true,
+    width: 120,
+    height: 120,
+    style: { width: '', height: '' },
+    getContext: () => mockCtx,
+  };
+  const mockMinimap = {
+    _innerHTML: '',
+    set innerHTML(v: string) {
+      this._innerHTML = v;
+    },
+    appendChild: () => {},
+  };
+
+  // Player at (11000, 900):
+  // - Initial base at (900, 900) is to the LEFT (-X, 10,100px away)
+  // - 2nd exo-base at (13000, 900) is to the RIGHT (+X, 2,000px away, outside 900px minimap range!)
+  // - 2nd exitTriangle at (11000, 2900) is DOWN (+Y, 2,000px away, outside 900px minimap range!)
+  const gameState: Record<string, unknown> = {
+    minimapVisible: true,
+    playerX: 11000,
+    playerY: 900,
+    homeBase: baseInitial,
+    homeBases: [baseInitial, { x: 13000, y: 900, isExoBase: true }],
+    exitTriangle: { x: 11000, y: 2900 },
+    exploredRegions: new Set(['18,1']),
+    enemies: [],
+    obstacles: [],
+    destroyedBricks: new Set(),
+    restoredRubbleBricks: new Set(),
+  };
+
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Set,
+    Map,
+    Array,
+    Object,
+    console,
+    performance: { now: () => 5000 },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    REGION_WIDTH: 600,
+    REGION_HEIGHT: 600,
+    MAX_LIVES: 99,
+    USE_CANVAS_RENDER: true,
+    BRICK_SYSTEM: { BRICK_HEALTH: 5 },
+    minimap: mockMinimap,
+    worldContainer: { appendChild: () => {}, contains: () => false },
+    COLOR_SYSTEM: { MAX_LEVEL: 32 },
+    WEAPON_SYSTEM: { RIFLE: {}, SHOTGUN: {}, MACHINEGUN: {}, SNIPER: {}, BAZOOKA: {}, MINIGUN: {} },
+    gameState,
+    document: {
+      createElement: () => mockCanvas,
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  sandbox.devicePixelRatio = 1;
+  vm.createContext(sandbox);
+  vm.runInContext(`${logicCode};\n${homeBaseCode};\n${collisionCode};\n${obstacleGridCode};\n${gfCode}`, sandbox);
+
+  const fnMinimap = sandbox.updateMinimapCached as () => void;
+  fnMinimap();
+
+  // Expect two edge markers (114, 60) pointing RIGHT toward nearest base (13000, 900)
+  // AND (60, 114) pointing DOWN toward distant exitTriangle (11000, 2900)!
+  const rightBaseArrow = transforms.find((t) => Math.abs(t.tx - 114) < 0.01 && Math.abs(t.ty - 60) < 0.01);
+  assert.ok(rightBaseArrow, `expected minimap base arrow on RIGHT edge (x=114, y=60) for nearest base; got ${JSON.stringify(transforms)}`);
+  const leftBaseArrow = transforms.find((t) => Math.abs(t.tx - 6) < 0.01 && Math.abs(t.ty - 60) < 0.01);
+  assert.equal(leftBaseArrow, undefined, 'must NOT point to distant initial base on LEFT edge when exo-base is closer');
+
+  const downExoArrow = transforms.find((t) => Math.abs(t.tx - 60) < 0.01 && Math.abs(t.ty - 114) < 0.01);
+  assert.ok(downExoArrow, `expected minimap exitTriangle edge marker at BOTTOM (x=60, y=114) even at 2000px away; got ${JSON.stringify(transforms)}`);
+  assert.ok(strokes.includes('#7dd3fc'), 'distant exitTriangle minimap marker uses distinct cyan rim');
+});
+
+test('18. ship color alternates RED <-> BLUE on every Black Turbo finish (2nd Black Turbo restores initial red #e94560)', () => {
+  const logic = loadShipEffects();
+  const snap = (v: unknown) => JSON.parse(JSON.stringify(v));
+  assert.deepEqual(
+    snap(logic.resolvePostBlackTurboShipState({ nextColorCycleDirection: 'to-blue', preBlackTurboBlueActive: false })),
+    { bluePlayerActive: true, shipColorHex: '#16213e' }
+  );
+  assert.deepEqual(
+    snap(logic.resolvePostBlackTurboShipState({ nextColorCycleDirection: 'to-red', preBlackTurboBlueActive: true })),
+    { bluePlayerActive: false, shipColorHex: '#e94560' }
+  );
+  assert.deepEqual(
+    snap(logic.resolvePostBlackTurboShipState({ nextColorCycleDirection: null, preBlackTurboBlueActive: true })),
+    { bluePlayerActive: false, shipColorHex: '#e94560' }
+  );
+
+  // Full end-to-end VM with COLOR_SYSTEM + BLUE_BEAST_LOGIC + gameFunctions
+  const colorCode = fs.readFileSync(path.resolve(process.cwd(), 'public/colorSystem.js'), 'utf8');
+  const collisionCode = fs.readFileSync(path.resolve(process.cwd(), 'public/collisionSystem.js'), 'utf8');
+  const obstacleGridCode = fs.readFileSync(path.resolve(process.cwd(), 'public/obstacleGrid.js'), 'utf8');
+  const brickCode = fs.readFileSync(path.resolve(process.cwd(), 'public/brickSystem.js'), 'utf8');
+  const spatialHashCode = fs.readFileSync(path.resolve(process.cwd(), 'public/spatialHash.js'), 'utf8');
+  const blueBeastCode = fs.readFileSync(path.resolve(process.cwd(), 'public/blueBeastLogic.js'), 'utf8');
+  const gfCode = fs.readFileSync(path.resolve(process.cwd(), 'public/gameFunctions.js'), 'utf8');
+
+  const classSet = new Set<string>();
+  const playerEl = {
+    style: { borderBottomColor: '#e94560' },
+    classList: {
+      add: (...cls: string[]) => cls.forEach((c) => classSet.add(c)),
+      remove: (...cls: string[]) => cls.forEach((c) => classSet.delete(c)),
+      contains: (c: string) => classSet.has(c),
+    },
+  };
+  const levelBarEl = { style: { width: '0%', background: '', animation: '' } };
+  const wrapperEl = { style: { backgroundColor: '', borderColor: '', boxShadow: '' } };
+  const transitionEl = { style: { background: '', opacity: '0' } };
+  const explored = new Set<string>(['1,1']);
+  let bluePackCalls = 0;
+
+  const gameState: Record<string, unknown> = {
+    playerX: 900,
+    playerY: 900,
+    playerPrevX: 900,
+    playerPrevY: 900,
+    playerRotation: 0,
+    playerSpeed: 3.75,
+    mouseX: 300,
+    mouseY: 200,
+    cameraX: 600,
+    cameraY: 600,
+    turboMax: 12.0,
+    turboCurrent: 12.0,
+    turboAngle: 0,
+    currentLevel: 0,
+    previousLevel: 0,
+    maxLevelReached: 0,
+    colorCycleDirection: 'to-red',
+    colorCycleAnchorCount: 1,
+    colorCycleStartRgb: null,
+    colorCycleLevel: 0,
+    previousColorCycleLevel: 0,
+    blackTurboActive: false,
+    blackTurboTotalMs: 0,
+    blackTurboRemainingMs: 0,
+    bluePlayerActive: false,
+    preBlackTurboBlueActive: false,
+    blueEnemiesCount: 0,
+    decompressionMode: false,
+    decompressionOrigin: null,
+    contractionOrigin: null,
+    contractionBaseScale: 1.0,
+    contractionRadiusOffset: 2,
+    exploredRegions: explored,
+    regionBackgrounds: [],
+    obstacles: [],
+    enemies: [],
+    stains: [],
+    homeBase: { x: 900, y: 900 },
+    homeBases: [{ x: 900, y: 900 }],
+    gameActive: true,
+    isPaused: false,
+  };
+
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Date,
+    Set,
+    Map,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Object,
+    JSON,
+    Infinity,
+    console,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    REGION_WIDTH: 600,
+    REGION_HEIGHT: 600,
+    LOAD_RADIUS: 2,
+    REGION_UNLOAD_DISTANCE: 4,
+    MAX_LIVES: 99,
+    USE_CANVAS_RENDER: true,
+    gameState,
+    player: playerEl,
+    worldContainer: { contains: () => false, appendChild: () => {} },
+    gameContainer: { style: { backgroundColor: 'rgb(22, 33, 62)', boxShadow: '' } },
+    CANVAS_RENDER: { canvas: {}, spawnParticle: () => {}, resetStainCache: () => {} },
+    RUBBLE_SYSTEM: { checkPlayerOnRubble: () => false },
+    turboBar: { style: { width: '' } },
+    WEAPON_SYSTEM: { CONTACT: {}, RIFLE: {}, SHOTGUN: {}, MACHINEGUN: {}, SNIPER: {}, BAZOOKA: {}, MINIGUN: {} },
+    TENTACLE_SYSTEM: { releaseAllPlayerGrabs: () => {}, clearAllTentacles: () => {}, removeAllTentaclesForEnemy: () => {} },
+    SOUND_SYSTEM: { play: () => null, stop: () => {}, stopSource: () => {}, getDurationMs: () => 86136 },
+    document: {
+      body: { dataset: {} },
+      getElementById: (id: string) => {
+        if (id === 'player') return playerEl;
+        if (id === 'level-bar') return levelBarEl;
+        if (id === 'level-bar-wrapper') return wrapperEl;
+        if (id === 'color-transition') return transitionEl;
+        return null;
+      },
+      createElement: () => ({ className: '', style: { cssText: '' }, classList: { add: () => {} }, remove: () => {} }),
+    },
+    checkPlayerCollisionAtPosition: (nx: number, ny: number) => ({ collided: false, safeX: nx, safeY: ny }),
+    emitWorldAnnouncement: () => {},
+    getRegionFromWorldCoords: (x: number, y: number) => ({ x: Math.floor(x / 600), y: Math.floor(y / 600) }),
+    updateTurboBar: () => {},
+    updateDynamicLoading: () => {},
+    updateEnemyActivity: () => {},
+    ensureVioletEnemiesInFrontier: () => {},
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${logicCode};\n${colorCode};\n${collisionCode};\n${obstacleGridCode};\n${brickCode};\n${spatialHashCode};\n${blueBeastCode};\n${gfCode}`,
+    sandbox
+  );
+
+  const origEnsureBlue = sandbox.ensureBlueEnemiesPack as () => void;
+  sandbox.ensureBlueEnemiesPack = () => {
+    bluePackCalls++;
+    if (typeof origEnsureBlue === 'function') {
+      try { origEnsureBlue(); } catch (_) {}
+    }
+  };
+
+  const fnStart = sandbox.startBlackTurbo as (angle?: number) => void;
+  const fnFinish = sandbox.finishBlackTurbo as () => void;
+  const fnShouldBlue = sandbox.shouldCreateBlueEnemy as () => boolean;
+  const shipLogic = sandbox.SHIP_EFFECTS_LOGIC as {
+    getPlayerShipPalette: (s: Record<string, unknown>) => { mid: string; spine: string };
+  };
+
+  // Start state: red ship + floor blue ('to-red')
+  assert.equal(gameState.bluePlayerActive, false);
+  assert.equal(shipLogic.getPlayerShipPalette({ bluePlayerActive: gameState.bluePlayerActive }).mid, '#e94560');
+
+  // 1st Black Turbo -> turns BLUE + floor flips to 'to-blue'
+  for (let i = 2; i <= 33; i++) explored.add(`${i},1`);
+  fnStart(0);
+  assert.equal(gameState.blackTurboActive, true);
+  assert.equal(classSet.has('black-turbo'), true);
+  fnFinish();
+  assert.equal(gameState.blackTurboActive, false);
+  assert.equal(gameState.bluePlayerActive, true, '1st Black Turbo ends with BLUE ship');
+  assert.equal(gameState.colorCycleDirection, 'to-blue', '1st Black Turbo flips floor cycle to-blue');
+  assert.equal(classSet.has('blue-player'), true);
+  assert.equal(playerEl.style.borderBottomColor, '#16213e');
+  assert.equal(shipLogic.getPlayerShipPalette({ bluePlayerActive: gameState.bluePlayerActive }).mid, '#1f4280');
+  assert.equal(bluePackCalls, 1);
+  assert.equal(fnShouldBlue(), true);
+
+  // 2nd Black Turbo -> turns back to INITIAL RED (#e94560) + floor flips back to 'to-red'
+  for (let i = 34; i <= 65; i++) explored.add(`${i},1`);
+  fnStart(0);
+  assert.equal(gameState.blackTurboActive, true);
+  assert.equal(gameState.preBlackTurboBlueActive, true);
+  fnFinish();
+  assert.equal(gameState.blackTurboActive, false);
+  assert.equal(gameState.bluePlayerActive, false, '2nd Black Turbo restores RED ship');
+  assert.equal(gameState.colorCycleDirection, 'to-red', '2nd Black Turbo flips floor cycle to-red');
+  assert.equal(classSet.has('blue-player'), false, 'blue-player class removed when returning to red');
+  assert.equal(playerEl.style.borderBottomColor, '#e94560', 'DOM triangle color restored to initial red');
+  assert.equal(shipLogic.getPlayerShipPalette({ bluePlayerActive: gameState.bluePlayerActive }).mid, '#e94560', 'Canvas hull palette restored to initial red');
+  assert.equal(bluePackCalls, 1, 'ensureBlueEnemiesPack not triggered when returning to red ship');
+  assert.equal(fnShouldBlue(), false, 'blue beasts stop spawning when returning to red ship');
+
+  // 3rd Black Turbo -> turns BLUE again!
+  fnStart(0);
+  fnFinish();
+  assert.equal(gameState.bluePlayerActive, true, '3rd Black Turbo alternates back to BLUE ship');
+  assert.equal(gameState.colorCycleDirection, 'to-blue');
+  assert.equal(classSet.has('blue-player'), true);
+  assert.equal(bluePackCalls, 2);
+});

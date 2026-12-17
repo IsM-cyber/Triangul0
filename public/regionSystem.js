@@ -4,6 +4,9 @@ const regionState = {
     regionScales: new Map(), // T8: Guardar la escala original de cada región
     lastUpdate: 0
 };
+if (typeof window !== 'undefined') {
+    window.regionState = regionState;
+}
 
 function resetAllRegions() {
     console.log("Reseteando todas las regiones para Entropía Inversa...");
@@ -79,24 +82,31 @@ function getScaleFactorForRegion(regionX, regionY) {
     const regionKey = getRegionKey(regionX, regionY);
     
     // T8: Si la región ya tiene una escala asignada (porque ya se visitó), mantenerla.
-    // Esto garantiza que el territorio explorado no cambie con la entropía inversa.
+    // Esto garantiza que el territorio explorado no cambie con inversiones posteriores de entropía.
     if (regionState.regionScales.has(regionKey)) {
         return regionState.regionScales.get(regionKey);
     }
 
     let scale;
-    if (gameState.decompressionMode && gameState.decompressionOrigin) {
+    if (
+        typeof SHIP_EFFECTS_LOGIC !== 'undefined' &&
+        SHIP_EFFECTS_LOGIC &&
+        typeof SHIP_EFFECTS_LOGIC.computeRegionScaleFactor === 'function'
+    ) {
+        scale = SHIP_EFFECTS_LOGIC.computeRegionScaleFactor(regionX, regionY, {
+            regionSize: REGION_WIDTH,
+            decompressionMode: Boolean(gameState.decompressionMode),
+            decompressionOrigin: gameState.decompressionOrigin || null,
+            contractionOrigin: gameState.contractionOrigin || null,
+            contractionBaseScale: gameState.contractionBaseScale,
+            contractionRadiusOffset: gameState.contractionRadiusOffset,
+        });
+    } else if (gameState.decompressionMode && gameState.decompressionOrigin) {
         // Lógica de Entropía Inversa (Descompresión Procedural Tenue)
         const originRegion = getRegionFromWorldCoords(gameState.decompressionOrigin.x, gameState.decompressionOrigin.y);
-        
-        // Calculamos la escala base que tenía el origen (Entropía Estándar)
         const distOriginFromCenter = Math.abs(originRegion.x) + Math.abs(originRegion.y);
         const originBaseScale = 1.0 + (distOriginFromCenter * 0.5);
-        
         const distanceToOrigin = Math.abs(regionX - originRegion.x) + Math.abs(regionY - originRegion.y);
-        
-        // En lugar de saltar a 1.0, empezamos desde la escala del origen y bajamos de forma más suave (0.05)
-        // Esto evita el salto abrupto en la topología.
         scale = Math.max(0.4, originBaseScale / (1.0 + (distanceToOrigin * 0.05)));
     } else {
         // Lógica normal de compresión (Entropía Estándar)
@@ -116,8 +126,9 @@ function createRegionContent(regionX, regionY) {
         createCentralRegionTemplate();
     }
     
-    const currentLevel = gameState.currentLevel;
-    const regionColor = COLOR_SYSTEM.getColorForLevel(currentLevel);
+    const regionColor = COLOR_SYSTEM.getFloorColorForState
+        ? COLOR_SYSTEM.getFloorColorForState(gameState)
+        : COLOR_SYSTEM.getColorForLevel(gameState.currentLevel);
     const regionColorString = COLOR_SYSTEM.rgbToString(regionColor);
     
     const regionBg = document.createElement('div');

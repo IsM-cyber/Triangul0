@@ -59,6 +59,12 @@ export interface PersistedWorldState {
   regionScales: Record<string, number>;
   decompressionMode: boolean;
   decompressionOrigin: { x: number; y: number } | null;
+  contractionOrigin?: { x: number; y: number } | null;
+  contractionBaseScale?: number;
+  contractionRadiusOffset?: number;
+  colorCycleDirection?: 'to-red' | 'to-blue';
+  colorCycleAnchorCount?: number;
+  colorCycleStartRgb?: { r: number; g: number; b: number } | null;
   centralRegionTemplate: {
     obstacles: CentralObstacleTemplate[];
   };
@@ -206,6 +212,12 @@ export function createInitialWorldState(seed?: string): PersistedWorldState {
     regionScales: {},
     decompressionMode: false,
     decompressionOrigin: null,
+    contractionOrigin: null,
+    contractionBaseScale: 1.0,
+    contractionRadiusOffset: 2,
+    colorCycleDirection: 'to-red',
+    colorCycleAnchorCount: 1,
+    colorCycleStartRgb: null,
     centralRegionTemplate: { obstacles: [] },
     permanentStains: [],
     destroyedBricks: [],
@@ -276,6 +288,55 @@ function sanitizeRegionScales(raw: unknown): Record<string, number> {
     }
   }
   return result;
+}
+
+function sanitizeOptionalCoordPoint(
+  raw: unknown,
+  fallback: { x: number; y: number } | null,
+): { x: number; y: number } | null {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return fallback ? { ...fallback } : null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.x === 'number' &&
+    Number.isFinite(obj.x) &&
+    typeof obj.y === 'number' &&
+    Number.isFinite(obj.y)
+  ) {
+    return {
+      x: Number(toFiniteNumber(obj.x, 0, -10_000_000, 10_000_000).toFixed(2)),
+      y: Number(toFiniteNumber(obj.y, 0, -10_000_000, 10_000_000).toFixed(2)),
+    };
+  }
+  return fallback ? { ...fallback } : null;
+}
+
+function sanitizeOptionalRgbColor(
+  raw: unknown,
+  fallback: { r: number; g: number; b: number } | null,
+): { r: number; g: number; b: number } | null {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return fallback ? { ...fallback } : null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.r === 'number' &&
+    Number.isFinite(obj.r) &&
+    typeof obj.g === 'number' &&
+    Number.isFinite(obj.g) &&
+    typeof obj.b === 'number' &&
+    Number.isFinite(obj.b)
+  ) {
+    return {
+      r: toFiniteInt(obj.r, 22, 0, 255),
+      g: toFiniteInt(obj.g, 33, 0, 255),
+      b: toFiniteInt(obj.b, 62, 0, 255),
+    };
+  }
+  return fallback ? { ...fallback } : null;
 }
 
 function sanitizeCentralTemplate(raw: unknown): { obstacles: CentralObstacleTemplate[] } {
@@ -635,6 +696,40 @@ function sanitizeWorldState(raw: Record<string, unknown>, existingWorld?: Persis
     homeBase,
   );
 
+  const contractionOrigin =
+    raw.contractionOrigin !== undefined
+      ? sanitizeOptionalCoordPoint(raw.contractionOrigin, null)
+      : existingWorld?.contractionOrigin ?? null;
+
+  const contractionBaseScale = Number(
+    toFiniteNumber(
+      raw.contractionBaseScale ?? existingWorld?.contractionBaseScale,
+      1.0,
+      0.4,
+      1000,
+    ).toFixed(4),
+  );
+
+  const contractionRadiusOffset = toFiniteInt(
+    raw.contractionRadiusOffset ?? existingWorld?.contractionRadiusOffset,
+    2,
+    0,
+    10,
+  );
+
+  const rawDir = raw.colorCycleDirection ?? existingWorld?.colorCycleDirection;
+  const colorCycleDirection: 'to-red' | 'to-blue' = rawDir === 'to-blue' ? 'to-blue' : 'to-red';
+  const colorCycleAnchorCount = toFiniteInt(
+    raw.colorCycleAnchorCount ?? existingWorld?.colorCycleAnchorCount,
+    1,
+    1,
+    5000,
+  );
+  const colorCycleStartRgb =
+    raw.colorCycleStartRgb !== undefined
+      ? sanitizeOptionalRgbColor(raw.colorCycleStartRgb, null)
+      : existingWorld?.colorCycleStartRgb ?? null;
+
   return {
     schemaVersion: CURRENT_SAVE_SCHEMA_VERSION,
     seed,
@@ -642,6 +737,12 @@ function sanitizeWorldState(raw: Record<string, unknown>, existingWorld?: Persis
     regionScales: mergedScales,
     decompressionMode: Boolean(raw.decompressionMode ?? existingWorld?.decompressionMode ?? false),
     decompressionOrigin,
+    contractionOrigin,
+    contractionBaseScale,
+    contractionRadiusOffset,
+    colorCycleDirection,
+    colorCycleAnchorCount,
+    colorCycleStartRgb,
     centralRegionTemplate: finalTemplate,
     permanentStains,
     destroyedBricks,
@@ -737,6 +838,14 @@ export function migrateProfileToLatestSchema<T extends PersistedUserProfile>(
     regionScales,
     decompressionMode: Boolean(existingWorld.decompressionMode),
     decompressionOrigin: existingWorld.decompressionOrigin ?? null,
+    contractionOrigin: sanitizeOptionalCoordPoint(existingWorld.contractionOrigin, null),
+    contractionBaseScale: Number(
+      toFiniteNumber(existingWorld.contractionBaseScale, 1.0, 0.4, 1000).toFixed(4),
+    ),
+    contractionRadiusOffset: toFiniteInt(existingWorld.contractionRadiusOffset, 2, 0, 10),
+    colorCycleDirection: existingWorld.colorCycleDirection === 'to-blue' ? 'to-blue' : 'to-red',
+    colorCycleAnchorCount: toFiniteInt(existingWorld.colorCycleAnchorCount, 1, 1, 5000),
+    colorCycleStartRgb: sanitizeOptionalRgbColor(existingWorld.colorCycleStartRgb, null),
     centralRegionTemplate,
     permanentStains,
     destroyedBricks,
@@ -873,6 +982,25 @@ export function buildHydratedLoadState(profile: PersistedUserProfile) {
     decompressionMode: latest.world.decompressionMode,
     decompressionOrigin: latest.world.decompressionOrigin
       ? { ...latest.world.decompressionOrigin }
+      : null,
+    contractionOrigin: latest.world.contractionOrigin
+      ? { ...latest.world.contractionOrigin }
+      : null,
+    contractionBaseScale:
+      typeof latest.world.contractionBaseScale === 'number' && Number.isFinite(latest.world.contractionBaseScale)
+        ? latest.world.contractionBaseScale
+        : 1.0,
+    contractionRadiusOffset:
+      typeof latest.world.contractionRadiusOffset === 'number' && Number.isFinite(latest.world.contractionRadiusOffset)
+        ? latest.world.contractionRadiusOffset
+        : 2,
+    colorCycleDirection: latest.world.colorCycleDirection === 'to-blue' ? 'to-blue' : 'to-red',
+    colorCycleAnchorCount:
+      typeof latest.world.colorCycleAnchorCount === 'number' && Number.isFinite(latest.world.colorCycleAnchorCount)
+        ? Math.max(1, Math.floor(latest.world.colorCycleAnchorCount))
+        : 1,
+    colorCycleStartRgb: latest.world.colorCycleStartRgb
+      ? { ...latest.world.colorCycleStartRgb }
       : null,
     centralRegionTemplate: {
       obstacles: latest.world.centralRegionTemplate.obstacles.map((o) => ({ ...o })),

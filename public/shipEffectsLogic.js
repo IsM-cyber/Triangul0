@@ -719,11 +719,12 @@
     }
 
     const EXO_SPAWN_SPEC = Object.freeze({
-        exoClearancePx: 14,
+        exoClearancePx: 16,
+        minBlackClearancePx: 14,
         playerPathRadiusPx: 8,
         bfsStepPx: 20,
         dockTriggerRadiusPx: 30,
-        maxSearchNodes: 6500,
+        maxSearchNodes: 15000,
     });
 
     function resolveObstacleBounds(obstacle) {
@@ -912,7 +913,14 @@
             includeDestructibleInPath,
             playerRadius,
             exoClearance,
+            minBlackClearance,
+            stopOnReachGoal,
+            goalToleranceSq,
         } = config;
+
+        const minBlackPad = Number.isFinite(minBlackClearance) && minBlackClearance > 0
+            ? Math.min(exoClearance, minBlackClearance)
+            : Math.min(exoClearance, EXO_SPAWN_SPEC.minBlackClearancePx);
 
         const visited = new Set();
         const queue = [];
@@ -927,9 +935,12 @@
 
         pushSeed(startX, startY);
         // If player stands tight against a wall, also seed nearest half-step offsets that don't cross walls
+        const halfStep = stepPx * 0.5;
         const seedOffsets = [
-            [stepPx * 0.5, 0], [-stepPx * 0.5, 0],
-            [0, stepPx * 0.5], [0, -stepPx * 0.5],
+            [halfStep, 0], [-halfStep, 0],
+            [0, halfStep], [0, -halfStep],
+            [halfStep, halfStep], [-halfStep, halfStep],
+            [halfStep, -halfStep], [-halfStep, -halfStep],
         ];
         for (let i = 0; i < seedOffsets.length; i++) {
             const ox = startX + seedOffsets[i][0];
@@ -957,12 +968,12 @@
         let bestTier2 = null; // Clear of black + destructible (exoClearance), may touch slow
         let bestTier3 = null; // Clear of black (exoClearance) + brick tight (playerRadius)
         let bestTier4 = null; // Clear of black (exoClearance) if brick clearance isn't available
-        let bestTier5 = null; // Narrow corridor fallback: clear of black at playerRadius (never overlaps black)
+        let bestTier5 = null; // Tight corridor fallback: strictly >= minBlackPad (14px) clear of black, never overlapping
 
         const evaluateCandidate = (cx, cy) => {
             const pad = exoClearance;
             const nearby = spatialIndex.queryRect(cx - pad, cy - pad, cx + pad, cy + pad);
-            let hitBlackTight = false;
+            let hitBlackFloor = false;
             let hitBlackWide = false;
             let hitBrickTight = false;
             let hitBrickWide = false;
@@ -972,6 +983,11 @@
                 const { obs, b } = nearby[i];
                 const overlapsWide = cx + pad >= b.left && cx - pad <= b.right && cy + pad >= b.top && cy - pad <= b.bottom;
                 if (!overlapsWide) continue;
+                const overlapsMinBlack =
+                    cx + minBlackPad >= b.left &&
+                    cx - minBlackPad <= b.right &&
+                    cy + minBlackPad >= b.top &&
+                    cy - minBlackPad <= b.bottom;
                 const overlapsTight =
                     cx + playerRadius >= b.left &&
                     cx - playerRadius <= b.right &&
@@ -980,7 +996,7 @@
 
                 if (obs.isBlack) {
                     hitBlackWide = true;
-                    if (overlapsTight) hitBlackTight = true;
+                    if (overlapsMinBlack) hitBlackFloor = true;
                 } else if (obs.isDestructible || obs.isBrick) {
                     hitBrickWide = true;
                     if (overlapsTight) hitBrickTight = true;
@@ -989,10 +1005,14 @@
                 }
             }
 
-            if (hitBlackTight) return; // Never place exo-ship where its center or player hull touches a black block
+            if (hitBlackFloor) return false; // Never place exo-ship where its hull/shadow (<14px) touches a black block
 
             const dTargetSq = (cx - targetX) * (cx - targetX) + (cy - targetY) * (cy - targetY);
             const dPlayerSq = (cx - startX) * (cx - startX) + (cy - startY) * (cy - startY);
+
+            if (stopOnReachGoal && dTargetSq <= goalToleranceSq) {
+                return true;
+            }
 
             if (!hitBlackWide && !hitBrickWide && !hitSlow) {
                 if (!bestTier1 || dTargetSq < bestTier1.dTargetSq || (dTargetSq === bestTier1.dTargetSq && dPlayerSq > bestTier1.dPlayerSq)) {
@@ -1015,6 +1035,7 @@
                     bestTier5 = { x: cx, y: cy, dTargetSq, dPlayerSq };
                 }
             }
+            return false;
         };
 
         let head = 0;
@@ -1025,7 +1046,9 @@
 
         while (head < queue.length && head < maxNodes) {
             const [cx, cy] = queue[head++];
-            evaluateCandidate(cx, cy);
+            if (evaluateCandidate(cx, cy)) {
+                return { x: cx, y: cy, reachedGoal: true };
+            }
 
             for (let d = 0; d < dirs.length; d++) {
                 const nx = cx + dirs[d][0];
@@ -1056,7 +1079,71 @@
             }
         }
 
+        if (stopOnReachGoal) return null;
         return bestTier1 || bestTier2 || bestTier3 || bestTier4 || bestTier5 || null;
+    }
+
+    function isExoPointReachableFromPlayer(params = {}) {
+        const playerX = Number.isFinite(params.playerX) ? params.playerX : 0;
+        const playerY = Number.isFinite(params.playerY) ? params.playerY : 0;
+        const targetX = Number.isFinite(params.targetX) ? params.targetX : playerX;
+        const targetY = Number.isFinite(params.targetY) ? params.targetY : playerY;
+        const obstacles = Array.isArray(params.obstacles) ? params.obstacles : [];
+        const stepPx = Number.isFinite(params.stepPx) && params.stepPx >= 8 ? params.stepPx : EXO_SPAWN_SPEC.bfsStepPx;
+        const playerRadius = Number.isFinite(params.playerRadius) && params.playerRadius >= 1
+            ? params.playerRadius
+            : EXO_SPAWN_SPEC.playerPathRadiusPx;
+        const minBlackClearance = Number.isFinite(params.clearance) && params.clearance >= 1
+            ? params.clearance
+            : EXO_SPAWN_SPEC.minBlackClearancePx;
+
+        if (!isPointClearForExoShip(targetX, targetY, obstacles, minBlackClearance, {
+            includeBlack: true,
+            includeDestructible: false,
+        })) {
+            return false;
+        }
+
+        const dx = targetX - playerX;
+        const dy = targetY - playerY;
+        const dockDist = EXO_SPAWN_SPEC.dockTriggerRadiusPx;
+        if (dx * dx + dy * dy <= dockDist * dockDist && isSegmentClearForExoPath(
+            playerX, playerY, targetX, targetY, obstacles, playerRadius,
+            { includeBlack: true, includeDestructible: false }
+        )) {
+            return true;
+        }
+
+        const bounds = params.bounds || {};
+        const minX = Number.isFinite(bounds.minX) ? bounds.minX : Math.min(playerX, targetX) - 1800;
+        const maxX = Number.isFinite(bounds.maxX) ? bounds.maxX : Math.max(playerX, targetX) + 1800;
+        const minY = Number.isFinite(bounds.minY) ? bounds.minY : Math.min(playerY, targetY) - 1800;
+        const maxY = Number.isFinite(bounds.maxY) ? bounds.maxY : Math.max(playerY, targetY) + 1800;
+        const maxNodes = Number.isFinite(params.maxNodes) && params.maxNodes > 0
+            ? params.maxNodes
+            : EXO_SPAWN_SPEC.maxSearchNodes;
+
+        const spatialIndex = buildLocalObstacleSpatialIndex(obstacles, 60);
+        const goalTol = Math.max(stepPx * 1.4, dockDist);
+        const hit = runExoReachabilitySearch(playerX, playerY, targetX, targetY, spatialIndex, {
+            stepPx,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            maxNodes,
+            includeDestructibleInPath: false,
+            playerRadius,
+            exoClearance: minBlackClearance,
+            minBlackClearance,
+            stopOnReachGoal: true,
+            goalToleranceSq: goalTol * goalTol,
+        });
+        if (!hit) return false;
+        return isSegmentClearForExoPath(
+            hit.x, hit.y, targetX, targetY, obstacles, playerRadius,
+            { includeBlack: true, includeDestructible: false }
+        );
     }
 
     function findAccessibleExoSpawnPoint(params = {}) {
@@ -1073,6 +1160,9 @@
         const exoClearance = Number.isFinite(params.clearance) && params.clearance >= 1
             ? params.clearance
             : EXO_SPAWN_SPEC.exoClearancePx;
+        const minBlackClearance = Number.isFinite(params.minBlackClearance) && params.minBlackClearance >= 1
+            ? Math.min(exoClearance, params.minBlackClearance)
+            : Math.min(exoClearance, EXO_SPAWN_SPEC.minBlackClearancePx);
         const maxNodes = Number.isFinite(params.maxNodes) && params.maxNodes > 0
             ? params.maxNodes
             : EXO_SPAWN_SPEC.maxSearchNodes;
@@ -1096,6 +1186,7 @@
             includeDestructibleInPath: true,
             playerRadius,
             exoClearance,
+            minBlackClearance,
         });
         if (passStrict) {
             return { x: passStrict.x, y: passStrict.y, pass: 'strict' };
@@ -1112,6 +1203,7 @@
             includeDestructibleInPath: false,
             playerRadius,
             exoClearance,
+            minBlackClearance,
         });
         if (passBlackOnly) {
             return { x: passBlackOnly.x, y: passBlackOnly.y, pass: 'blackOnly' };
@@ -1120,11 +1212,123 @@
         return null;
     }
 
+    const ENTROPY_CYCLE_SPEC = Object.freeze({
+        initialBaseScale: 1.0,
+        contractionSlopePerRegion: 0.5,
+        decompressionSlopePerRegion: 0.05,
+        minDecompressionScale: 0.4,
+        defaultLoadRadius: 2,
+    });
+
+    function computeContractiveScaleForRegion(regionX, regionY, state = {}) {
+        const regionSize = Number.isFinite(state && state.regionSize) && state.regionSize > 0
+            ? state.regionSize
+            : 600;
+        const contractionOrigin = state && state.contractionOrigin;
+        if (
+            contractionOrigin &&
+            typeof contractionOrigin === 'object' &&
+            Number.isFinite(contractionOrigin.x) &&
+            Number.isFinite(contractionOrigin.y)
+        ) {
+            const originRegionX = Math.floor(contractionOrigin.x / regionSize);
+            const originRegionY = Math.floor(contractionOrigin.y / regionSize);
+            const baseScale = Number.isFinite(state.contractionBaseScale)
+                ? Math.max(ENTROPY_CYCLE_SPEC.minDecompressionScale, state.contractionBaseScale)
+                : ENTROPY_CYCLE_SPEC.initialBaseScale;
+            const radiusOffset = Number.isFinite(state.contractionRadiusOffset)
+                ? Math.max(0, state.contractionRadiusOffset)
+                : ENTROPY_CYCLE_SPEC.defaultLoadRadius;
+            const rawDist = Math.abs(regionX - originRegionX) + Math.abs(regionY - originRegionY);
+            const effectiveDist = Math.max(0, rawDist - radiusOffset);
+            return baseScale + effectiveDist * ENTROPY_CYCLE_SPEC.contractionSlopePerRegion;
+        }
+        const distanceFromOrigin = Math.abs(regionX) + Math.abs(regionY);
+        return ENTROPY_CYCLE_SPEC.initialBaseScale + distanceFromOrigin * ENTROPY_CYCLE_SPEC.contractionSlopePerRegion;
+    }
+
+    function computeRegionScaleFactor(regionX, regionY, state = {}) {
+        const regionSize = Number.isFinite(state && state.regionSize) && state.regionSize > 0
+            ? state.regionSize
+            : 600;
+        const decompressionOrigin = state && state.decompressionOrigin;
+        if (
+            state &&
+            state.decompressionMode &&
+            decompressionOrigin &&
+            typeof decompressionOrigin === 'object' &&
+            Number.isFinite(decompressionOrigin.x) &&
+            Number.isFinite(decompressionOrigin.y)
+        ) {
+            const originRegionX = Math.floor(decompressionOrigin.x / regionSize);
+            const originRegionY = Math.floor(decompressionOrigin.y / regionSize);
+            const originBaseScale = computeContractiveScaleForRegion(originRegionX, originRegionY, state);
+            const distanceToOrigin = Math.abs(regionX - originRegionX) + Math.abs(regionY - originRegionY);
+            return Math.max(
+                ENTROPY_CYCLE_SPEC.minDecompressionScale,
+                originBaseScale / (1.0 + distanceToOrigin * ENTROPY_CYCLE_SPEC.decompressionSlopePerRegion)
+            );
+        }
+        return computeContractiveScaleForRegion(regionX, regionY, state);
+    }
+
+    function createContractiveReversionState(params = {}) {
+        const playerX = Number.isFinite(params.playerX) ? params.playerX : 900;
+        const playerY = Number.isFinite(params.playerY) ? params.playerY : 900;
+        const regionSize = Number.isFinite(params.regionSize) && params.regionSize > 0 ? params.regionSize : 600;
+        const loadRadius = Number.isFinite(params.loadRadius) && params.loadRadius >= 0
+            ? Math.floor(params.loadRadius)
+            : ENTROPY_CYCLE_SPEC.defaultLoadRadius;
+
+        const landingRegionX = Math.floor(playerX / regionSize);
+        const landingRegionY = Math.floor(playerY / regionSize);
+
+        let landingScale;
+        if (Number.isFinite(params.existingSealedScale) && params.existingSealedScale >= ENTROPY_CYCLE_SPEC.minDecompressionScale) {
+            landingScale = params.existingSealedScale;
+        } else {
+            landingScale = computeRegionScaleFactor(landingRegionX, landingRegionY, {
+                regionSize,
+                decompressionMode: Boolean(params.decompressionMode),
+                decompressionOrigin: params.decompressionOrigin || null,
+                contractionOrigin: params.contractionOrigin || null,
+                contractionBaseScale: params.contractionBaseScale,
+                contractionRadiusOffset: params.contractionRadiusOffset,
+            });
+        }
+
+        return {
+            decompressionMode: false,
+            decompressionOrigin: null,
+            contractionOrigin: {
+                x: Number(playerX.toFixed(2)),
+                y: Number(playerY.toFixed(2)),
+            },
+            contractionBaseScale: Number(Math.max(ENTROPY_CYCLE_SPEC.minDecompressionScale, landingScale).toFixed(4)),
+            contractionRadiusOffset: loadRadius,
+        };
+    }
+
+    function resolvePostBlackTurboShipState(params = {}) {
+        const nextDir = params && params.nextColorCycleDirection;
+        let bluePlayerActive;
+        if (nextDir === 'to-blue' || nextDir === 'to-red') {
+            bluePlayerActive = nextDir === 'to-blue';
+        } else {
+            bluePlayerActive = !Boolean(params && params.preBlackTurboBlueActive);
+        }
+        return {
+            bluePlayerActive,
+            shipColorHex: bluePlayerActive ? '#16213e' : '#e94560',
+        };
+    }
+
     return {
         SHIP_EFFECTS_SPEC,
         SHIP_HULL_SPEC,
         EXO_BOOSTER_SPEC,
         EXO_SPAWN_SPEC,
+        ENTROPY_CYCLE_SPEC,
         computeShipLocalMove,
         computeDirectionalTrails,
         computeIdleHoverOffset,
@@ -1143,6 +1347,11 @@
         isPointClearForExoShip,
         segmentIntersectsExpandedBounds,
         isSegmentClearForExoPath,
+        isExoPointReachableFromPlayer,
         findAccessibleExoSpawnPoint,
+        computeContractiveScaleForRegion,
+        computeRegionScaleFactor,
+        createContractiveReversionState,
+        resolvePostBlackTurboShipState,
     };
 });

@@ -2280,4 +2280,45 @@ test('extraBases transformed from exo-ship persist across save, load, and game o
   ]);
 });
 
+test('reversible entropy origin/scale and red-to-blue color cycle persist across save, load, and game over', () => {
+  const existing = createInitialProfile('cycle_pilot', 'SEED-CYCLE');
+  const { world, savedRun } = buildSaveSnapshot(
+    {
+      exploredRegions: ['1,1', '2,1', '3,1', '4,1'],
+      decompressionMode: false,
+      decompressionOrigin: null,
+      contractionOrigin: { x: 12900.5, y: 900.25 },
+      contractionBaseScale: 1.75,
+      contractionRadiusOffset: 2,
+      colorCycleDirection: 'to-blue',
+      colorCycleAnchorCount: 40,
+      colorCycleStartRgb: { r: 233, g: 69, b: 96 },
+      bluePlayerActive: true,
+    },
+    existing.world,
+  );
+
+  assert.equal(world.decompressionMode, false);
+  assert.deepEqual(world.contractionOrigin, { x: 12900.5, y: 900.25 });
+  assert.equal(world.contractionBaseScale, 1.75);
+  assert.equal(world.contractionRadiusOffset, 2);
+  assert.equal(world.colorCycleDirection, 'to-blue');
+  assert.equal(world.colorCycleAnchorCount, 40);
+  assert.deepEqual(world.colorCycleStartRgb, { r: 233, g: 69, b: 96 });
+
+  const hydrated = buildHydratedLoadState({ ...existing, world, savedRun });
+  assert.deepEqual(hydrated.contractionOrigin, { x: 12900.5, y: 900.25 });
+  assert.equal(hydrated.contractionBaseScale, 1.75);
+  assert.equal(hydrated.contractionRadiusOffset, 2);
+  assert.equal(hydrated.colorCycleDirection, 'to-blue');
+  assert.equal(hydrated.colorCycleAnchorCount, 40);
+  assert.deepEqual(hydrated.colorCycleStartRgb, { r: 233, g: 69, b: 96 });
+
+  const afterDeath = buildGameOverWorldSave({ score: 9000 }, world);
+  assert.deepEqual(afterDeath.world.contractionOrigin, { x: 12900.5, y: 900.25 });
+  assert.equal(afterDeath.world.contractionBaseScale, 1.75);
+  assert.equal(afterDeath.world.colorCycleDirection, 'to-blue');
+  assert.equal(afterDeath.world.colorCycleAnchorCount, 40);
+});
+
 

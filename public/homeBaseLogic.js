@@ -353,6 +353,26 @@
         };
     }
 
+    function getNearestHomeBase(playerX, playerY, bases) {
+        if (!Array.isArray(bases) || bases.length === 0) return null;
+        const px = Number.isFinite(playerX) ? playerX : 0;
+        const py = Number.isFinite(playerY) ? playerY : 0;
+        let nearest = null;
+        let bestDistSq = Infinity;
+        for (let i = 0; i < bases.length; i++) {
+            const b = bases[i];
+            if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.y)) continue;
+            const dx = b.x - px;
+            const dy = b.y - py;
+            const distSq = dx * dx + dy * dy;
+            if (distSq < bestDistSq) {
+                bestDistSq = distSq;
+                nearest = b;
+            }
+        }
+        return nearest;
+    }
+
     return {
         HOME_BASE_SPEC,
         getHomeBaseVertices,
@@ -360,6 +380,7 @@
         stepHomeBaseRecharge,
         stepMultiHomeBaseRecharge,
         getAllHomeBases,
+        getNearestHomeBase,
         createTransformedBaseRecord,
         isPointClearOfSolidObstacles,
         ensureSafeHomeBaseInRegion11,

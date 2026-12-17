@@ -521,6 +521,25 @@ let minimapPlayerEl = null;      // div del indicador del jugador (se mueve a ma
 
         // Home Base markers (original + every base transformed from an exo-ship)
         const allBases = getAllActiveHomeBases();
+        const nearestBase = (typeof HOME_BASE_LOGIC !== 'undefined' && typeof HOME_BASE_LOGIC.getNearestHomeBase === 'function')
+            ? HOME_BASE_LOGIC.getNearestHomeBase(px, py, allBases)
+            : (function () {
+                let best = null;
+                let bestDistSq = Infinity;
+                for (let i = 0; i < allBases.length; i++) {
+                    const candidate = allBases[i];
+                    if (!candidate || !Number.isFinite(candidate.x) || !Number.isFinite(candidate.y)) continue;
+                    const dx = candidate.x - px;
+                    const dy = candidate.y - py;
+                    const dSq = dx * dx + dy * dy;
+                    if (dSq < bestDistSq) {
+                        bestDistSq = dSq;
+                        best = candidate;
+                    }
+                }
+                return best;
+            })();
+
         for (let bIdx = 0; bIdx < allBases.length; bIdx++) {
             const b = allBases[bIdx];
             const bx = MINIMAP_CENTER + (b.x - px) * MINIMAP_SCALE;
@@ -535,9 +554,15 @@ let minimapPlayerEl = null;      // div del indicador del jugador (se mueve a ma
                 ctx.fill();
                 ctx.fillStyle = '#ff1e38';
                 ctx.fillRect(bx - 0.75, by - 4.5, 1.5, 1.5);
-            } else if (bIdx === 0 || b === gameState.homeBase) {
-                const dx = bx - MINIMAP_CENTER;
-                const dy = by - MINIMAP_CENTER;
+            }
+        }
+
+        if (nearestBase) {
+            const nbx = MINIMAP_CENTER + (nearestBase.x - px) * MINIMAP_SCALE;
+            const nby = MINIMAP_CENTER + (nearestBase.y - py) * MINIMAP_SCALE;
+            if (nbx < 4 || nbx > MINIMAP_SIZE - 4 || nby < 4 || nby > MINIMAP_SIZE - 4) {
+                const dx = nbx - MINIMAP_CENTER;
+                const dy = nby - MINIMAP_CENTER;
                 const maxComp = Math.max(Math.abs(dx), Math.abs(dy), 1);
                 const halfSpan = MINIMAP_CENTER - 6;
                 const mx = MINIMAP_CENTER + (dx / maxComp) * halfSpan;
@@ -561,18 +586,50 @@ let minimapPlayerEl = null;      // div del indicador del jugador (se mueve a ma
             }
         }
 
-        // Exit Triangle
-        if (gameState.exitTriangle) {
+        // Exit Triangle (siempre visible en el minimapa, dentro o fijado al borde si está lejos)
+        if (gameState.exitTriangle && Number.isFinite(gameState.exitTriangle.x) && Number.isFinite(gameState.exitTriangle.y)) {
             const ex = MINIMAP_CENTER + (gameState.exitTriangle.x - px) * MINIMAP_SCALE;
             const ey = MINIMAP_CENTER + (gameState.exitTriangle.y - py) * MINIMAP_SCALE;
-            if (ex >= -5 && ex <= MINIMAP_SIZE + 5 && ey >= -5 && ey <= MINIMAP_SIZE + 5) {
-                ctx.fillStyle = '#ffffff';
+            if (ex >= 4 && ex <= MINIMAP_SIZE - 4 && ey >= 4 && ey <= MINIMAP_SIZE - 4) {
+                ctx.save();
+                ctx.translate(ex, ey);
+                ctx.fillStyle = '#0b1120';
+                ctx.strokeStyle = '#7dd3fc';
+                ctx.lineWidth = 1.4;
                 ctx.beginPath();
-                ctx.moveTo(ex, ey - 5);
-                ctx.lineTo(ex + 5, ey + 5);
-                ctx.lineTo(ex - 5, ey + 5);
+                ctx.moveTo(0, -5);
+                ctx.lineTo(4.6, 4.2);
+                ctx.lineTo(-4.6, 4.2);
                 ctx.closePath();
                 ctx.fill();
+                ctx.stroke();
+                ctx.restore();
+            } else {
+                const dx = ex - MINIMAP_CENTER;
+                const dy = ey - MINIMAP_CENTER;
+                const maxComp = Math.max(Math.abs(dx), Math.abs(dy), 1);
+                const halfSpan = MINIMAP_CENTER - 6;
+                const mx = MINIMAP_CENTER + (dx / maxComp) * halfSpan;
+                const my = MINIMAP_CENTER + (dy / maxComp) * halfSpan;
+                const ang = Math.atan2(dy, dx);
+                ctx.save();
+                ctx.translate(mx, my);
+                ctx.rotate(ang + Math.PI / 2);
+                ctx.fillStyle = '#0b1120';
+                ctx.strokeStyle = '#7dd3fc';
+                ctx.lineWidth = 1.4;
+                ctx.beginPath();
+                ctx.moveTo(0, -5);
+                ctx.lineTo(4.2, 3.6);
+                ctx.lineTo(-4.2, 3.6);
+                ctx.closePath();
+                ctx.fill();
+                ctx.stroke();
+                ctx.fillStyle = '#ffffff';
+                ctx.beginPath();
+                ctx.arc(0, -5, 1.3, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
             }
         }
     }
@@ -4603,6 +4660,7 @@ function endGame() {
     gameState.blackTurboTotalMs = 0;
     gameState.detachedExoShip = null;
     gameState.bluePlayerActive = false;
+    gameState.preBlackTurboBlueActive = false;
     gameState.blueEnemiesCount = 0;
     gameState.lastBlueAlertAt = 0;
     gameState.violetEnemiesCount = 0;
@@ -4692,48 +4750,87 @@ function toggleMinimap() {
 }
 
 function updateWorldColorBasedOnLevel() {
-    let uniqueRegionsExplored = gameState.exploredRegions.size;
-    let newLevel = Math.max(0, uniqueRegionsExplored - 1);
-    newLevel = Math.min(newLevel, COLOR_SYSTEM.MAX_LEVEL);
-    document.body.dataset.exploredCount = String(uniqueRegionsExplored);
-    document.body.dataset.level = String(newLevel);
-    
-    if (newLevel !== gameState.currentLevel) {
+    const uniqueRegionsExplored = gameState.exploredRegions instanceof Set ? gameState.exploredRegions.size : 1;
+    const maxLevel = (typeof COLOR_SYSTEM !== 'undefined' && Number.isFinite(COLOR_SYSTEM.MAX_LEVEL)) ? COLOR_SYSTEM.MAX_LEVEL : 32;
+    const cumulativeLevel = Math.min(maxLevel, Math.max(0, uniqueRegionsExplored - 1));
+    gameState.currentLevel = Math.max(Number(gameState.currentLevel || 0), cumulativeLevel);
+    if (gameState.currentLevel > (gameState.maxLevelReached || 0)) {
+        gameState.maxLevelReached = gameState.currentLevel;
+    }
+
+    const cycleInfo = (typeof COLOR_SYSTEM !== 'undefined' && typeof COLOR_SYSTEM.getCycleProgress === 'function')
+        ? COLOR_SYSTEM.getCycleProgress(gameState)
+        : {
+            direction: 'to-red',
+            stepsExplored: cumulativeLevel,
+            floorColor: (typeof COLOR_SYSTEM !== 'undefined' && typeof COLOR_SYSTEM.getColorForLevel === 'function')
+                ? COLOR_SYSTEM.getColorForLevel(cumulativeLevel)
+                : { r: 22, g: 33, b: 62 },
+        };
+
+    if (typeof document !== 'undefined' && document.body && document.body.dataset) {
+        document.body.dataset.exploredCount = String(uniqueRegionsExplored);
+        document.body.dataset.level = String(gameState.currentLevel);
+        document.body.dataset.colorCycleDirection = cycleInfo.direction;
+        document.body.dataset.colorCycleLevel = String(cycleInfo.stepsExplored);
+    }
+
+    const prevCycleLevel = Number.isFinite(gameState.colorCycleLevel)
+        ? gameState.colorCycleLevel
+        : Number(gameState.previousLevel || 0);
+    const shouldRefresh = cycleInfo.stepsExplored !== prevCycleLevel || Boolean(gameState._forceWorldColorRefresh);
+
+    if (shouldRefresh) {
         gameState.previousLevel = gameState.currentLevel;
-        gameState.currentLevel = newLevel;
-        
-        if (newLevel > gameState.maxLevelReached) {
-            gameState.maxLevelReached = newLevel;
+        gameState.previousColorCycleLevel = prevCycleLevel;
+        gameState.colorCycleLevel = cycleInfo.stepsExplored;
+        gameState._forceWorldColorRefresh = false;
+
+        if (typeof COLOR_SYSTEM !== 'undefined' && typeof COLOR_SYSTEM.updateVisualProgress === 'function') {
+            COLOR_SYSTEM.updateVisualProgress(gameState);
         }
-        
-        COLOR_SYSTEM.updateVisualProgress(newLevel);
-        
-        if (newLevel > gameState.previousLevel) {
+
+        if (cycleInfo.stepsExplored > prevCycleLevel) {
             // SONIDO: Nivel de exploración alcanzado
             if (window.SOUND_SYSTEM) SOUND_SYSTEM.play('level_up', 0.6, 1.0);
-            
-            const targetColor = COLOR_SYSTEM.getColorForLevel(newLevel);
-            COLOR_SYSTEM.applyColorTransition(targetColor);
-            updateGameContainerColor(targetColor);
-            updateExistingRegionBackgrounds();
+            if (typeof COLOR_SYSTEM !== 'undefined' && typeof COLOR_SYSTEM.applyColorTransition === 'function') {
+                COLOR_SYSTEM.applyColorTransition(cycleInfo.floorColor);
+            }
         }
+        updateGameContainerColor(cycleInfo.floorColor);
+        updateExistingRegionBackgrounds();
     }
 }
 
 function updateGameContainerColor(targetColor) {
-    if (!gameContainer) return;
+    if (
+        typeof gameContainer === 'undefined' ||
+        !gameContainer ||
+        !targetColor ||
+        typeof COLOR_SYSTEM === 'undefined' ||
+        !COLOR_SYSTEM ||
+        typeof COLOR_SYSTEM.rgbToString !== 'function'
+    ) return;
     const colorString = COLOR_SYSTEM.rgbToString(targetColor);
     gameContainer.style.backgroundColor = colorString;
     gameContainer.style.boxShadow = `0 0 40px rgba(${targetColor.r}, ${targetColor.g}, ${targetColor.b}, 0.3)`;
 }
 
 function updateExistingRegionBackgrounds() {
-    const currentLevel = gameState.currentLevel;
-    const targetColor = COLOR_SYSTEM.getColorForLevel(currentLevel);
+    if (
+        !gameState ||
+        !Array.isArray(gameState.regionBackgrounds) ||
+        typeof COLOR_SYSTEM === 'undefined' ||
+        !COLOR_SYSTEM ||
+        typeof COLOR_SYSTEM.rgbToString !== 'function'
+    ) return;
+    const targetColor = (typeof COLOR_SYSTEM.getFloorColorForState === 'function')
+        ? COLOR_SYSTEM.getFloorColorForState(gameState)
+        : COLOR_SYSTEM.getColorForLevel(gameState.currentLevel);
     const colorString = COLOR_SYSTEM.rgbToString(targetColor);
     
     gameState.regionBackgrounds.forEach(bg => {
-        if (bg.element && worldContainer.contains(bg.element)) {
+        if (bg && bg.element && typeof worldContainer !== 'undefined' && worldContainer && worldContainer.contains(bg.element)) {
             bg.element.style.backgroundColor = colorString;
         }
     });
@@ -4884,7 +4981,7 @@ function detectIsolation() {
                 queue.push([nextX, nextY]);
 
                 const distSq = (nextX - startX) ** 2 + (nextY - startY) ** 2;
-                const clearRadius = exoLogic && exoLogic.EXO_SPAWN_SPEC ? exoLogic.EXO_SPAWN_SPEC.exoClearancePx : 14;
+                const clearRadius = exoLogic && exoLogic.EXO_SPAWN_SPEC ? exoLogic.EXO_SPAWN_SPEC.exoClearancePx : 16;
                 const clearOfBlack = !exoLogic || exoLogic.isPointClearForExoShip(nextX, nextY, nearbyObs, clearRadius, {
                     includeBlack: true,
                     includeDestructible: false,
@@ -4916,26 +5013,53 @@ function detectIsolation() {
     }
 }
 
+function ensureNeighborRegionsLoadedForExo(worldX, worldY) {
+    if (typeof loadRegion !== 'function' || typeof getRegionFromWorldCoords !== 'function') return;
+    if (!Number.isFinite(worldX) || !Number.isFinite(worldY)) return;
+    const px = Number.isFinite(gameState.playerX) ? gameState.playerX : worldX;
+    const py = Number.isFinite(gameState.playerY) ? gameState.playerY : worldY;
+    const playerReg = getRegionFromWorldCoords(px, py);
+    const targetReg = getRegionFromWorldCoords(worldX, worldY);
+    const unloadDist = typeof REGION_UNLOAD_DISTANCE === 'number' ? REGION_UNLOAD_DISTANCE : 4;
+    for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+            const rx = targetReg.x + dx;
+            const ry = targetReg.y + dy;
+            if (Math.abs(rx - playerReg.x) <= unloadDist && Math.abs(ry - playerReg.y) <= unloadDist) {
+                loadRegion(rx, ry);
+            }
+        }
+    }
+}
+
 function resolveAccessibleExoPosition(targetPoint) {
     const px = Number.isFinite(gameState.playerX) ? gameState.playerX : 0;
     const py = Number.isFinite(gameState.playerY) ? gameState.playerY : 0;
     const desired = targetPoint && Number.isFinite(targetPoint.x) && Number.isFinite(targetPoint.y)
         ? targetPoint
         : { x: px, y: py };
+
+    // Garantizar que las regiones vecinas al punto candidato estén cargadas antes de resolver
+    // para capturar bloques negros gigantes que sobresalen desde bordes de región en escalas altas
+    ensureNeighborRegionsLoadedForExo(desired.x, desired.y);
+
     const obstacles = Array.isArray(gameState.obstacles) ? gameState.obstacles : [];
     const loadedBounds = getLoadedRegionWorldBounds();
     const exoLogic = typeof SHIP_EFFECTS_LOGIC !== 'undefined' ? SHIP_EFFECTS_LOGIC : null;
 
     if (exoLogic && typeof exoLogic.findAccessibleExoSpawnPoint === 'function') {
+        const spec = exoLogic.EXO_SPAWN_SPEC || {};
         return exoLogic.findAccessibleExoSpawnPoint({
             playerX: px,
             playerY: py,
             targetPoint: desired,
             obstacles,
             bounds: loadedBounds,
-            clearance: 14,
+            clearance: Number.isFinite(spec.exoClearancePx) ? spec.exoClearancePx : 16,
+            minBlackClearance: Number.isFinite(spec.minBlackClearancePx) ? spec.minBlackClearancePx : 14,
             playerRadius: typeof PLAYER_COLLISION_RADIUS === 'number' ? PLAYER_COLLISION_RADIUS : 8,
             stepPx: 20,
+            maxNodes: Number.isFinite(spec.maxSearchNodes) ? spec.maxSearchNodes : 15000,
         });
     }
 
@@ -4944,29 +5068,57 @@ function resolveAccessibleExoPosition(targetPoint) {
 
 function ensureActiveExitTriangleAccessible() {
     if (typeof gameState === 'undefined' || !gameState || !gameState.exitTriangle) return;
-    const et = gameState.exitTriangle;
-    const exoLogic = typeof SHIP_EFFECTS_LOGIC !== 'undefined' ? SHIP_EFFECTS_LOGIC : null;
-    if (!exoLogic || typeof exoLogic.isPointClearForExoShip !== 'function') return;
+    if (ensureActiveExitTriangleAccessible._running) return;
+    ensureActiveExitTriangleAccessible._running = true;
+    try {
+        const et = gameState.exitTriangle;
+        const exoLogic = typeof SHIP_EFFECTS_LOGIC !== 'undefined' ? SHIP_EFFECTS_LOGIC : null;
+        if (!exoLogic || typeof exoLogic.isPointClearForExoShip !== 'function') return;
 
-    const obstacles = Array.isArray(gameState.obstacles) ? gameState.obstacles : [];
-    const pad = typeof PLAYER_COLLISION_RADIUS === 'number' ? PLAYER_COLLISION_RADIUS : 8;
-    const clearOfBlack = exoLogic.isPointClearForExoShip(et.x, et.y, obstacles, pad, {
-        includeBlack: true,
-        includeDestructible: false,
-    });
-    if (clearOfBlack) return;
+        ensureNeighborRegionsLoadedForExo(et.x, et.y);
 
-    const relocated = resolveAccessibleExoPosition({ x: et.x, y: et.y });
-    if (!relocated) {
-        cleanupExitTriangle();
-        return;
-    }
+        const obstacles = Array.isArray(gameState.obstacles) ? gameState.obstacles : [];
+        const spec = exoLogic.EXO_SPAWN_SPEC || {};
+        const minClear = Number.isFinite(spec.minBlackClearancePx) ? spec.minBlackClearancePx : 14;
+        const pad = typeof PLAYER_COLLISION_RADIUS === 'number' ? PLAYER_COLLISION_RADIUS : 8;
+        const clearOfBlack = exoLogic.isPointClearForExoShip(et.x, et.y, obstacles, minClear, {
+            includeBlack: true,
+            includeDestructible: false,
+        });
+        const reachable = typeof exoLogic.isExoPointReachableFromPlayer !== 'function' || exoLogic.isExoPointReachableFromPlayer({
+            playerX: gameState.playerX,
+            playerY: gameState.playerY,
+            targetX: et.x,
+            targetY: et.y,
+            obstacles,
+            bounds: getLoadedRegionWorldBounds(),
+            clearance: minClear,
+            playerRadius: pad,
+            stepPx: 20,
+            maxNodes: Number.isFinite(spec.maxSearchNodes) ? spec.maxSearchNodes : 15000,
+        });
+        if (clearOfBlack && reachable) return;
 
-    et.x = relocated.x;
-    et.y = relocated.y;
-    if (et.element && et.element.style) {
-        et.element.style.left = `${et.x - 12}px`;
-        et.element.style.top = `${et.y - 12}px`;
+        const relocated = resolveAccessibleExoPosition({ x: et.x, y: et.y });
+        if (!relocated) {
+            cleanupExitTriangle();
+            return;
+        }
+
+        et.x = relocated.x;
+        et.y = relocated.y;
+        if (et.element && et.element.style) {
+            et.element.style.left = `${et.x - 12}px`;
+            et.element.style.top = `${et.y - 12}px`;
+        }
+        if (typeof minimapLastUpdate === 'number') {
+            minimapLastUpdate = 0;
+        }
+        if (typeof updateMinimapCached === 'function') {
+            updateMinimapCached();
+        }
+    } finally {
+        ensureActiveExitTriangleAccessible._running = false;
     }
 }
 
@@ -4980,6 +5132,12 @@ function cleanupExitTriangle() {
         try { et.element.remove(); } catch (_) {}
     }
     gameState.exitTriangle = null;
+    if (typeof minimapLastUpdate === 'number') {
+        minimapLastUpdate = 0;
+    }
+    if (typeof updateMinimapCached === 'function') {
+        updateMinimapCached();
+    }
 }
 
 function triggerBubbleEvent(targetPoint) {
@@ -4989,10 +5147,30 @@ function triggerBubbleEvent(targetPoint) {
 
     // Verificación estricta de accesibilidad: solo coloca la exonave en una celda
     // libre de bloques negros y alcanzable desde la nave del jugador.
-    const finalTarget = resolveAccessibleExoPosition(targetPoint);
+    let finalTarget = resolveAccessibleExoPosition(targetPoint);
     if (!finalTarget) {
         console.warn("triggerBubbleEvent: sin posición libre alcanzable para la exonave; abortando spawn.");
         return;
+    }
+
+    // Reconfirmar tras haber precargado regiones vecinas al destino
+    ensureNeighborRegionsLoadedForExo(finalTarget.x, finalTarget.y);
+    const exoLogic = typeof SHIP_EFFECTS_LOGIC !== 'undefined' ? SHIP_EFFECTS_LOGIC : null;
+    const spec = exoLogic && exoLogic.EXO_SPAWN_SPEC ? exoLogic.EXO_SPAWN_SPEC : null;
+    const minClear = spec && Number.isFinite(spec.minBlackClearancePx) ? spec.minBlackClearancePx : 14;
+    if (
+        exoLogic &&
+        typeof exoLogic.isPointClearForExoShip === 'function' &&
+        !exoLogic.isPointClearForExoShip(finalTarget.x, finalTarget.y, gameState.obstacles || [], minClear, {
+            includeBlack: true,
+            includeDestructible: false,
+        })
+    ) {
+        finalTarget = resolveAccessibleExoPosition(finalTarget);
+        if (!finalTarget) {
+            console.warn("triggerBubbleEvent: posición obstruida por región vecina; abortando spawn.");
+            return;
+        }
     }
 
     const launchAngle = (targetPoint && Number.isFinite(targetPoint.angle))
@@ -5037,6 +5215,13 @@ function triggerBubbleEvent(targetPoint) {
     exitTriangle.element = element;
     
     gameState.exitTriangle = exitTriangle;
+
+    if (typeof minimapLastUpdate === 'number') {
+        minimapLastUpdate = 0;
+    }
+    if (typeof updateMinimapCached === 'function') {
+        updateMinimapCached();
+    }
     
     // T4: Sonido tipo radar (loop + volumen variable)
     if (window.SOUND_SYSTEM) {
@@ -5227,7 +5412,41 @@ function finishBlackTurbo() {
 
     if (!wasBlackTurbo) return;
 
-    gameState.bluePlayerActive = true;
+    // Invertir el ciclo cromático global del suelo y barra de exploración (Azul <-> Rojo)
+    let nextColorCycleDir = null;
+    if (typeof COLOR_SYSTEM !== 'undefined' && COLOR_SYSTEM && typeof COLOR_SYSTEM.advanceCycleOnBlackTurboFinish === 'function') {
+        const nextCycle = COLOR_SYSTEM.advanceCycleOnBlackTurboFinish(gameState);
+        nextColorCycleDir = nextCycle.colorCycleDirection;
+        gameState.colorCycleDirection = nextCycle.colorCycleDirection;
+        gameState.colorCycleAnchorCount = nextCycle.colorCycleAnchorCount;
+        gameState.colorCycleStartRgb = nextCycle.colorCycleStartRgb;
+        gameState.colorCycleLevel = 0;
+        gameState.previousColorCycleLevel = 0;
+        gameState._forceWorldColorRefresh = true;
+    }
+
+    // Alternar color de nave al terminar cada Turbo Negro:
+    // 1er Turbo Negro (piso va rojo->azul) => Nave Azul;
+    // 2do Turbo Negro (piso vuelve azul->rojo) => Nave Roja (#e94560 inicial), y así sucesivamente.
+    const shipReleaseState = (
+        typeof SHIP_EFFECTS_LOGIC !== 'undefined' &&
+        SHIP_EFFECTS_LOGIC &&
+        typeof SHIP_EFFECTS_LOGIC.resolvePostBlackTurboShipState === 'function'
+    )
+        ? SHIP_EFFECTS_LOGIC.resolvePostBlackTurboShipState({
+            nextColorCycleDirection: nextColorCycleDir,
+            preBlackTurboBlueActive: gameState.preBlackTurboBlueActive,
+        })
+        : {
+            bluePlayerActive: (nextColorCycleDir === 'to-blue' || nextColorCycleDir === 'to-red')
+                ? (nextColorCycleDir === 'to-blue')
+                : !Boolean(gameState.preBlackTurboBlueActive),
+            shipColorHex: '#16213e',
+        };
+    const nextBlueActive = Boolean(shipReleaseState.bluePlayerActive);
+    gameState.bluePlayerActive = nextBlueActive;
+    gameState.preBlackTurboBlueActive = false;
+
     gameState.turboRequested = false;
     gameState.turboRunning = false;
     gameState.turboActive = false;
@@ -5287,7 +5506,7 @@ function finishBlackTurbo() {
             maxLife: 1.8
         };
 
-    // Separación física inmediata de la nave azul hacia adelante al liberarse
+    // Separación física inmediata de la nave hacia adelante al liberarse
     const releaseCheck = checkPlayerCollisionAtPosition(aheadX, aheadY, gameState.playerX, gameState.playerY);
     gameState.playerX = releaseCheck.collided ? releaseCheck.safeX : aheadX;
     gameState.playerY = releaseCheck.collided ? releaseCheck.safeY : aheadY;
@@ -5296,9 +5515,47 @@ function finishBlackTurbo() {
 
     const playerEl = typeof document !== 'undefined' ? document.getElementById('player') : null;
     if (playerEl) {
-        playerEl.style.borderBottomColor = '#16213e';
         playerEl.classList.remove('black-turbo', 'turbo-active');
-        playerEl.classList.add('blue-player');
+        if (nextBlueActive) {
+            playerEl.style.borderBottomColor = '#16213e';
+            playerEl.classList.add('blue-player');
+        } else {
+            playerEl.style.borderBottomColor = '#e94560';
+            playerEl.classList.remove('blue-player');
+        }
+    }
+
+    // Invertir entropía nuevamente a modo contractivo para futuras regiones nuevas (sin alterar regiones ya selladas)
+    const landingRegionX = Math.floor(gameState.playerX / (typeof REGION_WIDTH === 'number' ? REGION_WIDTH : 600));
+    const landingRegionY = Math.floor(gameState.playerY / (typeof REGION_HEIGHT === 'number' ? REGION_HEIGHT : 600));
+    const landingRegionKey = `${landingRegionX},${landingRegionY}`;
+    const existingLandingScale = (typeof regionState !== 'undefined' && regionState && regionState.regionScales && typeof regionState.regionScales.get === 'function')
+        ? regionState.regionScales.get(landingRegionKey)
+        : undefined;
+    if (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC && typeof SHIP_EFFECTS_LOGIC.createContractiveReversionState === 'function') {
+        const revertedEntropy = SHIP_EFFECTS_LOGIC.createContractiveReversionState({
+            playerX: gameState.playerX,
+            playerY: gameState.playerY,
+            decompressionMode: gameState.decompressionMode,
+            decompressionOrigin: gameState.decompressionOrigin || null,
+            contractionOrigin: gameState.contractionOrigin || null,
+            contractionBaseScale: gameState.contractionBaseScale,
+            contractionRadiusOffset: gameState.contractionRadiusOffset,
+            existingSealedScale: existingLandingScale,
+            regionSize: typeof REGION_WIDTH === 'number' ? REGION_WIDTH : 600,
+            loadRadius: typeof LOAD_RADIUS === 'number' ? LOAD_RADIUS : 2,
+        });
+        gameState.decompressionMode = revertedEntropy.decompressionMode;
+        gameState.decompressionOrigin = revertedEntropy.decompressionOrigin;
+        gameState.contractionOrigin = revertedEntropy.contractionOrigin;
+        gameState.contractionBaseScale = revertedEntropy.contractionBaseScale;
+        gameState.contractionRadiusOffset = revertedEntropy.contractionRadiusOffset;
+    } else {
+        gameState.decompressionMode = false;
+        gameState.decompressionOrigin = null;
+        gameState.contractionOrigin = { x: gameState.playerX, y: gameState.playerY };
+        gameState.contractionBaseScale = Number.isFinite(existingLandingScale) ? existingLandingScale : 1.0;
+        gameState.contractionRadiusOffset = 2;
     }
 
     // Sensación completa de comienzo de nivel al abrirse el nuevo sector y desplegar la base
@@ -5308,12 +5565,31 @@ function finishBlackTurbo() {
     if (typeof updateWorldColorBasedOnLevel === 'function') {
         updateWorldColorBasedOnLevel();
     }
-    if (typeof COLOR_SYSTEM !== 'undefined' && COLOR_SYSTEM && typeof COLOR_SYSTEM.getColorForLevel === 'function') {
-        COLOR_SYSTEM.applyColorTransition(COLOR_SYSTEM.getColorForLevel(gameState.currentLevel || 0));
+    if (typeof COLOR_SYSTEM !== 'undefined' && COLOR_SYSTEM) {
+        if (typeof COLOR_SYSTEM.updateVisualProgress === 'function') {
+            COLOR_SYSTEM.updateVisualProgress(gameState);
+        }
+        const cycleFloor = typeof COLOR_SYSTEM.getFloorColorForState === 'function'
+            ? COLOR_SYSTEM.getFloorColorForState(gameState)
+            : COLOR_SYSTEM.getColorForLevel(gameState.currentLevel || 0);
+        if (typeof updateGameContainerColor === 'function') {
+            updateGameContainerColor(cycleFloor);
+        }
+        if (typeof updateExistingRegionBackgrounds === 'function') {
+            updateExistingRegionBackgrounds();
+        }
+        if (typeof COLOR_SYSTEM.applyColorTransition === 'function') {
+            COLOR_SYSTEM.applyColorTransition(cycleFloor);
+        }
     }
-    emitWorldAnnouncement('¡NUEVO SECTOR! · DESPLEGANDO BASE', gameState.playerX, gameState.playerY, '#93c5fd');
+    emitWorldAnnouncement(
+        '¡NUEVO SECTOR! · DESPLEGANDO BASE',
+        gameState.playerX,
+        gameState.playerY,
+        nextBlueActive ? '#93c5fd' : '#fda4af'
+    );
 
-    if (typeof ensureBlueEnemiesPack === 'function') {
+    if (nextBlueActive && typeof ensureBlueEnemiesPack === 'function') {
         ensureBlueEnemiesPack();
     }
     if (typeof updateDynamicLoading === 'function') {
@@ -5368,6 +5644,7 @@ function startBlackTurbo(launchAngle) {
     }
 
     const durationMs = getBlackTurboSoundDurationMs();
+    gameState.preBlackTurboBlueActive = Boolean(gameState.bluePlayerActive);
     gameState.blackTurboActive = true;
     gameState.bluePlayerActive = false;
     gameState.blackTurboTotalMs = durationMs;

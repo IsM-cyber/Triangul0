@@ -163,22 +163,22 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       duration: 'Según turbo_on (~86.1 s)',
       trigger: 'Recoger exitTriangle',
     },
-    special: 'Duración exacta ligada a turbo_on (sin loop; pausa/reanuda en el offset exacto y finaliza por onEnded). Pulveriza bloques negros y ladrillos (barrido continuo), aniquila cualquier bestia (incl. Verde sin desaparecer), libera agarre de tentáculos, suprime Evento Especial y activa Modo Descompresión. Al terminar, suelta la nave hacia adelante con breve invulnerabilidad mientras la exonave frena (1.8 s), gira hacia arriba, eyecta propulsores negros y se cristaliza en una nueva Base Permanente de Recarga.',
+    special: 'Duración exacta ligada a turbo_on (sin loop; pausa/reanuda en el offset exacto y finaliza por onEnded). Pulveriza bloques negros y ladrillos (barrido continuo), aniquila cualquier bestia (incl. Verde sin desaparecer), libera agarre de tentáculos, suprime Evento Especial y activa Modo Descompresión. Al terminar, suelta la nave hacia adelante con breve invulnerabilidad, reinvierte la entropía de regiones nuevas a modo contractivo (sin tocar zonas ya exploradas), invierte el suelo global y la barra de exploración (Azul ↔ Rojo) e intercambia también el color de la nave en cada ciclo: al finalizar el 1º pasa a Nave Azul (piso rojo→azul), al finalizar el 2º vuelve al Rojo inicial (#e94560, piso azul→rojo) y así alternadamente, mientras cristaliza la exonave en una nueva Base Permanente.',
   },
   {
     id: 'state_blue_player',
     category: 'states',
-    name: 'Jugador Azul',
-    subtitle: 'Post-Turbo Negro (#16213e)',
+    name: 'Alternancia de Nave (Azul ↔ Roja)',
+    subtitle: 'Tras Turbo Negro impar/par (#16213e ↔ #e94560)',
     accentHex: '#1d4ed8',
     metrics: {
       hitbox: '8 px',
-      speed: '100% en zonas azules',
-      defense: 'Inmune a isSlow',
-      duration: 'Hasta morir',
-      trigger: 'Al finalizar Turbo Negro (onEnded)',
+      speed: '100% en zonas azules (Azul) · normal (Roja)',
+      defense: 'Inmune a isSlow solo en fase Azul',
+      duration: 'Hasta el próximo Turbo Negro o Game Over',
+      trigger: 'Al finalizar cada Turbo Negro (resolvePostBlackTurboShipState)',
     },
-    special: 'Anula la ralentización de zonas azules (isSlow), desbloquea la manada de hasta 10 bestiAzul y comienza junto a la exonave recién transformada en nueva base de recarga.',
+    special: 'En Turbo Negro impar (1º, 3º…, suelo yendo a azul) activa Nave Azul (#16213e): anula zonas azules (isSlow) y habilita manada de hasta 10 bestiAzul. En Turbo Negro par (2º, 4º…, suelo volviendo hacia rojo) devuelve la nave al color Rojo inicial (#e94560), restablece efecto de zonas azules y detiene nuevos spawns de bestiAzul.',
   },
   {
     id: 'state_slowed',
@@ -676,7 +676,7 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       health: '1.03 HP/s (pulso baliza)',
       solid: 'No (zona de recarga)',
     },
-    special: 'Plataforma blanco-titanio texturizada (bahía triangular rebajada, grano cepillado, conductos radiales y núcleo receptor central) manteniendo intactas las 3 balizas rojas lentas (0.0065 rad/ms) en sus vértices +1px y el indicador direccional en el minimapa (apunta a la base más cercana). Al centrarse (r <= 9 px) en la base (1,1) o en cualquier base creada por exonave (`extraBases`, persistida en guardado manual y Game Over), recarga energía con partículas rojas y audio recargaEnergetica de prioridad alta (vol. 1.15).',
+    special: 'Plataforma blanco-titanio texturizada (bahía triangular rebajada, grano cepillado, conductos radiales y núcleo receptor central) manteniendo intactas las 3 balizas rojas lentas (0.0065 rad/ms) en sus vértices +1px y el indicador direccional en el minimapa (apunta a la base más cercana vía getNearestHomeBase cuando queda fuera de rango, mientras la exonave activa también se señala en el borde con contorno celeste). Al centrarse (r <= 9 px) en la base (1,1) o en cualquier base creada por exonave (`extraBases`, persistida en guardado manual y Game Over), recarga energía con partículas rojas y audio recargaEnergetica de prioridad alta (vol. 1.15).',
   },
 ];
 
@@ -919,11 +919,11 @@ export const MATRICES: MatrixDefinition[] = [
       { rowId: 'sub_event', colId: 'sc_beast', label: 'Fusión + Fucsia', shortValue: 'Une naranjas + 1 fucsia', tone: 'control', detail: 'Atrae naranjas activas al jugador y añade una fucsia.' },
       { rowId: 'sub_event', colId: 'sc_player', label: 'Bloqueado en T.Negro', shortValue: 'Suprimido', tone: 'bypass', detail: 'No dispara durante Turbo Negro.' },
 
-      { rowId: 'sub_isol', colId: 'sc_brick', label: 'Mide cierre y despeje', shortValue: 'Bloques + ladrillos', tone: 'control', detail: 'El BFS anti-túnel verifica segmentos contra bloques negros (r=8 px) y findAccessibleExoSpawnPoint prioriza puntos alejados de bloques negros y ladrillos.' },
+      { rowId: 'sub_isol', colId: 'sc_brick', label: 'Mide cierre y despeje ≥14 px', shortValue: 'Precarga vecina + ≥14 px', tone: 'control', detail: 'El BFS anti-túnel verifica segmentos contra bloques negros (r=8 px). Antes de fijar o revalidar cualquier exonave (incl. 2ª+ en escalas contractivas), precarga las regiones vecinas ±1 (ensureNeighborRegionsLoadedForExo), exige al menos 14–16 px libres respecto a cualquier bloque negro y revalida alcanzabilidad cada 400 ms.' },
       { rowId: 'sub_isol', colId: 'sc_slow', label: 'Preferencia suave', shortValue: 'Nunca empuja a negro', tone: 'control', detail: 'Se evita zona azul si hay piso despejado, pero jamás empuja ni falla sobre un bloque negro.' },
       { rowId: 'sub_isol', colId: 'sc_corpse', label: 'No afecta', shortValue: '—', tone: 'neutral', detail: 'El BFS no bloquea nodos por manchas o cadáveres.' },
-      { rowId: 'sub_isol', colId: 'sc_beast', label: 'Cadena a Azules + Base', shortValue: 'Turbo Negro → Azul + Base', tone: 'lethal', detail: 'Turbo Negro (según turbo_on) → Jugador Azul → Spawn de 10 bestiAzul + Descompresión + Exonave convertida en Nueva Base.' },
-      { rowId: 'sub_isol', colId: 'sc_player', label: 'Exonave accesible → Base', shortValue: 'Alcance BFS + Base', tone: 'bypass', detail: 'Coloca la exonave solo en celdas alcanzables y libres de bloques negros (aborta si no existe hueco); al terminar Turbo Negro libera la nave azul y se convierte en Base Permanente.' },
+      { rowId: 'sub_isol', colId: 'sc_beast', label: 'Cadena a Azul/Rojo + Base', shortValue: 'Turbo Negro → Azul↔Rojo + Base', tone: 'lethal', detail: 'Turbo Negro (según turbo_on) → Alterna Nave (Azul en 1º/impar con spawn de 10 bestiAzul, vuelve a Roja inicial #e94560 en 2º/par) + Descompresión reversible + Exonave convertida en Nueva Base.' },
+      { rowId: 'sub_isol', colId: 'sc_player', label: 'Exonave visible & Alternancia', shortValue: 'Alcance BFS + Color ↔', tone: 'bypass', detail: 'Coloca la exonave solo en celdas alcanzables con ≥14 px libres de bloques negros y la marca siempre en el minimapa. Al terminar Turbo Negro alterna el color del suelo y la nave en sentidos opuestos (piso azul→rojo con Nave Roja #e94560; piso rojo→azul con Nave Azul #16213e) y funda Base Permanente.' },
 
       { rowId: 'sub_home', colId: 'sc_brick', label: 'Migración (1,1) + Extras', shortValue: 'Base (1,1) + extraBases', tone: 'neutral', detail: 'Base inicial en punto libre de (1,1) más cualquier base extra de exonave guardada en world.extraBases (persiste incluso tras Game Over).' },
       { rowId: 'sub_home', colId: 'sc_slow', label: 'Independiente', shortValue: 'No afecta recarga', tone: 'neutral', detail: 'No altera el ritmo de parpadeo ni de recuperación.' },
@@ -1028,5 +1028,5 @@ export const WORLD_RULES_SUMMARY = [
   { label: 'Bases de Recarga (1,1 + Exonaves)', value: 'r ≤ 9 px · 1.03 HP/s', note: 'Gemelo blanco +1px, 3 balizas lentas, partículas rojas, audio prio 2 (vol. 1.15) y persistencia de bases creadas por exonave.' },
   { label: 'Alineación Punta / Fogonazos', value: '600 × 600 · +8 px', note: 'content-box exacto, rotación sin transición y followPlayer en 7 armas.' },
   { label: 'Nave, Casco y Propulsión', value: 'Fuselaje + alas + cabina celeste', note: 'Degradé central de fuselaje, triángulos rectos planos laterales y cabina celeste; flotación ±0.68×0.76 px y audio prio 0 (0.725 → 1.09) con ducking ×0.22.' },
-  { label: 'Progresión Cromática', value: 'Nivel 0 → 32', note: 'Interpolación #16213e → #e94560 por regiones exploradas.' },
+  { label: 'Progresión Cromática y Entropía', value: 'Ciclo #16213e ↔ #e94560', note: '0→32 azul inicial → rojo global; Turbo Negro descomprime y al terminar reinvierte a contractiva (solo regiones nuevas) devolviendo suelo y barra del rojo al azul inicial en 32 regiones.' },
 ];
