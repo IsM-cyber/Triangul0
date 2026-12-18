@@ -98,6 +98,9 @@
             clearTimeout(window.gameState.blackTurboTimer);
             window.gameState.blackTurboTimer = null;
         }
+        if (typeof clearPendingShipDestruction === 'function') {
+            clearPendingShipDestruction();
+        }
         if (typeof cleanupExitTriangle === 'function') {
             cleanupExitTriangle();
         }
@@ -1117,6 +1120,9 @@
         if (gameState.cooldownTimer) {
             clearTimeout(gameState.cooldownTimer);
             gameState.cooldownTimer = null;
+        }
+        if (typeof clearPendingShipDestruction === 'function') {
+            clearPendingShipDestruction();
         }
         if (typeof cleanupExitTriangle === 'function') {
             cleanupExitTriangle();

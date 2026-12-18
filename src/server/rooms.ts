@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type http from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
+import { isOriginAllowed, parseAllowedOrigins } from './cors.ts';
 import {
   MAX_ROOM_PLAYERS,
   applyServerEnemyDamage,
@@ -78,6 +79,7 @@ interface RoomRecord {
   colorCycleAnchorCount: number;
   players: Map<string, InternalRoomPlayer>;
   snapshotTimer: ReturnType<typeof setInterval> | null;
+  lastSnapshotSentAt: number;
   createdAt: number;
   lastActivityAt: number;
 }
@@ -215,6 +217,7 @@ export class RoomManager {
           : 1,
       players: new Map(),
       snapshotTimer: null,
+      lastSnapshotSentAt: 0,
       createdAt: now,
       lastActivityAt: now,
     };
@@ -285,10 +288,15 @@ export class RoomManager {
         }
         return;
       }
+      const now = Date.now();
+      if (room.lastSnapshotSentAt > 0 && now - room.lastSnapshotSentAt < SNAPSHOT_INTERVAL_MS * 0.85) {
+        return;
+      }
+      room.lastSnapshotSentAt = now;
       const snapshotPayload = {
         type: 'room:snapshot',
         roomCode: room.code,
-        serverTime: Date.now(),
+        serverTime: now,
         players: connectedPlayers.map(serializePlayerSnapshot),
       };
       for (const player of connectedPlayers) {
@@ -477,6 +485,24 @@ export class RoomManager {
           : sanitized;
         player.lastSeq = Math.max(player.lastSeq, sanitized.seq);
         player.state = sanitized;
+
+        // Reenvío inmediato al resto de la sala para eliminar latencia y tirones del timer
+        const nowSnap = Date.now();
+        const connectedPlayers = Array.from(room.players.values()).filter((p) => p.connected);
+        if (connectedPlayers.length > 1) {
+          room.lastSnapshotSentAt = nowSnap;
+          const instantSnapshot = {
+            type: 'room:snapshot',
+            roomCode: room.code,
+            serverTime: nowSnap,
+            players: connectedPlayers.map(serializePlayerSnapshot),
+          };
+          for (const other of connectedPlayers) {
+            if (other.id !== player.id) {
+              sendJson(other.socket, instantSnapshot);
+            }
+          }
+        }
 
         if (wasAlive && nowDead) {
           const wreck = createShipWreckRecord(wreckState, player.color);
@@ -851,6 +877,13 @@ export function attachRoomWebSocketServer(
   httpServer.on('upgrade', (req, socket, head) => {
     const reqUrl = new URL(req.url || '/', 'http://localhost');
     if (reqUrl.pathname !== '/ws/room') {
+      return;
+    }
+
+    const allowedOrigins = parseAllowedOrigins(process.env.ALLOWED_ORIGINS);
+    if (allowedOrigins.length > 0 && !isOriginAllowed(req.headers.origin, allowedOrigins)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
       return;
     }
 

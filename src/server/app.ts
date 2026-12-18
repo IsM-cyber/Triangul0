@@ -9,6 +9,7 @@ import {
   validateUsername,
 } from '../shared/saveRules.ts';
 import { hashPassword, signAuthToken, verifyAuthToken, verifyPassword } from './auth.ts';
+import { parseAllowedOrigins, resolveCorsOriginHeader } from './cors.ts';
 import { normalizeRoomCode } from '../shared/roomRules.ts';
 import { RoomManager } from './rooms.ts';
 import {
@@ -162,6 +163,30 @@ export function createApiApp(roomManager: RoomManager = new RoomManager()): expr
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
+
+  const allowedOrigins = parseAllowedOrigins(process.env.ALLOWED_ORIGINS);
+  const applyRoomCors = (req: Request, res: Response, next: NextFunction): void => {
+    const allowOrigin = resolveCorsOriginHeader(req.get('origin'), allowedOrigins);
+    if (allowOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', allowOrigin);
+      if (allowOrigin !== '*') {
+        res.setHeader('Vary', 'Origin');
+      }
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Access-Control-Max-Age', '86400');
+    } else if (allowedOrigins.length > 0 && req.get('origin')) {
+      res.status(403).json({ ok: false, error: 'Origen no autorizado.' });
+      return;
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  };
+
+  app.use(['/api/health', '/api/rooms'], applyRoomCors);
 
   app.get('/api/health', (_req, res) => {
     try {

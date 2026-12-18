@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: triangul0-mp-server
+    runtime: node
+    plan: free
+    region: ohio
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: NODE_ENV=production npx tsx server.ts
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 22.14.0
+      - key: NODE_ENV
+        value: production
+      # Opcional: restringe el acceso a tus dominios de Vercel (ej: https://tu-app.vercel.app,https://*.vercel.app)
+      - key: ALLOWED_ORIGINS
+        sync: false

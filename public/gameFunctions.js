@@ -4652,35 +4652,114 @@ function updateAcidSpits(deltaTime) {
     }
 }
 
+const ENEMY_SYNC_MAX_SAMPLES = 10;
+const ENEMY_SYNC_TELEPORT_SQ = 180 * 180;
+const ENEMY_SYNC_EXTRAPOLATE_MS = 85;
+
+function pushEnemySyncSample(enemy, x, y, vx, vy, nowMs) {
+    if (!enemy || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    const t = Number.isFinite(nowMs) ? nowMs : performance.now();
+    const safeVx = Number.isFinite(vx) ? vx : 0;
+    const safeVy = Number.isFinite(vy) ? vy : 0;
+
+    if (!Array.isArray(enemy._syncSamples)) {
+        enemy._syncSamples = [];
+    }
+    const samples = enemy._syncSamples;
+    const prev = samples.length > 0 ? samples[samples.length - 1] : null;
+    if (prev) {
+        const dx = x - prev.x;
+        const dy = y - prev.y;
+        if (dx * dx + dy * dy > ENEMY_SYNC_TELEPORT_SQ) {
+            samples.length = 0;
+            enemy.x = x;
+            enemy.y = y;
+            enemy.prevX = x;
+            enemy.prevY = y;
+            enemy._syncEmaMs = 34;
+            enemy._syncJitterMs = 8;
+        } else {
+            const dt = t - prev.t;
+            if (dt > 4 && dt < 280) {
+                const ema = Number.isFinite(enemy._syncEmaMs) ? enemy._syncEmaMs : 34;
+                const jitter = Number.isFinite(enemy._syncJitterMs) ? enemy._syncJitterMs : 8;
+                enemy._syncEmaMs = ema * 0.8 + dt * 0.2;
+                enemy._syncJitterMs = jitter * 0.8 + Math.abs(dt - ema) * 0.2;
+            }
+            if (dt < 2) {
+                prev.x = x;
+                prev.y = y;
+                prev.vx = safeVx;
+                prev.vy = safeVy;
+                enemy._syncTargetX = x;
+                enemy._syncTargetY = y;
+                enemy._syncUpdatedAt = t;
+                return;
+            }
+        }
+    } else {
+        enemy._syncEmaMs = 34;
+        enemy._syncJitterMs = 8;
+    }
+
+    samples.push({ t, x, y, vx: safeVx, vy: safeVy });
+    if (samples.length > ENEMY_SYNC_MAX_SAMPLES) {
+        samples.splice(0, samples.length - ENEMY_SYNC_MAX_SAMPLES);
+    }
+    enemy._syncTargetX = x;
+    enemy._syncTargetY = y;
+    enemy._syncUpdatedAt = t;
+}
+
 function stepSyncedRemoteEnemies() {
     const nowMs = performance.now();
-    const SYNC_LERP_MS = 34;
     const list = gameState.enemies || [];
     for (let i = 0; i < list.length; i++) {
         const enemy = list[i];
         if (!enemy || enemy.deadClass) continue;
         enemy.prevX = enemy.x;
         enemy.prevY = enemy.y;
-        if (Number.isFinite(enemy._syncTargetX) && Number.isFinite(enemy._syncTargetY)) {
-            const tx = enemy._syncTargetX;
-            const ty = enemy._syncTargetY;
-            const fx = Number.isFinite(enemy._syncFromX) ? enemy._syncFromX : tx;
-            const fy = Number.isFinite(enemy._syncFromY) ? enemy._syncFromY : ty;
-            const jumpDx = tx - enemy.x;
-            const jumpDy = ty - enemy.y;
-            const jumpDistSq = jumpDx * jumpDx + jumpDy * jumpDy;
-            if (jumpDistSq > 140 * 140 || jumpDistSq <= 0.01) {
-                enemy.x = tx;
-                enemy.y = ty;
-                enemy._syncFromX = tx;
-                enemy._syncFromY = ty;
+
+        const samples = enemy._syncSamples;
+        if (Array.isArray(samples) && samples.length > 0) {
+            const ema = Number.isFinite(enemy._syncEmaMs) ? enemy._syncEmaMs : 34;
+            const jitter = Number.isFinite(enemy._syncJitterMs) ? enemy._syncJitterMs : 8;
+            const renderDelayMs = Math.max(48, Math.min(120, ema * 1.25 + jitter * 1.35));
+            const renderTime = nowMs - renderDelayMs;
+            const newest = samples[samples.length - 1];
+            const oldest = samples[0];
+
+            if (samples.length === 1 || renderTime <= oldest.t) {
+                enemy.x = oldest.x;
+                enemy.y = oldest.y;
+            } else if (renderTime >= newest.t) {
+                const aheadMs = Math.min(ENEMY_SYNC_EXTRAPOLATE_MS, Math.max(0, renderTime - newest.t));
+                const aheadSec = aheadMs / 1000;
+                const damping = 1 - (aheadMs / (ENEMY_SYNC_EXTRAPOLATE_MS * 2.2));
+                const vx = Number.isFinite(newest.vx) ? newest.vx : (Number.isFinite(enemy.speedX) ? enemy.speedX : 0);
+                const vy = Number.isFinite(newest.vy) ? newest.vy : (Number.isFinite(enemy.speedY) ? enemy.speedY : 0);
+                enemy.x = newest.x + vx * aheadSec * damping;
+                enemy.y = newest.y + vy * aheadSec * damping;
             } else {
-                const updatedAt = enemy._syncUpdatedAt || nowMs;
-                const t = Math.min(1, Math.max(0, (nowMs - updatedAt) / SYNC_LERP_MS));
-                enemy.x = fx + (tx - fx) * t;
-                enemy.y = fy + (ty - fy) * t;
+                let s0 = oldest;
+                let s1 = newest;
+                for (let k = samples.length - 1; k >= 1; k--) {
+                    if (samples[k - 1].t <= renderTime) {
+                        s0 = samples[k - 1];
+                        s1 = samples[k];
+                        break;
+                    }
+                }
+                const span = Math.max(1, s1.t - s0.t);
+                const alpha = Math.max(0, Math.min(1, (renderTime - s0.t) / span));
+                enemy.x = s0.x + (s1.x - s0.x) * alpha;
+                enemy.y = s0.y + (s1.y - s0.y) * alpha;
             }
+        } else if (Number.isFinite(enemy._syncTargetX) && Number.isFinite(enemy._syncTargetY)) {
+            enemy.x = enemy._syncTargetX;
+            enemy.y = enemy._syncTargetY;
         }
+
         enemy.regionX = Math.floor(enemy.x / REGION_WIDTH);
         enemy.regionY = Math.floor(enemy.y / REGION_HEIGHT);
     }
@@ -4963,7 +5042,29 @@ function shoot() {
     }
 }
 
+const SHIP_DESTRUCTION_DURATION_MS = 8000;
+let _gameOverRevealTimer = null;
+const _shipExplosionTimers = new Set();
+
+function clearPendingShipDestruction() {
+    if (_gameOverRevealTimer !== null) {
+        clearTimeout(_gameOverRevealTimer);
+        _gameOverRevealTimer = null;
+    }
+    _shipExplosionTimers.forEach((tid) => clearTimeout(tid));
+    _shipExplosionTimers.clear();
+    if (typeof gameState !== 'undefined' && gameState) {
+        gameState._gameOverPending = false;
+    }
+    if (typeof gameContainer !== 'undefined' && gameContainer && gameContainer.classList) {
+        gameContainer.classList.remove('screen-shake');
+    }
+}
+
 function endGame() {
+    if (gameState._gameOverPending || (!gameState.gameActive && document.body && document.body.dataset && document.body.dataset.state === 'gameover')) {
+        return;
+    }
     const deathX = Number.isFinite(gameState.playerX) ? gameState.playerX : 900;
     const deathY = Number.isFinite(gameState.playerY) ? gameState.playerY : 900;
     const deathRot = Number.isFinite(gameState.playerRotation) ? gameState.playerRotation : 0;
@@ -4971,6 +5072,7 @@ function endGame() {
     const deathBlack = Boolean(gameState.blackTurboActive);
     const deathTurbo = Boolean(gameState.turboActive);
 
+    gameState._gameOverPending = true;
     gameState.gameActive = false;
     gameState.playerLives = 0;
     if (window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.maybeSendPlayerState === 'function') {
@@ -5016,9 +5118,8 @@ function endGame() {
     
     // SONIDO: Detener bucles en curso al morir para no bloquear voces y reproducir explosión + game_over
     if (window.SOUND_SYSTEM) {
-        if (typeof SOUND_SYSTEM.stopAll === 'function') {
-            SOUND_SYSTEM.stopAll({ except: ['game_over'] });
-        } else {
+        SOUND_SYSTEM.stopAll && SOUND_SYSTEM.stopAll();
+        if (!(typeof SOUND_SYSTEM.stopAll === 'function')) {
             SOUND_SYSTEM.stop('low_health_warn');
             SOUND_SYSTEM.stop('turbo_on');
             SOUND_SYSTEM.stop('shot_machinegun');
@@ -5028,7 +5129,6 @@ function endGame() {
             SOUND_SYSTEM.stop('ship_idle');
             SOUND_SYSTEM.stop('ship_move');
         }
-        SOUND_SYSTEM.play('game_over', 0.6, 1.0);
     }
     gameState.lowHealthSoundActive = false;
 
@@ -5070,11 +5170,28 @@ function endGame() {
         }
     }
     
-    if (gameOverScreen) gameOverScreen.style.display = 'block';
-    document.body.dataset.state = 'gameover';
-    if (window.TRIANGUL0_PERSISTENCE && window.TRIANGUL0_PERSISTENCE.onGameOver) {
-        window.TRIANGUL0_PERSISTENCE.onGameOver();
+    if (gameOverScreen) gameOverScreen.style.display = 'none';
+    if (typeof document !== 'undefined' && document.body && document.body.dataset) {
+        document.body.dataset.state = 'dying';
     }
+    if (_gameOverRevealTimer !== null) {
+        clearTimeout(_gameOverRevealTimer);
+    }
+    _gameOverRevealTimer = setTimeout(() => {
+        _gameOverRevealTimer = null;
+        if (!gameState._gameOverPending) return;
+        gameState._gameOverPending = false;
+        if (window.SOUND_SYSTEM) {
+            SOUND_SYSTEM.play('game_over', 0.6, 1.0);
+        }
+        if (gameOverScreen) gameOverScreen.style.display = 'block';
+        if (typeof document !== 'undefined' && document.body && document.body.dataset) {
+            document.body.dataset.state = 'gameover';
+        }
+        if (window.TRIANGUL0_PERSISTENCE && window.TRIANGUL0_PERSISTENCE.onGameOver) {
+            window.TRIANGUL0_PERSISTENCE.onGameOver();
+        }
+    }, SHIP_DESTRUCTION_DURATION_MS);
 }
 
 function toggleMinimap() {
@@ -5745,286 +5862,310 @@ function createShipDestructionEffect(x, y, rotDeg = 0, opts = {}) {
     const primaryColor = isBlack
         ? '#4f46e5'
         : (isBlue ? '#1e90ff' : (isTurbo ? '#ffcc00' : '#e94560'));
-    const sparkAccent = isBlack
-        ? '#c7d2fe'
-        : (isBlue ? '#7dd3fc' : (isTurbo ? '#fff3b0' : '#ff8fa3'));
     const electricCore = '#7dd3fc';
     const armorDark = '#1e2430';
 
-    if (window.SOUND_SYSTEM) {
-        let vol = opts.isLocal ? 0.68 : 0.48;
+    const playBlastSound = (gainScale = 1, pitchBase = 0.68) => {
+        if (!window.SOUND_SYSTEM) return;
+        let vol = (opts.isLocal ? 0.68 : 0.48) * gainScale;
         if (!opts.isLocal && window.gameState) {
             const dist = Math.hypot(x - (gameState.playerX || 0), y - (gameState.playerY || 0));
-            if (dist > 950) vol = 0;
-            else vol = Math.max(0.08, 0.48 * (1 - dist / 950));
+            if (dist > 1100) vol = 0;
+            else vol = Math.max(0.06, 0.48 * gainScale * (1 - dist / 1100));
         }
         if (vol > 0.01) {
-            SOUND_SYSTEM.play('tentacle_explosion', vol, 0.72 + Math.random() * 0.14);
+            SOUND_SYSTEM.play('tentacle_explosion', vol, pitchBase + Math.random() * 0.16);
         }
-    }
+    };
 
-    if (opts.isLocal && typeof gameContainer !== 'undefined' && gameContainer && gameContainer.classList) {
+    const triggerShake = (durationMs = 520) => {
+        if (!opts.isLocal || typeof gameContainer === 'undefined' || !gameContainer || !gameContainer.classList) return;
+        gameContainer.classList.remove('screen-shake');
+        void gameContainer.offsetWidth;
         gameContainer.classList.add('screen-shake');
-        setTimeout(() => {
+        const tid = setTimeout(() => {
+            _shipExplosionTimers.delete(tid);
             if (gameContainer && gameContainer.classList) {
                 gameContainer.classList.remove('screen-shake');
             }
-        }, 460);
-    }
+        }, durationMs);
+        _shipExplosionTimers.add(tid);
+    };
 
-    if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER && typeof CANVAS_RENDER.spawnParticle === 'function') {
-        // 1) Destello blanco nuclear + halo eléctrico central
-        CANVAS_RENDER.spawnParticle({
-            x,
-            y,
-            life: 0.30,
-            size: 28,
-            color: '#ffffff',
-            shape: 'collision-flash',
-            alphaDecay: 0.92,
-        });
+    const flameTones = ['hot', 'amber', 'deep', 'ember'];
+    const flameOuterPalette = [
+        'rgba(255, 88, 12, 0.86)',
+        'rgba(234, 62, 16, 0.84)',
+        'rgba(255, 118, 18, 0.88)',
+        'rgba(198, 36, 22, 0.80)',
+    ];
+    const flameCorePalette = [
+        'rgba(255, 224, 96, 0.90)',
+        'rgba(255, 196, 60, 0.88)',
+        'rgba(255, 240, 148, 0.92)',
+    ];
+    const wispPalette = [
+        'rgba(255, 126, 24, 0.78)',
+        'rgba(255, 82, 16, 0.72)',
+        'rgba(255, 186, 52, 0.80)',
+        'rgba(205, 42, 24, 0.68)',
+    ];
 
-        CANVAS_RENDER.spawnParticle({
-            x,
-            y,
-            life: 0.34,
-            size: 14,
-            expandFrom: 8,
-            expandTo: 66,
-            holdUntil: 0.14,
-            color: electricCore,
-            shape: 'glow',
-            alphaDecay: 0.9,
-            gradientStops: [
-                [0, 'rgba(255, 255, 255, 0.95)'],
-                [0.28, 'rgba(125, 211, 252, 0.85)'],
-                [0.64, 'rgba(56, 189, 248, 0.42)'],
-                [1, 'rgba(0, 0, 0, 0)'],
-            ],
-        });
-
-        // 2) Bola de fuego principal expansiva + columnas de fuego secundarias
-        CANVAS_RENDER.spawnParticle({
-            x,
-            y,
-            life: 0.56,
-            size: 16,
-            expandFrom: 10,
-            expandTo: 82,
-            holdUntil: 0.28,
-            color: '#ff6b1a',
-            shape: 'glow',
-            alphaDecay: 0.92,
-            gradientStops: [
-                [0, 'rgba(255, 252, 224, 0.98)'],
-                [0.24, 'rgba(255, 209, 71, 0.94)'],
-                [0.54, 'rgba(255, 98, 16, 0.78)'],
-                [0.82, isBlue ? 'rgba(30, 144, 255, 0.35)' : 'rgba(217, 38, 56, 0.38)'],
-                [1, 'rgba(0, 0, 0, 0)'],
-            ],
-        });
-
-        for (let f = 0; f < 4; f++) {
-            const ang = (f / 4) * Math.PI * 2 + (Math.random() - 0.5) * 0.6;
-            const dist = 10 + Math.random() * 10;
-            CANVAS_RENDER.spawnParticle({
-                x: x + Math.cos(ang) * dist,
-                y: y + Math.sin(ang) * dist,
-                vx: Math.cos(ang) * (18 + Math.random() * 16),
-                vy: Math.sin(ang) * (18 + Math.random() * 16),
-                life: 0.44 + Math.random() * 0.14,
-                size: 12,
-                expandFrom: 6,
-                expandTo: 44 + Math.random() * 14,
-                holdUntil: 0.2,
-                color: '#ff7b00',
-                shape: 'glow',
-                alphaDecay: 0.92,
-                gradientStops: [
-                    [0, 'rgba(255, 240, 168, 0.92)'],
-                    [0.4, 'rgba(255, 119, 18, 0.8)'],
-                    [0.78, 'rgba(185, 28, 28, 0.38)'],
-                    [1, 'rgba(0, 0, 0, 0)'],
-                ],
-            });
+    const pickUniqueVariant = (usedSet) => {
+        for (let attempt = 0; attempt < 6; attempt++) {
+            const v = Math.floor(Math.random() * 12);
+            if (!usedSet.has(v)) {
+                usedSet.add(v);
+                return v;
+            }
         }
+        return Math.floor(Math.random() * 12);
+    };
 
-        // 3) Doble onda expansiva (fuego interno + descarga eléctrica externa)
-        CANVAS_RENDER.spawnParticle({
-            x,
-            y,
-            life: 0.44,
-            size: 16,
-            color: '#ff9e00',
-            shape: 'shockwave',
-            expandFrom: 6,
-            expandTo: 72,
-            startLineWidth: 3.6,
-            endLineWidth: 0.6,
-            alphaDecay: 0.92,
-        });
+    const spawnShortCircuitPop = (cx, cy, popScale = 1, arcCount = 2) => {
+        if (typeof USE_CANVAS_RENDER === 'undefined' || !USE_CANVAS_RENDER || !window.CANVAS_RENDER || typeof CANVAS_RENDER.spawnParticle !== 'function') {
+            return;
+        }
+        for (let i = 0; i < arcCount; i++) {
+            const offsetAng = Math.random() * Math.PI * 2;
+            const offsetDist = (3 + Math.random() * 18) * Math.min(1.25, popScale);
+            const sx = cx + Math.cos(offsetAng) * offsetDist;
+            const sy = cy + Math.sin(offsetAng) * offsetDist;
+            const arcAng = Math.random() * Math.PI * 2;
+            const reach = Math.min(22, 7 + Math.random() * 12 * Math.min(1.1, popScale));
+            const ex = sx + Math.cos(arcAng) * reach;
+            const ey = sy + Math.sin(arcAng) * reach;
+            const vida = 0.07 + Math.random() * 0.09;
 
-        CANVAS_RENDER.spawnParticle({
-            x,
-            y,
-            life: 0.52,
-            size: 18,
-            color: electricCore,
-            shape: 'shockwave',
-            expandFrom: 8,
-            expandTo: 98,
-            startLineWidth: 3.0,
-            endLineWidth: 0.5,
-            alphaDecay: 0.92,
-        });
-
-        // 4) Arcos eléctricos radiales con ramificaciones + chispas voltaicas
-        const boltCount = 8;
-        for (let i = 0; i < boltCount; i++) {
-            const ang = (i / boltCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
-            const reach = 34 + Math.random() * 30;
-            const endX = x + Math.cos(ang) * reach;
-            const endY = y + Math.sin(ang) * reach;
-            const vida = 0.26 + Math.random() * 0.16;
             if (typeof RAYO !== 'undefined' && RAYO && typeof RAYO.crearBolt === 'function') {
-                const bolt = RAYO.crearBolt(x, y, endX, endY, {
+                const microBolt = RAYO.crearBolt(sx, sy, ex, ey, {
                     VIDA: vida,
-                    ESPESOR: 0.85,
-                    DESVIACION: 4.5,
-                    SEGMENTOS: 5,
-                    COLOR_NUCLEO: electricCore,
+                    ESPESOR: 0.38 + Math.random() * 0.22,
+                    DESVIACION: 1.5 + Math.random() * 1.1,
+                    SEGMENTOS: 3,
+                    MAX_RAMAS: i % 3 === 0 ? 1 : 0,
+                    COLOR_NUCLEO: i % 2 === 0 ? electricCore : '#bae6fd',
                 });
-                CANVAS_RENDER.spawnParticle(bolt);
+                CANVAS_RENDER.spawnParticle(microBolt);
             } else {
-                const midX = (x + endX) * 0.5 + (Math.random() - 0.5) * 8;
-                const midY = (y + endY) * 0.5 + (Math.random() - 0.5) * 8;
+                const mx = (sx + ex) * 0.5 + (Math.random() - 0.5) * 4;
+                const my = (sy + ey) * 0.5 + (Math.random() - 0.5) * 4;
                 CANVAS_RENDER.spawnParticle({
                     shape: 'bolt',
-                    x,
-                    y,
+                    x: sx,
+                    y: sy,
                     points: [
-                        { x, y },
-                        { x: midX, y: midY },
-                        { x: endX, y: endY },
+                        { x: sx, y: sy },
+                        { x: mx, y: my },
+                        { x: ex, y: ey },
                     ],
                     branches: [],
-                    strokeWidth: 0.85,
+                    strokeWidth: 0.48,
                     flicker: true,
                     color: electricCore,
                     life: vida,
-                    size: 1,
+                    size: 0.48,
                 });
             }
-        }
 
-        if (typeof RAYO !== 'undefined' && RAYO && typeof RAYO.crearChispas === 'function') {
-            for (let q = 0; q < 4; q++) {
-                const qAng = (q / 4) * Math.PI * 2 + Math.random() * 0.5;
-                const chispas = RAYO.crearChispas(
-                    x + Math.cos(qAng) * 6,
-                    y + Math.sin(qAng) * 6,
-                    Math.cos(qAng),
-                    Math.sin(qAng),
-                    4,
-                    { COLOR_CHISPA: '#bdf0ff', VIDA: 0.28 }
-                );
-                for (let c = 0; c < chispas.length; c++) {
-                    CANVAS_RENDER.spawnParticle(chispas[c]);
-                }
-            }
-        } else {
-            for (let s = 0; s < 14; s++) {
-                const ang = Math.random() * Math.PI * 2;
-                const spd = 75 + Math.random() * 110;
-                CANVAS_RENDER.spawnParticle({
-                    x,
-                    y,
-                    vx: Math.cos(ang) * spd,
-                    vy: Math.sin(ang) * spd,
-                    life: 0.22 + Math.random() * 0.14,
-                    size: 1.8 + Math.random() * 1.4,
-                    angle: ang,
-                    color: s % 2 === 0 ? '#7dd3fc' : '#ffffff',
-                    shape: 'shard',
-                    alphaDecay: 0.94,
-                });
-            }
-        }
-
-        // 5) Ascuas incandescentes de fuego denso
-        const firePalette = ['#fff3b0', '#ffaa00', '#ff5500', '#ff2a00'];
-        for (let i = 0; i < 26; i++) {
-            const ang = Math.random() * Math.PI * 2;
-            const spd = 35 + Math.random() * 125;
+            // Destello difuso diminuto en el punto del cortocircuito (sin contorno sólido)
             CANVAS_RENDER.spawnParticle({
-                x: x + (Math.random() - 0.5) * 8,
-                y: y + (Math.random() - 0.5) * 8,
+                shape: 'short-spark',
+                x: sx,
+                y: sy,
+                life: vida * 1.3,
+                size: 4.5 + Math.random() * 5.2,
+                color: i % 2 === 0 ? 'rgba(125, 211, 252, 0.72)' : 'rgba(224, 242, 254, 0.78)',
+                alphaDecay: 0.9,
+            });
+        }
+    };
+
+    const spawnBlastWave = (cx, cy, waveScale = 1, intensity = {}) => {
+        if (typeof USE_CANVAS_RENDER === 'undefined' || !USE_CANVAS_RENDER || !window.CANVAS_RENDER || typeof CANVAS_RENDER.spawnParticle !== 'function') {
+            return;
+        }
+        const flameCount = intensity.flames !== undefined ? intensity.flames : Math.round(13 * waveScale);
+        const wispCount = intensity.wisps !== undefined ? intensity.wisps : Math.round(18 * waveScale);
+        const shortCount = intensity.shorts !== undefined ? intensity.shorts : 3;
+        const smokeCount = intensity.smoke !== undefined ? intensity.smoke : Math.round(7 * waveScale);
+        const lifeMult = intensity.lifeMult !== undefined ? intensity.lifeMult : 1;
+
+        // 1) Humo difuso cálido y carbón flotante DEBAJO del fuego (más compacto alrededor del casco)
+        for (let s = 0; s < smokeCount; s++) {
+            const ang = Math.random() * Math.PI * 2;
+            const spd = (12 + Math.random() * 30) * waveScale;
+            CANVAS_RENDER.spawnParticle({
+                shape: 'smoke',
+                x: cx + (Math.random() - 0.5) * 18 * waveScale,
+                y: cy + (Math.random() - 0.5) * 18 * waveScale,
                 vx: Math.cos(ang) * spd,
                 vy: Math.sin(ang) * spd,
-                life: 0.45 + Math.random() * 0.40,
-                size: 2.6 + Math.random() * 2.6,
-                drag: 2.1,
-                color: firePalette[i % firePalette.length],
-                coreColor: '#fffbe6',
-                shape: 'ember',
+                life: (1.15 + Math.random() * 0.95) * lifeMult,
+                size: (15 + Math.random() * 14) * Math.max(0.75, waveScale * 0.92),
+                drag: 1.45,
+                color: s % 3 === 0
+                    ? 'rgba(26, 22, 26, 0.50)'
+                    : (s % 3 === 1 ? 'rgba(66, 28, 14, 0.40)' : 'rgba(98, 42, 16, 0.28)'),
+                alphaDecay: 0.84,
+            });
+        }
+
+        // 2) Llamaradas caóticas completamente distintas entre sí (sin ráfagas agrupadas ni simetría)
+        const usedVariants = new Set();
+        for (let i = 0; i < flameCount; i++) {
+            const ang = Math.random() * Math.PI * 2;
+            const startDist = (Math.random() * 15) * waveScale;
+            const speed = (10 + Math.random() * 48) * waveScale;
+            const aspectRoll = Math.random();
+            const isNarrowTongue = aspectRoll < 0.34;
+            const isBroadBillow = aspectRoll > 0.72;
+            const length = (isNarrowTongue
+                ? (56 + Math.random() * 36)
+                : (isBroadBillow ? (38 + Math.random() * 32) : (34 + Math.random() * 44))) * waveScale;
+            const width = (isNarrowTongue
+                ? (24 + Math.random() * 16)
+                : (isBroadBillow ? (36 + Math.random() * 20) : (26 + Math.random() * 22))) * waveScale;
+            const life = (0.58 + Math.random() * 0.76) * lifeMult;
+            if (usedVariants.size >= 12) usedVariants.clear();
+            const variant = pickUniqueVariant(usedVariants);
+            const tone = flameTones[Math.floor(Math.random() * flameTones.length)];
+            const flipY = Math.random() < 0.5;
+            const wobbleSpeed = 4.6 + Math.random() * 7.8;
+
+            CANVAS_RENDER.spawnParticle({
+                shape: 'flame',
+                x: cx + Math.cos(ang) * startDist + (Math.random() - 0.5) * 8 * waveScale,
+                y: cy + Math.sin(ang) * startDist + (Math.random() - 0.5) * 8 * waveScale,
+                vx: Math.cos(ang) * speed + (Math.random() - 0.5) * 14,
+                vy: Math.sin(ang) * speed + (Math.random() - 0.5) * 14,
+                angle: ang + (Math.random() - 0.5) * 0.65,
+                curl: (Math.random() - 0.5) * 2.8,
+                spread: (Math.random() - 0.5) * 1.4,
+                wobbleSpeed,
+                flameVariant: variant,
+                flameTone: tone,
+                flameFlipY: flipY,
+                length,
+                width,
+                expandFrom: 0.28 + Math.random() * 0.24,
+                expandTo: 0.92 + Math.random() * 0.42,
+                drag: 1.5 + Math.random() * 0.9,
+                color: flameOuterPalette[Math.floor(Math.random() * flameOuterPalette.length)],
+                coreColor: flameCorePalette[Math.floor(Math.random() * flameCorePalette.length)],
+                life,
+                size: Math.max(14, width * 0.45),
+                alphaDecay: 0.80 + Math.random() * 0.16,
+            });
+        }
+
+        // 3) Bocanadas suaves de fuego caóticas (distinto tamaño, curvatura y tono)
+        for (let w = 0; w < wispCount; w++) {
+            const ang = Math.random() * Math.PI * 2;
+            const spd = (26 + Math.random() * 88) * waveScale;
+            const curveSign = Math.random() < 0.5 ? -1 : 1;
+            const perpAng = ang + curveSign * (Math.PI * (0.35 + Math.random() * 0.35));
+            const curveMag = 16 + Math.random() * 38;
+            CANVAS_RENDER.spawnParticle({
+                shape: 'fire-wisp',
+                x: cx + (Math.random() - 0.5) * 15 * waveScale,
+                y: cy + (Math.random() - 0.5) * 15 * waveScale,
+                vx: Math.cos(ang) * spd,
+                vy: Math.sin(ang) * spd,
+                curveAx: Math.cos(perpAng) * curveMag,
+                curveAy: Math.sin(perpAng) * curveMag,
+                angle: ang,
+                flameVariant: Math.floor(Math.random() * 12),
+                flameTone: flameTones[Math.floor(Math.random() * flameTones.length)],
+                flameFlipY: Math.random() < 0.5,
+                wobbleSpeed: 5.2 + Math.random() * 7.0,
+                length: (12 + Math.random() * 15) * Math.max(0.75, waveScale * 0.88),
+                width: (8 + Math.random() * 8) * Math.max(0.75, waveScale * 0.88),
+                drag: 1.7 + Math.random() * 0.6,
+                color: wispPalette[Math.floor(Math.random() * wispPalette.length)],
+                coreColor: 'rgba(255, 244, 180, 0.92)',
+                life: (0.48 + Math.random() * 0.58) * lifeMult,
+                size: 5 + Math.random() * 3.5,
+                alphaDecay: 0.86 + Math.random() * 0.1,
+            });
+        }
+
+        // 4) Lenguas secundarias incandescentes en el núcleo turbulento (cada una única)
+        const innerCount = Math.max(4, Math.round(flameCount * 0.42));
+        for (let k = 0; k < innerCount; k++) {
+            const ang = Math.random() * Math.PI * 2;
+            const dist = Math.random() * 12 * waveScale;
+            CANVAS_RENDER.spawnParticle({
+                shape: 'flame',
+                x: cx + Math.cos(ang) * dist,
+                y: cy + Math.sin(ang) * dist,
+                vx: Math.cos(ang) * (8 + Math.random() * 20) * waveScale,
+                vy: Math.sin(ang) * (8 + Math.random() * 20) * waveScale,
+                angle: ang + (Math.random() - 0.5) * 0.7,
+                curl: (Math.random() - 0.5) * 3.0,
+                spread: (Math.random() - 0.5) * 1.5,
+                wobbleSpeed: 6.0 + Math.random() * 8.5,
+                flameVariant: Math.floor(Math.random() * 12),
+                flameTone: Math.random() < 0.65 ? 'hot' : 'amber',
+                flameFlipY: Math.random() < 0.5,
+                length: (28 + Math.random() * 34) * waveScale,
+                width: (22 + Math.random() * 18) * waveScale,
+                expandFrom: 0.34 + Math.random() * 0.2,
+                expandTo: 0.96 + Math.random() * 0.34,
+                drag: 2.0 + Math.random() * 0.5,
+                color: 'rgba(255, 138, 22, 0.85)',
+                coreColor: 'rgba(255, 250, 200, 0.95)',
+                life: (0.42 + Math.random() * 0.34) * lifeMult,
+                size: 13 * waveScale,
                 alphaDecay: 0.92,
             });
         }
 
-        // 6) Chispas rápidas de ignición y plasma
-        for (let i = 0; i < 18; i++) {
-            const ang = Math.random() * Math.PI * 2;
-            const spd = 90 + Math.random() * 125;
-            const flameColor = i % 4 === 0 ? '#ffffff' : (i % 4 === 1 ? '#ffd166' : (i % 4 === 2 ? '#ff6b35' : electricCore));
-            CANVAS_RENDER.spawnParticle({
-                x,
-                y,
-                vx: Math.cos(ang) * spd,
-                vy: Math.sin(ang) * spd,
-                life: 0.34 + Math.random() * 0.28,
-                size: 1.8 + Math.random() * 1.6,
-                drag: 2.5,
-                color: flameColor,
-                shape: 'droplet',
-            });
-        }
+        // 5) Rayitos diminutos tipo cortocircuito localizados ENCIMA alrededor del casco
+        spawnShortCircuitPop(cx, cy, waveScale, shortCount);
+    };
 
-        // 7) Restos metálicos del casco volando en abanico
-        for (let i = 0; i < 16; i++) {
-            const ang = (i / 16) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
-            const spd = 55 + Math.random() * 105;
-            const shardColor = i % 3 === 0 ? primaryColor : (i % 3 === 1 ? armorDark : '#38bdf8');
-            CANVAS_RENDER.spawnParticle({
-                x: x + Math.cos(ang) * 4,
-                y: y + Math.sin(ang) * 4,
-                vx: Math.cos(ang) * spd,
-                vy: Math.sin(ang) * spd,
-                life: 0.70 + Math.random() * 0.40,
-                size: 2.6 + Math.random() * 2.2,
-                angle: Math.random() * Math.PI * 2,
-                spin: (Math.random() - 0.5) * 18,
-                drag: 2.2,
-                color: shardColor,
-                shape: 'debris',
-            });
-        }
+    // Secuencia escalonada e irregular de ~8 segundos: más compacta y caótica
+    playBlastSound(1.0, 0.66);
+    triggerShake(440);
+    spawnBlastWave(x, y, 0.96, { flames: 17, wisps: 24, shorts: 4, smoke: 8, lifeMult: 1.05 });
 
-        // 8) Humo denso de explosión
-        for (let i = 0; i < 9; i++) {
+    const cascadeWaves = [
+        { delay: 430, scale: 0.76, offset: 15, sound: 0.68, pitch: 0.80, shake: false, opts: { flames: 12, wisps: 18, shorts: 3, smoke: 6, lifeMult: 0.96 } },
+        { delay: 980, scale: 0.88, offset: 20, sound: 0.80, pitch: 0.64, shake: false, opts: { flames: 15, wisps: 22, shorts: 3, smoke: 6, lifeMult: 1.02 } },
+        { delay: 1690, scale: 0.94, offset: 22, sound: 0.88, pitch: 0.74, shake: true, opts: { flames: 16, wisps: 23, shorts: 4, smoke: 7, lifeMult: 1.02 } },
+        { delay: 2470, scale: 0.80, offset: 16, sound: 0.72, pitch: 0.86, shake: false, opts: { flames: 13, wisps: 18, shorts: 3, smoke: 6, lifeMult: 0.98 } },
+        { delay: 3320, scale: 1.08, offset: 9, sound: 1.0, pitch: 0.58, shake: true, opts: { flames: 20, wisps: 28, shorts: 5, smoke: 9, lifeMult: 1.12 } },
+        { delay: 4280, scale: 0.84, offset: 18, sound: 0.70, pitch: 0.76, shake: false, opts: { flames: 14, wisps: 19, shorts: 3, smoke: 7, lifeMult: 0.98 } },
+        { delay: 5160, scale: 0.72, offset: 14, sound: 0.58, pitch: 0.68, shake: true, opts: { flames: 11, wisps: 15, shorts: 3, smoke: 5, lifeMult: 0.90 } },
+        { delay: 5980, scale: 0.58, offset: 11, sound: 0.42, pitch: 0.84, shake: false, opts: { flames: 8, wisps: 12, shorts: 3, smoke: 5, lifeMult: 0.80 } },
+        { delay: 6760, scale: 0.44, offset: 8, sound: 0.28, pitch: 0.94, shake: false, opts: { flames: 5, wisps: 8, shorts: 2, smoke: 4, lifeMult: 0.68 } },
+    ];
+
+    for (let w = 0; w < cascadeWaves.length; w++) {
+        const wave = cascadeWaves[w];
+        const tid = setTimeout(() => {
+            _shipExplosionTimers.delete(tid);
             const ang = Math.random() * Math.PI * 2;
-            const spd = 16 + Math.random() * 26;
-            CANVAS_RENDER.spawnParticle({
-                x: x + (Math.random() - 0.5) * 10,
-                y: y + (Math.random() - 0.5) * 10,
-                vx: Math.cos(ang) * spd,
-                vy: Math.sin(ang) * spd,
-                life: 0.75 + Math.random() * 0.40,
-                size: 11 + Math.random() * 9,
-                drag: 1.6,
-                color: i % 2 === 0 ? 'rgba(22, 26, 36, 0.76)' : 'rgba(48, 28, 20, 0.62)',
-                shape: 'smoke',
-            });
-        }
+            const dist = Math.random() * wave.offset;
+            const wx = x + Math.cos(ang) * dist;
+            const wy = y + Math.sin(ang) * dist;
+            if (wave.sound > 0) playBlastSound(wave.sound, wave.pitch);
+            if (wave.shake) triggerShake(340);
+            spawnBlastWave(wx, wy, wave.scale, wave.opts);
+        }, wave.delay);
+        _shipExplosionTimers.add(tid);
+    }
+
+    // Chisporroteos intermedios de cortocircuito eléctrico (pequeños y rápidos) durante los 8s
+    const shortCircuitDelays = [220, 740, 1390, 2140, 2960, 3860, 4760, 5610, 6410, 7190];
+    for (let sc = 0; sc < shortCircuitDelays.length; sc++) {
+        const delay = shortCircuitDelays[sc];
+        const tid = setTimeout(() => {
+            _shipExplosionTimers.delete(tid);
+            spawnShortCircuitPop(x, y, 0.85, 2 + (sc % 2));
+        }, delay);
+        _shipExplosionTimers.add(tid);
     }
 
     return addPermanentShipWreckStain({
@@ -6171,11 +6312,7 @@ function syncRemoteEnemiesFromServer(serverEnemies) {
         let enemy = existingById.get(snap.id);
         if (!enemy) {
             enemy = createEnemy(snap.type, snap.x, snap.y, { id: snap.id });
-            enemy._syncFromX = snap.x;
-            enemy._syncFromY = snap.y;
-            enemy._syncTargetX = snap.x;
-            enemy._syncTargetY = snap.y;
-            enemy._syncUpdatedAt = nowMs;
+            pushEnemySyncSample(enemy, snap.x, snap.y, snap.vx || 0, snap.vy || 0, nowMs);
             enemy.speedX = snap.vx || 0;
             enemy.speedY = snap.vy || 0;
             enemy.hitsTaken = snap.hitsTaken || 0;
@@ -6184,27 +6321,7 @@ function syncRemoteEnemiesFromServer(serverEnemies) {
             enemy.auraSlowed = Boolean(snap.auraSlowed);
             enemy.absorbedByVioletId = snap.absorbedByVioletId || null;
         } else {
-            const targetChanged =
-                !Number.isFinite(enemy._syncTargetX) ||
-                !Number.isFinite(enemy._syncTargetY) ||
-                Math.abs(snap.x - enemy._syncTargetX) > 0.01 ||
-                Math.abs(snap.y - enemy._syncTargetY) > 0.01;
-            if (targetChanged) {
-                const jdx = snap.x - enemy.x;
-                const jdy = snap.y - enemy.y;
-                if (jdx * jdx + jdy * jdy > 140 * 140) {
-                    enemy.x = snap.x;
-                    enemy.y = snap.y;
-                    enemy._syncFromX = snap.x;
-                    enemy._syncFromY = snap.y;
-                } else {
-                    enemy._syncFromX = enemy.x;
-                    enemy._syncFromY = enemy.y;
-                }
-                enemy._syncTargetX = snap.x;
-                enemy._syncTargetY = snap.y;
-                enemy._syncUpdatedAt = nowMs;
-            }
+            pushEnemySyncSample(enemy, snap.x, snap.y, snap.vx || 0, snap.vy || 0, nowMs);
             enemy.speedX = snap.vx || 0;
             enemy.speedY = snap.vy || 0;
             enemy.hitsTaken = Math.max(enemy.hitsTaken || 0, snap.hitsTaken || 0);
@@ -6279,11 +6396,7 @@ function applyRemoteEnemiesDelta(deltaEnemies, removedIds) {
             let enemy = byId.get(snap.id);
             if (!enemy) {
                 enemy = createEnemy(snap.type, snap.x, snap.y, { id: snap.id });
-                enemy._syncFromX = snap.x;
-                enemy._syncFromY = snap.y;
-                enemy._syncTargetX = snap.x;
-                enemy._syncTargetY = snap.y;
-                enemy._syncUpdatedAt = nowMs;
+                pushEnemySyncSample(enemy, snap.x, snap.y, snap.vx || 0, snap.vy || 0, nowMs);
                 enemy.speedX = snap.vx || 0;
                 enemy.speedY = snap.vy || 0;
                 enemy.hitsTaken = snap.hitsTaken || 0;
@@ -6294,27 +6407,7 @@ function applyRemoteEnemiesDelta(deltaEnemies, removedIds) {
                 byId.set(snap.id, enemy);
                 listChanged = true;
             } else {
-                const targetChanged =
-                    !Number.isFinite(enemy._syncTargetX) ||
-                    !Number.isFinite(enemy._syncTargetY) ||
-                    Math.abs(snap.x - enemy._syncTargetX) > 0.01 ||
-                    Math.abs(snap.y - enemy._syncTargetY) > 0.01;
-                if (targetChanged) {
-                    const jdx = snap.x - enemy.x;
-                    const jdy = snap.y - enemy.y;
-                    if (jdx * jdx + jdy * jdy > 140 * 140) {
-                        enemy.x = snap.x;
-                        enemy.y = snap.y;
-                        enemy._syncFromX = snap.x;
-                        enemy._syncFromY = snap.y;
-                    } else {
-                        enemy._syncFromX = enemy.x;
-                        enemy._syncFromY = enemy.y;
-                    }
-                    enemy._syncTargetX = snap.x;
-                    enemy._syncTargetY = snap.y;
-                    enemy._syncUpdatedAt = nowMs;
-                }
+                pushEnemySyncSample(enemy, snap.x, snap.y, snap.vx || 0, snap.vy || 0, nowMs);
                 enemy.speedX = snap.vx || 0;
                 enemy.speedY = snap.vy || 0;
                 enemy.hitsTaken = Math.max(enemy.hitsTaken || 0, snap.hitsTaken || 0);
@@ -6428,6 +6521,8 @@ function applyRemotePickupCollected(msg) {
 }
 
 if (typeof window !== 'undefined') {
+    window.SHIP_DESTRUCTION_DURATION_MS = SHIP_DESTRUCTION_DURATION_MS;
+    window.clearPendingShipDestruction = clearPendingShipDestruction;
     window.applyRemoteBrickDamaged = applyRemoteBrickDamaged;
     window.applyRemoteBrickDestroyed = applyRemoteBrickDestroyed;
     window.onRemotePlayerDestroyed = onRemotePlayerDestroyed;

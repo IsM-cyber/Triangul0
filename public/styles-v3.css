@@ -670,7 +670,6 @@ body {
 /* Estado crítico (a punto de romperse) */
 .obstacle.brick.critical {
     animation: criticalPulse 0.4s infinite alternate;
-    box-shadow: 0 0 6px #ff9900, inset 0 0 3px rgba(255, 153, 0, 0.5);
 }
 
 @keyframes criticalPulse {

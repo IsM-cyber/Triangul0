@@ -55,9 +55,16 @@
         latestPickups: [],
         lastSentEnemyMap: new Map(),
         forceFullEnemySync: true,
+        lastSeq: 0,
         seq: 0,
         lastStateSentAt: 0,
+        lastSentPlayerX: null,
+        lastSentPlayerY: null,
+        lastSentVx: 0,
+        lastSentVy: 0,
         lastEnemiesSentAt: 0,
+        lastEnemyHostSampleAt: 0,
+        lastEnemyPosMap: new Map(),
         ws: null,
         reconnectAttempts: 0,
         reconnectTimer: null,
@@ -93,9 +100,99 @@
         }
     }
 
+    function resolveServerEndpoints(rawOverride) {
+        const raw = typeof rawOverride === 'string'
+            ? rawOverride.trim()
+            : (typeof window !== 'undefined' && typeof window.TRIANGUL0_MP_SERVER === 'string'
+                ? window.TRIANGUL0_MP_SERVER.trim()
+                : '');
+        if (!raw) {
+            const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            return {
+                isExternal: false,
+                apiBase: '',
+                wsUrl: `${proto}//${window.location.host}/ws/room`,
+            };
+        }
+        const cleaned = raw.replace(/\/+$/, '');
+        const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+        const parsed = new URL(withScheme);
+        const isSecure = parsed.protocol === 'https:' || parsed.protocol === 'wss:';
+        const httpProto = isSecure ? 'https:' : 'http:';
+        const wsProto = isSecure ? 'wss:' : 'ws:';
+        const basePath = parsed.pathname.replace(/\/+$/, '').replace(/\/ws\/room$/i, '');
+        return {
+            isExternal: parsed.host !== window.location.host,
+            apiBase: `${httpProto}//${parsed.host}${basePath}`,
+            wsUrl: `${wsProto}//${parsed.host}${basePath}/ws/room`,
+        };
+    }
+
     function buildWsUrl() {
-        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        return `${proto}//${window.location.host}/ws/room`;
+        return resolveServerEndpoints().wsUrl;
+    }
+
+    async function fetchRoomJson(pathSuffix, init, isExternal) {
+        const timeoutMs = isExternal ? 65000 : 10000;
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+        try {
+            const res = await fetch(pathSuffix, {
+                ...(init || {}),
+                signal: controller ? controller.signal : undefined,
+            });
+            const data = await res.json();
+            return { res, data };
+        } catch (err) {
+            if (err && err.name === 'AbortError') {
+                throw new Error(
+                    isExternal
+                        ? 'El servidor multijugador tardó demasiado en despertar. Intenta de nuevo en unos segundos.'
+                        : 'Tiempo de espera agotado al contactar el servidor de salas.'
+                );
+            }
+            throw err;
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    }
+
+    const MAX_REMOTE_SAMPLES = 10;
+    const TELEPORT_SNAP_DIST_SQ = 260 * 260;
+
+    function pushRemoteSample(entry, x, y, rot, vx, vy, nowMs) {
+        if (!Array.isArray(entry.samples)) entry.samples = [];
+        const samples = entry.samples;
+        const last = samples.length > 0 ? samples[samples.length - 1] : null;
+        if (last) {
+            const dt = nowMs - last.t;
+            // Teletransporte o respawn: reiniciar buffer para evitar arrastre largo
+            const jdx = x - last.x;
+            const jdy = y - last.y;
+            if (jdx * jdx + jdy * jdy > TELEPORT_SNAP_DIST_SQ) {
+                samples.length = 0;
+                samples.push({ x, y, rot, vx, vy, t: nowMs });
+                return;
+            }
+            if (dt > 4 && dt < 260) {
+                const prevInterval = entry.emaIntervalMs || SNAPSHOT_INTERVAL_MS;
+                const jitterSample = Math.abs(dt - prevInterval);
+                entry.emaIntervalMs = prevInterval * 0.78 + dt * 0.22;
+                entry.jitterMs = (entry.jitterMs || 8) * 0.78 + jitterSample * 0.22;
+            }
+            if (dt < 2) {
+                last.x = x;
+                last.y = y;
+                last.rot = rot;
+                last.vx = vx;
+                last.vy = vy;
+                return;
+            }
+        }
+        samples.push({ x, y, rot, vx, vy, t: nowMs });
+        if (samples.length > MAX_REMOTE_SAMPLES) {
+            samples.shift();
+        }
     }
 
     function syncRemotePlayersFromRoster(roster) {
@@ -106,15 +203,17 @@
             const p = roster[i];
             if (!p || !p.id || p.id === state.playerId) continue;
             activeIds.add(p.id);
+            const px = Number.isFinite(p.x) ? p.x : 900;
+            const py = Number.isFinite(p.y) ? p.y : 900;
+            const prot = Number.isFinite(p.rot) ? p.rot : 0;
+            const pvx = Number.isFinite(p.vx) ? p.vx : 0;
+            const pvy = Number.isFinite(p.vy) ? p.vy : 0;
             const existing = state.remoteBuffers.get(p.id);
             if (!existing) {
                 state.remoteBuffers.set(p.id, {
-                    prevX: Number.isFinite(p.x) ? p.x : 900,
-                    prevY: Number.isFinite(p.y) ? p.y : 900,
-                    prevRot: Number.isFinite(p.rot) ? p.rot : 0,
-                    targetX: Number.isFinite(p.x) ? p.x : 900,
-                    targetY: Number.isFinite(p.y) ? p.y : 900,
-                    targetRot: Number.isFinite(p.rot) ? p.rot : 0,
+                    samples: [{ x: px, y: py, rot: prot, vx: pvx, vy: pvy, t: now }],
+                    emaIntervalMs: SNAPSHOT_INTERVAL_MS,
+                    jitterMs: 8,
                     lastUpdateMs: now,
                     meta: p,
                 });
@@ -123,12 +222,7 @@
                 const wasAlive = !prevMeta || (prevMeta.alive !== false && Number(prevMeta.hp ?? 99) > 0);
                 const nowDead = p.alive === false || Number(p.hp) <= 0;
                 const cur = interpolateEntry(existing, now);
-                existing.prevX = cur.x;
-                existing.prevY = cur.y;
-                existing.prevRot = cur.rot;
-                existing.targetX = Number.isFinite(p.x) ? p.x : existing.targetX;
-                existing.targetY = Number.isFinite(p.y) ? p.y : existing.targetY;
-                existing.targetRot = Number.isFinite(p.rot) ? p.rot : existing.targetRot;
+                pushRemoteSample(existing, px, py, prot, pvx, pvy, now);
                 existing.lastUpdateMs = now;
                 existing.meta = p;
                 if (wasAlive && nowDead && typeof window.onRemotePlayerDestroyed === 'function') {
@@ -154,22 +248,61 @@
     }
 
     function interpolateEntry(entry, nowMs) {
-        const elapsed = Math.max(0, nowMs - entry.lastUpdateMs);
-        const t = Math.min(1, elapsed / SNAPSHOT_INTERVAL_MS);
-        const vx = Number(entry.meta?.vx || 0);
-        const vy = Number(entry.meta?.vy || 0);
-        const isMoving = Math.abs(vx) > 0.2 || Math.abs(vy) > 0.2;
-        const extraSec = (isMoving && elapsed > SNAPSHOT_INTERVAL_MS)
-            ? Math.min(0.03, (elapsed - SNAPSHOT_INTERVAL_MS) / 1000)
-            : 0;
-        const x = entry.prevX + (entry.targetX - entry.prevX) * t + vx * extraSec * 60 * 0.2;
-        const y = entry.prevY + (entry.targetY - entry.prevY) * t + vy * extraSec * 60 * 0.2;
-        const rot = lerpAngleDeg(entry.prevRot, entry.targetRot, t);
+        const samples = entry.samples;
+        if (!Array.isArray(samples) || samples.length === 0) {
+            return { ...entry.meta };
+        }
+        if (samples.length === 1) {
+            const s = samples[0];
+            return { ...entry.meta, x: s.x, y: s.y, rot: s.rot };
+        }
+
+        const ema = entry.emaIntervalMs || SNAPSHOT_INTERVAL_MS;
+        const jitter = entry.jitterMs || 8;
+        const renderDelay = Math.max(46, Math.min(115, ema * 1.25 + jitter * 1.35));
+        const renderTime = nowMs - renderDelay;
+
+        // Antes de la muestra más vieja
+        if (renderTime <= samples[0].t) {
+            const s = samples[0];
+            return { ...entry.meta, x: s.x, y: s.y, rot: s.rot };
+        }
+
+        // Interpolación lineal continua entre dos muestras reales bracketing renderTime
+        for (let i = 0; i < samples.length - 1; i++) {
+            const a = samples[i];
+            const b = samples[i + 1];
+            if (renderTime >= a.t && renderTime <= b.t) {
+                const span = Math.max(1, b.t - a.t);
+                const t = (renderTime - a.t) / span;
+                return {
+                    ...entry.meta,
+                    x: a.x + (b.x - a.x) * t,
+                    y: a.y + (b.y - a.y) * t,
+                    rot: lerpAngleDeg(a.rot, b.rot, t),
+                };
+            }
+        }
+
+        // Si renderTime superó brevemente la última muestra, extrapolar suavemente (máx 85ms) con amortiguación
+        const last = samples[samples.length - 1];
+        const prev = samples[samples.length - 2];
+        const extraMs = Math.max(0, Math.min(85, renderTime - last.t));
+        const extraSec = extraMs / 1000;
+        const sampleDtSec = Math.max(0.016, (last.t - prev.t) / 1000);
+        const derivedVx = (last.x - prev.x) / sampleDtSec;
+        const derivedVy = (last.y - prev.y) / sampleDtSec;
+        const useVx = Number.isFinite(last.vx) && Math.abs(last.vx) > 0.5 ? last.vx : derivedVx;
+        const useVy = Number.isFinite(last.vy) && Math.abs(last.vy) > 0.5 ? last.vy : derivedVy;
+        const speedSq = useVx * useVx + useVy * useVy;
+        const damp = Math.max(0.25, 1 - extraMs / 120);
+        const clampedVx = speedSq > 1600 * 1600 ? 0 : useVx;
+        const clampedVy = speedSq > 1600 * 1600 ? 0 : useVy;
         return {
             ...entry.meta,
-            x,
-            y,
-            rot,
+            x: last.x + clampedVx * extraSec * damp,
+            y: last.y + clampedVy * extraSec * damp,
+            rot: last.rot,
         };
     }
 
@@ -206,7 +339,9 @@
             notify();
 
             let settled = false;
-            const ws = new WebSocket(buildWsUrl());
+            const wsEndpoints = resolveServerEndpoints();
+            const handshakeTimeoutMs = wsEndpoints.isExternal ? 15000 : 6000;
+            const ws = new WebSocket(wsEndpoints.wsUrl);
             state.ws = ws;
 
             const timeoutId = setTimeout(() => {
@@ -218,7 +353,7 @@
                     notify();
                     reject(new Error(state.error));
                 }
-            }, 6000);
+            }, handshakeTimeoutMs);
 
             ws.onopen = () => {
                 sendRaw({
@@ -535,19 +670,29 @@
             const playerName = (options.playerName || state.playerName || '').trim() || `Piloto-${state.playerId.slice(-4).toUpperCase()}`;
             state.playerName = playerName;
 
-            const res = await fetch('/api/rooms', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    seed: options.seed,
-                    centralRegionTemplate: options.centralRegionTemplate || null,
-                    destroyedBricks: options.destroyedBricks,
-                    extraBases: options.extraBases,
-                    colorCycleDirection: options.colorCycleDirection,
-                    colorCycleAnchorCount: options.colorCycleAnchorCount,
-                }),
-            });
-            const data = await res.json();
+            const endpoints = resolveServerEndpoints();
+            if (endpoints.isExternal) {
+                state.status = 'connecting';
+                state.error = null;
+                notify();
+            }
+
+            const { res, data } = await fetchRoomJson(
+                `${endpoints.apiBase}/api/rooms`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        seed: options.seed,
+                        centralRegionTemplate: options.centralRegionTemplate || null,
+                        destroyedBricks: options.destroyedBricks,
+                        extraBases: options.extraBases,
+                        colorCycleDirection: options.colorCycleDirection,
+                        colorCycleAnchorCount: options.colorCycleAnchorCount,
+                    }),
+                },
+                endpoints.isExternal
+            );
             if (!res.ok || !data.room) {
                 throw new Error(data.error || 'No se pudo crear la sala.');
             }
@@ -575,8 +720,18 @@
             const playerName = (options.playerName || state.playerName || '').trim() || `Piloto-${state.playerId.slice(-4).toUpperCase()}`;
             state.playerName = playerName;
 
-            const checkRes = await fetch(`/api/rooms/${encodeURIComponent(code)}`);
-            const checkData = await checkRes.json();
+            const endpoints = resolveServerEndpoints();
+            if (endpoints.isExternal) {
+                state.status = 'connecting';
+                state.error = null;
+                notify();
+            }
+
+            const { res: checkRes, data: checkData } = await fetchRoomJson(
+                `${endpoints.apiBase}/api/rooms/${encodeURIComponent(code)}`,
+                undefined,
+                endpoints.isExternal
+            );
             if (!checkRes.ok || !checkData.room) {
                 throw new Error(checkData.error || 'Sala no encontrada.');
             }
@@ -652,12 +807,27 @@
 
         maybeSendPlayerState(gs, nowMs = performance.now(), force = false) {
             if (!gs || !gs.gameStarted || !this.isConnected()) return;
-            if (!force && nowMs - state.lastStateSentAt < SNAPSHOT_INTERVAL_MS) return;
+            const elapsedMs = nowMs - state.lastStateSentAt;
+            if (!force && elapsedMs < SNAPSHOT_INTERVAL_MS) return;
+
+            let vx = 0;
+            let vy = 0;
+            if (state.lastSentPlayerX !== null && state.lastSentPlayerY !== null && elapsedMs > 4 && elapsedMs < 350) {
+                const dtSec = elapsedMs / 1000;
+                const rawVx = (gs.playerX - state.lastSentPlayerX) / dtSec;
+                const rawVy = (gs.playerY - state.lastSentPlayerY) / dtSec;
+                if (Math.hypot(rawVx, rawVy) < 2400) {
+                    vx = state.lastSentVx * 0.35 + rawVx * 0.65;
+                    vy = state.lastSentVy * 0.35 + rawVy * 0.65;
+                }
+            }
             state.lastStateSentAt = nowMs;
+            state.lastSentPlayerX = gs.playerX;
+            state.lastSentPlayerY = gs.playerY;
+            state.lastSentVx = vx;
+            state.lastSentVy = vy;
             state.seq += 1;
 
-            const vx = Number.isFinite(gs.playerX - gs.playerPrevX) ? gs.playerX - gs.playerPrevX : 0;
-            const vy = Number.isFinite(gs.playerY - gs.playerPrevY) ? gs.playerY - gs.playerPrevY : 0;
             const vs = gs.shipVisualState || {};
             const hpVal = Number.isFinite(gs.playerLives) ? Math.max(0, gs.playerLives) : 0;
             const isAlive = Boolean(gs.gameActive && hpVal > 0);
@@ -665,11 +835,11 @@
             sendRaw({
                 type: 'player:state',
                 seq: state.seq,
-                x: gs.playerX,
-                y: gs.playerY,
+                x: Math.round(gs.playerX * 100) / 100,
+                y: Math.round(gs.playerY * 100) / 100,
                 rot: gs.playerRotation || 0,
-                vx,
-                vy,
+                vx: Math.round(vx * 10) / 10,
+                vy: Math.round(vy * 10) / 10,
                 weaponId: window.WEAPON_SYSTEM && window.WEAPON_SYSTEM.currentWeapon ? window.WEAPON_SYSTEM.currentWeapon.id : 0,
                 hp: hpVal,
                 alive: isAlive,
@@ -740,22 +910,40 @@
 
         maybeSendEnemiesSync(enemies, nowMs = performance.now(), force = false) {
             if (!this.isConnected() || !this.isHost()) return;
-            if (!force && !state.forceFullEnemySync && nowMs - state.lastEnemiesSentAt < SNAPSHOT_INTERVAL_MS) return;
+            const elapsedMs = nowMs - state.lastEnemiesSentAt;
+            if (!force && !state.forceFullEnemySync && elapsedMs < SNAPSHOT_INTERVAL_MS) return;
+            const dtSec = state.lastEnemyHostSampleAt > 0
+                ? Math.max(0.016, Math.min(0.25, (nowMs - state.lastEnemyHostSampleAt) / 1000))
+                : 0.033;
             state.lastEnemiesSentAt = nowMs;
+            state.lastEnemyHostSampleAt = nowMs;
 
             const sendFull = Boolean(force || state.forceFullEnemySync || state.lastSentEnemyMap.size === 0);
             const activeList = [];
             const inactiveList = [];
             const serialize = (e) => {
-                const vxVal = Number.isFinite(e._realVx) ? e._realVx : (e.speedX || 0);
-                const vyVal = Number.isFinite(e._realVy) ? e._realVy : (e.speedY || 0);
+                const prevPos = state.lastEnemyPosMap.get(e.id);
+                let vxVal = 0;
+                let vyVal = 0;
+                if (prevPos) {
+                    const dx = e.x - prevPos.x;
+                    const dy = e.y - prevPos.y;
+                    if (dx * dx + dy * dy < 200 * 200) {
+                        vxVal = dx / dtSec;
+                        vyVal = dy / dtSec;
+                    }
+                } else if (Number.isFinite(e._realVx) && Number.isFinite(e._realVy)) {
+                    vxVal = e._realVx * 60;
+                    vyVal = e._realVy * 60;
+                }
+                state.lastEnemyPosMap.set(e.id, { x: e.x, y: e.y });
                 return {
                     id: e.id,
                     type: e.type,
                     x: Math.round(e.x * 10) / 10,
                     y: Math.round(e.y * 10) / 10,
-                    vx: Math.round(vxVal * 100) / 100,
-                    vy: Math.round(vyVal * 100) / 100,
+                    vx: Math.round(vxVal * 10) / 10,
+                    vy: Math.round(vyVal * 10) / 10,
                     hitsTaken: Number(e.hitsTaken || 0),
                     hitsRequired: Number(e.hitsRequired || 1),
                     active: Boolean(e.active),
@@ -820,6 +1008,7 @@
                 if (!presentIds.has(prevId)) {
                     removedIds.push(prevId);
                     state.lastSentEnemyMap.delete(prevId);
+                    state.lastEnemyPosMap.delete(prevId);
                 }
             }
 
@@ -878,6 +1067,8 @@
                 pickupId,
             });
         },
+
+        resolveServerEndpoints,
     };
 
     window.MULTIPLAYER_CLIENT = MULTIPLAYER_CLIENT;

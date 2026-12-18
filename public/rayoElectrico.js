@@ -80,15 +80,24 @@ const RAYO = (function() {
             ramas.push(from, medio, punta);
         };
 
-        // Ramas desde varios puntos del arco
-        if (internos.length > 0) {
+        // Ramas desde varios puntos del arco (respetar MAX_RAMAS opcional para cortocircuitos pequeños)
+        const maxRamas = opts.MAX_RAMAS !== undefined ? Math.max(0, Math.floor(opts.MAX_RAMAS)) : 4;
+        let ramasAgregadas = 0;
+        if (maxRamas > 0 && internos.length > 0) {
             const centro = internos[Math.floor(internos.length / 2)];
             anadeRamal(centro, -1);
-            anadeRamal(centro, 1);
+            ramasAgregadas++;
+            if (ramasAgregadas < maxRamas) {
+                anadeRamal(centro, 1);
+                ramasAgregadas++;
+            }
         }
-        if (internos.length > 2) {
+        if (ramasAgregadas < maxRamas && internos.length > 2) {
             anadeRamal(internos[1], Math.random() < 0.5 ? -1 : 1);
-            anadeRamal(internos[internos.length - 1], Math.random() < 0.5 ? -1 : 1);
+            ramasAgregadas++;
+            if (ramasAgregadas < maxRamas) {
+                anadeRamal(internos[internos.length - 1], Math.random() < 0.5 ? -1 : 1);
+            }
         }
 
         return { puntos, ramas };

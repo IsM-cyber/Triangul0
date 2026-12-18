@@ -152,6 +152,147 @@
             return canvas;
         },
 
+        _flameSprites: null,
+
+        // Pre-hornea 12 siluetas únicas x 4 tonos de llamarada turbulenta para que ninguna llama se repita
+        _getFlameSprite(tone, variant) {
+            if (typeof document === 'undefined') return null;
+            const v = ((variant | 0) % 12 + 12) % 12;
+            const safeTone = (tone === 'deep' || tone === 'amber' || tone === 'ember') ? tone : 'hot';
+            const key = `${safeTone}:${v}`;
+            if (!this._flameSprites) this._flameSprites = new Map();
+            const cached = this._flameSprites.get(key);
+            if (cached) return cached;
+
+            const w = 112;
+            const h = 76;
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const sctx = canvas.getContext && canvas.getContext('2d');
+            if (!sctx || typeof sctx.createRadialGradient !== 'function') return null;
+
+            const toneSeed = safeTone === 'deep' ? 131 : (safeTone === 'amber' ? 257 : (safeTone === 'ember' ? 389 : 73));
+            let rng = (v + 1) * 9187 + toneSeed * 37;
+            const rand = () => {
+                rng = (rng * 16807) % 2147483647;
+                return (rng - 1) / 2147483646;
+            };
+
+            const cy = h * 0.5;
+            const curlDir = (v % 2 === 0 ? 1 : -1) * (0.45 + rand() * 1.15);
+            const curveFreq = 0.95 + rand() * 1.45;
+            const spreadY = 10 + rand() * 15;
+            const baseFatness = 18 + rand() * 12;
+            const tipTaper = 10 + rand() * 9;
+            const reachFactor = 0.72 + rand() * 0.28;
+
+            const lobes = 14 + Math.floor(rand() * 12);
+            const pts = [];
+            for (let i = 0; i < lobes; i++) {
+                const t = i / (lobes - 1);
+                const jitterX = (rand() - 0.5) * 14;
+                const sway = Math.sin(t * Math.PI * curveFreq + v * 1.37) * (8 + rand() * 7) * curlDir * (0.25 + t * 1.05);
+                const jitterY = (rand() - 0.5) * (spreadY * (1.05 - t * 0.42));
+                pts.push({
+                    t,
+                    x: 18 + t * (w - 36) * reachFactor + jitterX,
+                    y: cy + sway + jitterY,
+                    r: Math.max(7, (baseFatness - t * tipTaper) * (0.68 + rand() * 0.58)),
+                });
+            }
+
+            // Paletas según tono de llama
+            const outerRgb = safeTone === 'deep'
+                ? ['172, 28, 14', '104, 18, 14']
+                : (safeTone === 'ember'
+                    ? ['142, 22, 16', '72, 18, 18']
+                    : (safeTone === 'amber'
+                        ? ['218, 72, 12', '142, 32, 12']
+                        : ['234, 68, 16', '132, 24, 14']));
+            const midRgb = safeTone === 'deep'
+                ? ['246, 108, 20', '204, 58, 12']
+                : (safeTone === 'ember'
+                    ? ['212, 62, 18', '156, 30, 14']
+                    : (safeTone === 'amber'
+                        ? ['255, 168, 26', '242, 92, 12']
+                        : ['255, 186, 44', '250, 92, 16']));
+            const coreRgb = safeTone === 'deep'
+                ? ['255, 212, 96', '255, 164, 48']
+                : (safeTone === 'ember'
+                    ? ['255, 146, 42', '224, 72, 18']
+                    : (safeTone === 'amber'
+                        ? ['255, 244, 162', '255, 198, 56']
+                        : ['255, 252, 214', '255, 212, 78']));
+
+            // Pasada 1: manto exterior difuso
+            for (let i = 0; i < pts.length; i++) {
+                const pt = pts[i];
+                const r = pt.r * (1.16 + rand() * 0.22);
+                const g = sctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, r);
+                const alphaBase = (safeTone === 'ember' ? 0.32 : 0.38) * (1 - pt.t * 0.5);
+                g.addColorStop(0, `rgba(${outerRgb[0]}, ${alphaBase})`);
+                g.addColorStop(0.55, `rgba(${outerRgb[1]}, ${alphaBase * 0.45})`);
+                g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                sctx.fillStyle = g;
+                sctx.beginPath();
+                sctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+                sctx.fill();
+            }
+
+            // Pasada 2: cuerpo medio luminoso
+            for (let i = 0; i < Math.max(3, pts.length - 2); i++) {
+                const pt = pts[i];
+                const r = pt.r * (0.85 + rand() * 0.2);
+                const g = sctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, r);
+                const alphaMid = (safeTone === 'deep' ? 0.35 : (safeTone === 'ember' ? 0.30 : 0.44)) * (1 - pt.t * 0.58);
+                g.addColorStop(0, `rgba(${midRgb[0]}, ${alphaMid})`);
+                g.addColorStop(0.6, `rgba(${midRgb[1]}, ${alphaMid * 0.38})`);
+                g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                sctx.fillStyle = g;
+                sctx.beginPath();
+                sctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+                sctx.fill();
+            }
+
+            // Pasada 3: corazón incandescente irregular (varía posición/longitud por variante)
+            const coreCount = Math.max(2, Math.floor(pts.length * (0.28 + rand() * 0.26)));
+            for (let i = 0; i < coreCount; i++) {
+                const pt = pts[i];
+                const r = pt.r * (0.58 + rand() * 0.18);
+                const g = sctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, r);
+                const alphaCore = (safeTone === 'ember' ? 0.22 : (safeTone === 'deep' ? 0.28 : 0.45)) * (1 - pt.t * 0.85);
+                g.addColorStop(0, `rgba(${coreRgb[0]}, ${alphaCore})`);
+                g.addColorStop(0.55, `rgba(${coreRgb[1]}, ${alphaCore * 0.4})`);
+                g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                sctx.fillStyle = g;
+                sctx.beginPath();
+                sctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+                sctx.fill();
+            }
+
+            // Bocanadas laterales asimétricas (2 a 7 según la variante) para romper toda regularidad
+            const puffs = 2 + Math.floor(rand() * 6);
+            for (let k = 0; k < puffs; k++) {
+                const t = 0.14 + rand() * 0.72;
+                const side = rand() < 0.5 ? -1 : 1;
+                const lx = 18 + t * (w - 36) * reachFactor + (rand() - 0.5) * 12;
+                const ly = cy + side * (9 + rand() * 16);
+                const radius = 8 + rand() * 13;
+                const g = sctx.createRadialGradient(lx, ly, 0, lx, ly, radius);
+                g.addColorStop(0, `rgba(${midRgb[0]}, 0.30)`);
+                g.addColorStop(0.6, `rgba(${outerRgb[0]}, 0.12)`);
+                g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                sctx.fillStyle = g;
+                sctx.beginPath();
+                sctx.arc(lx, ly, radius, 0, Math.PI * 2);
+                sctx.fill();
+            }
+
+            this._flameSprites.set(key, canvas);
+            return canvas;
+        },
+
         _getHomeBasePlatformSprite() {
             if (this._homeBasePlatformSprite) return this._homeBasePlatformSprite;
             if (typeof HOME_BASE_LOGIC !== 'undefined' && HOME_BASE_LOGIC && typeof HOME_BASE_LOGIC.buildHomeBasePlatformCanvas === 'function') {
@@ -1294,12 +1435,6 @@
                     }
                 }
 
-                if (o.isCritical || dmgTier >= 4 || (element && element.classList && element.classList.contains('critical'))) {
-                    const pulse = 0.5 + 0.5 * Math.sin(this._frameNow * 0.005);
-                    ctx.strokeStyle = `rgba(255,153,0,${(0.5 + 0.45 * pulse).toFixed(2)})`;
-                    ctx.lineWidth = 2;
-                    ctx.strokeRect(left - 1, top - 1, w + 2, h + 2);
-                }
                 ctx.restore();
                 return;
             }
@@ -1549,43 +1684,43 @@
             const isTurboWreck = s.color === '#d99600';
 
             const hullFill = isBlackWreck
-                ? '#1e2433'
-                : (isBlueWreck ? '#1d4ed8' : (isTurboWreck ? '#9a6708' : '#881f33'));
+                ? '#131620'
+                : (isBlueWreck ? '#173263' : (isTurboWreck ? '#7a5205' : '#6e1d2b'));
             const hullEdge = isBlackWreck
-                ? '#64748b'
-                : (isBlueWreck ? '#60a5fa' : (isTurboWreck ? '#f59e0b' : '#e1425d'));
-            const scale = isBlackWreck ? 1.32 : 1.18;
+                ? '#485270'
+                : (isBlueWreck ? '#3767bd' : (isTurboWreck ? '#c98810' : '#b33247'));
+            const scale = isBlackWreck ? 1.12 : 1.0;
 
             ctx.save();
             ctx.translate(sx, sy);
 
             // 1) Halo de hollín / quemadura radial en el piso
-            ctx.globalAlpha = 0.56;
+            ctx.globalAlpha = 0.44;
             ctx.fillStyle = '#090b10';
             ctx.beginPath();
-            ctx.ellipse(0, 0, 15.5 * scale, 12.2 * scale, rotRad + 0.35, 0, Math.PI * 2);
+            ctx.ellipse(0, 0, 14.5 * scale, 11.5 * scale, rotRad + 0.35, 0, Math.PI * 2);
             ctx.fill();
 
-            ctx.globalAlpha = 0.72;
+            ctx.globalAlpha = 0.58;
             ctx.fillStyle = '#040508';
             ctx.beginPath();
-            ctx.ellipse(0, 0, 9.0 * scale, 7.4 * scale, rotRad - 0.25, 0, Math.PI * 2);
+            ctx.ellipse(0, 0, 8.2 * scale, 6.8 * scale, rotRad - 0.25, 0, Math.PI * 2);
             ctx.fill();
 
             // Salpicaduras discretas de ceniza y esquirlas quemadas
             for (let k = 0; k < 5; k++) {
                 const a = rotRad + (k * 1.2566) + ((seed % 11) * 0.14);
-                const d = (8.8 + ((seed + k * 29) % 7)) * scale;
-                const r = 1.2 + ((seed + k * 13) % 3) * 0.65;
-                ctx.globalAlpha = 0.6;
-                ctx.fillStyle = k % 2 === 0 ? '#181c24' : '#4a2b1d';
+                const d = (8.5 + ((seed + k * 29) % 7)) * scale;
+                const r = 1.1 + ((seed + k * 13) % 3) * 0.6;
+                ctx.globalAlpha = 0.48;
+                ctx.fillStyle = k % 2 === 0 ? '#181c24' : '#3a2218';
                 ctx.beginPath();
                 ctx.arc(Math.cos(a) * d, Math.sin(a) * d, r, 0, Math.PI * 2);
                 ctx.fill();
             }
 
             ctx.rotate(rotRad);
-            ctx.globalAlpha = typeof s.opacity === 'number' ? Math.max(0.92, s.opacity) : 0.96;
+            ctx.globalAlpha = typeof s.opacity === 'number' ? s.opacity : 0.92;
 
             // 2) Ala izquierda desprendida y torcida
             ctx.save();
@@ -1598,8 +1733,8 @@
             ctx.lineTo(-6.2 * scale, 5.8 * scale);
             ctx.closePath();
             ctx.fill();
-            ctx.strokeStyle = 'rgba(226, 232, 240, 0.55)';
-            ctx.lineWidth = 1.0;
+            ctx.strokeStyle = '#0a0c10';
+            ctx.lineWidth = 0.9;
             ctx.stroke();
             ctx.restore();
 
@@ -1614,8 +1749,8 @@
             ctx.lineTo(6.3 * scale, 5.8 * scale);
             ctx.closePath();
             ctx.fill();
-            ctx.strokeStyle = 'rgba(226, 232, 240, 0.55)';
-            ctx.lineWidth = 1.0;
+            ctx.strokeStyle = '#0a0c10';
+            ctx.lineWidth = 0.9;
             ctx.stroke();
             ctx.restore();
 
@@ -1635,7 +1770,7 @@
             ctx.fill();
 
             ctx.strokeStyle = '#090b0f';
-            ctx.lineWidth = 1.1;
+            ctx.lineWidth = 1.0;
             ctx.stroke();
 
             // Cabina astillada / oscura con reflejo tenue roto
@@ -1644,8 +1779,8 @@
             ctx.ellipse(0, 0.8 * scale, 1.45 * scale, 2.5 * scale, 0.08, 0, Math.PI * 2);
             ctx.fill();
 
-            ctx.strokeStyle = 'rgba(125, 226, 248, 0.85)';
-            ctx.lineWidth = 0.8;
+            ctx.strokeStyle = 'rgba(125, 226, 248, 0.65)';
+            ctx.lineWidth = 0.65;
             ctx.beginPath();
             ctx.moveTo(-0.8 * scale, -0.5 * scale);
             ctx.lineTo(0.4 * scale, 1.1 * scale);
@@ -1653,20 +1788,11 @@
             ctx.stroke();
             ctx.restore();
 
-            // 5) Contorno metálico nítido + micro-esquirlas metálicas y restos de brasa en el quiebre central
-            ctx.strokeStyle = 'rgba(241, 245, 249, 0.72)';
-            ctx.lineWidth = 0.9;
-            ctx.beginPath();
-            ctx.moveTo(0.4 * scale, -8.3 * scale);
-            ctx.lineTo(3.8 * scale, -0.7 * scale);
-            ctx.lineTo(-3.0 * scale, -0.9 * scale);
-            ctx.closePath();
-            ctx.stroke();
-
-            ctx.fillStyle = '#cbd5e1';
-            ctx.fillRect(-1.8 * scale, 2.8 * scale, 2.4, 1.6);
-            ctx.fillStyle = '#fb923c';
-            ctx.fillRect(0.6 * scale, 3.6 * scale, 2.0, 1.4);
+            // 5) Micro-esquirlas metálicas y restos de brasa en el quiebre central
+            ctx.fillStyle = '#94a3b8';
+            ctx.fillRect(-1.8 * scale, 2.8 * scale, 2.1, 1.4);
+            ctx.fillStyle = '#f97316';
+            ctx.fillRect(0.6 * scale, 3.6 * scale, 1.7, 1.2);
 
             ctx.restore();
             ctx.globalAlpha = 1;
@@ -2006,6 +2132,9 @@
         _isCriticalParticleShape(shape) {
             return (
                 shape === 'bolt' ||
+                shape === 'flame' ||
+                shape === 'fire-wisp' ||
+                shape === 'short-spark' ||
                 shape === 'muzzle-flash' ||
                 shape === 'shockwave' ||
                 shape === 'glow' ||
@@ -2118,6 +2247,29 @@
                 p.expandFrom = opts.expandFrom !== undefined ? opts.expandFrom : p.size;
                 p.expandTo = opts.expandTo !== undefined ? opts.expandTo : p.size * 1.4;
                 p.holdUntil = opts.holdUntil !== undefined ? opts.holdUntil : 0;
+            }
+            if (shape === 'flame') {
+                p.length = opts.length !== undefined ? opts.length : (p.size * 3.2);
+                p.width = opts.width !== undefined ? opts.width : (p.size * 1.45);
+                p.baseAngle = opts.angle !== undefined ? opts.angle : 0;
+                p.spread = opts.curl !== undefined ? opts.curl : ((p.seed - 0.5) * 1.2);
+                p.expandFrom = opts.expandFrom !== undefined ? opts.expandFrom : 0.42;
+                p.expandTo = opts.expandTo !== undefined ? opts.expandTo : 1.15;
+                const rawVar = opts.flameVariant !== undefined ? opts.flameVariant : opts.variant;
+                p.flameVariant = rawVar !== undefined ? (rawVar | 0) : Math.floor(Math.random() * 12);
+                p.flameTone = opts.flameTone || opts.tone || null;
+                const rawFlip = opts.flameFlipY !== undefined ? opts.flameFlipY : opts.flipY;
+                p.flameFlipY = Boolean(rawFlip !== undefined ? rawFlip : (Math.random() < 0.5));
+                p.wobbleSpeed = opts.wobbleSpeed !== undefined ? opts.wobbleSpeed : (5.0 + Math.random() * 7.5);
+            }
+            if (shape === 'fire-wisp') {
+                p.length = opts.length !== undefined ? opts.length : (p.size * 3.6);
+                p.width = opts.width !== undefined ? opts.width : Math.max(1.4, p.size * 0.9);
+                const rawVar = opts.flameVariant !== undefined ? opts.flameVariant : opts.variant;
+                p.flameVariant = rawVar !== undefined ? (rawVar | 0) : Math.floor(Math.random() * 12);
+                p.flameTone = opts.flameTone || opts.tone || null;
+                const rawFlip = opts.flameFlipY !== undefined ? opts.flameFlipY : opts.flipY;
+                p.flameFlipY = Boolean(rawFlip !== undefined ? rawFlip : (Math.random() < 0.5));
             }
             if (shape === 'shockwave' && (opts.expandFrom !== undefined || opts.expandTo !== undefined || opts.endLineWidth !== undefined)) {
                 p.expandFrom = opts.expandFrom !== undefined ? opts.expandFrom : p.size * 0.3;
@@ -3128,14 +3280,120 @@
                     ? ((p.expandTo || p.size * 3.2) + 24)
                     : (p.shape === 'glow'
                         ? ((p.expandTo || p.size * 1.6) + 28)
-                        : (p.shape === 'muzzle-flash'
-                            ? (Math.max(p.length || 24, p.ringRadius || 16) + 28)
-                            : (p.shape === 'collision-flash' ? (p.size * 1.6 + 24) : 24)));
+                        : (p.shape === 'flame'
+                            ? ((p.length || p.size * 3.2) * Math.max(1, p.expandTo || 1.2) + 42)
+                            : (p.shape === 'muzzle-flash'
+                                ? (Math.max(p.length || 24, p.ringRadius || 16) + 28)
+                                : (p.shape === 'collision-flash' ? (p.size * 1.6 + 24) : 28))));
                 if (pos.sx < -cullMargin || pos.sx > this.logicalW + cullMargin || pos.sy < -cullMargin || pos.sy > this.logicalH + cullMargin) continue;
                 const lifeRatio = Math.max(0, p.life / p.maxLife);
                 const alpha = lifeRatio * p.alphaDecay;
                 ctx.globalAlpha = alpha;
-                if (p.shape === 'muzzle-flash') {
+                if (p.shape === 'flame') {
+                    // Llamarada caótica con 12 siluetas x 4 tonos x espejo vertical para que ninguna llama se repita
+                    const progress = 1 - lifeRatio;
+                    const growScale = progress < 0.24
+                        ? ((p.expandFrom || 0.40) + ((p.expandTo || 1.12) - (p.expandFrom || 0.40)) * (progress / 0.24))
+                        : ((p.expandTo || 1.12) * (1 + Math.max(0, progress - 0.24) * 0.16));
+                    const len = Math.max(10, (p.length || p.size * 2.8) * growScale);
+                    const thick = Math.max(9, (p.width || p.size * 1.85) * growScale * (1 + progress * 0.20));
+                    const seed = p.seed || 0.5;
+                    const variant = Number.isFinite(p.flameVariant) ? p.flameVariant : (Math.floor(seed * 100) % 12);
+                    const tone = p.flameTone || (
+                        (p.color && String(p.color).includes('198')) || (p.color && String(p.color).includes('234'))
+                            ? 'deep'
+                            : 'hot'
+                    );
+                    const sprite = (typeof ctx.drawImage === 'function') ? this._getFlameSprite(tone, variant) : null;
+                    const fadeIn = progress < 0.08 ? (progress / 0.08) : 1;
+                    const flameAlpha = Math.max(0, Math.pow(lifeRatio, 0.85) * fadeIn * p.alphaDecay);
+                    const ws = p.wobbleSpeed || 7.2;
+                    const wobbleAng = Math.sin(seed * 41.3 + progress * ws) * 0.20 + (p.spread || 0) * 0.22 * progress;
+                    const baseAng = (p.angle !== undefined ? p.angle : (p.baseAngle || 0)) + wobbleAng;
+
+                    ctx.save();
+                    ctx.translate(pos.sx, pos.sy);
+                    ctx.rotate(baseAng);
+                    if (p.flameFlipY) ctx.scale(1, -1);
+                    if (sprite) {
+                        const backVariant = (variant + 5) % 12;
+                        const backTone = tone === 'hot' ? 'amber' : (tone === 'amber' ? 'deep' : 'ember');
+                        const backSprite = this._getFlameSprite(backTone, backVariant) || sprite;
+                        ctx.globalAlpha = flameAlpha * 0.56;
+                        ctx.drawImage(
+                            backSprite,
+                            -len * 0.24,
+                            -thick * 0.62,
+                            len * 1.12,
+                            thick * 1.24
+                        );
+
+                        const driftY = Math.cos(seed * 29.7 + progress * (ws * 1.15)) * thick * 0.12;
+                        ctx.globalAlpha = flameAlpha * 0.90;
+                        ctx.drawImage(
+                            sprite,
+                            -len * 0.16,
+                            -thick * 0.5 + driftY,
+                            len * 1.04,
+                            thick
+                        );
+                    } else {
+                        const fallbackColor = p.color || '#ff5c10';
+                        ctx.fillStyle = fallbackColor;
+                        ctx.globalAlpha = flameAlpha * 0.55;
+                        ctx.beginPath();
+                        ctx.arc(len * 0.3, 0, Math.max(4, thick * 0.45), 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                    ctx.restore();
+                } else if (p.shape === 'fire-wisp') {
+                    // Bocanada pequeña caótica y difusa (sin puntas afiladas ni formas idénticas)
+                    const spd = Math.hypot(p.vx, p.vy);
+                    const ang = spd > 1 ? Math.atan2(p.vy, p.vx) : (p.angle || 0);
+                    const len = Math.max(9, (p.length || p.size * 3.4) * (0.72 + 0.48 * lifeRatio));
+                    const thick = Math.max(6, (p.width || p.size * 1.55) * (0.65 + 0.55 * lifeRatio));
+                    const variant = Number.isFinite(p.flameVariant) ? p.flameVariant : (Math.floor((p.seed || 0.3) * 37) % 12);
+                    const tone = p.flameTone || ((p.seed || 0.5) > 0.5 ? 'hot' : 'amber');
+                    const sprite = (typeof ctx.drawImage === 'function')
+                        ? this._getFlameSprite(tone, variant)
+                        : null;
+                    ctx.save();
+                    ctx.translate(pos.sx, pos.sy);
+                    ctx.rotate(ang);
+                    if (p.flameFlipY) ctx.scale(1, -1);
+                    ctx.globalAlpha = Math.pow(lifeRatio, 0.92) * p.alphaDecay * 0.78;
+                    if (sprite) {
+                        ctx.drawImage(sprite, -len * 0.65, -thick * 0.5, len * 1.15, thick);
+                    } else if (typeof ctx.createRadialGradient === 'function') {
+                        const r = Math.max(3, thick * 0.55);
+                        const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+                        g.addColorStop(0, p.coreColor || 'rgba(255, 240, 160, 0.85)');
+                        g.addColorStop(0.55, p.color || 'rgba(255, 110, 20, 0.45)');
+                        g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                        ctx.fillStyle = g;
+                        ctx.beginPath();
+                        ctx.arc(0, 0, r, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                    ctx.restore();
+                } else if (p.shape === 'short-spark') {
+                    // Destello difuso diminuto de cortocircuito (sin contorno duro)
+                    const radius = Math.max(2, p.size * (0.75 + (1 - lifeRatio) * 0.9));
+                    if (typeof ctx.createRadialGradient === 'function') {
+                        const g = ctx.createRadialGradient(pos.sx, pos.sy, 0, pos.sx, pos.sy, radius);
+                        g.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
+                        g.addColorStop(0.32, p.color || 'rgba(125, 211, 252, 0.65)');
+                        g.addColorStop(0.7, 'rgba(56, 189, 248, 0.16)');
+                        g.addColorStop(1, 'rgba(56, 189, 248, 0.0)');
+                        ctx.fillStyle = g;
+                    } else {
+                        ctx.fillStyle = p.color || '#7dd3fc';
+                    }
+                    ctx.globalAlpha = Math.pow(lifeRatio, 1.35) * p.alphaDecay;
+                    ctx.beginPath();
+                    ctx.arc(pos.sx, pos.sy, radius, 0, Math.PI * 2);
+                    ctx.fill();
+                } else if (p.shape === 'muzzle-flash') {
                     const progress = 1 - lifeRatio;
                     const scale = 1 - progress * 0.25;
                     const len = (p.length || 16) * scale;

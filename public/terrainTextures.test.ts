@@ -1470,12 +1470,17 @@ test('CANVAS_RENDER layers ship-wreck permanence strictly above beast corpses an
   assert.ok(tile && !tile.items.some((i) => i.type === 'ship-wreck'), 'floor stain tile cache must exclude ship-wreck');
 });
 
-test('createShipDestructionEffect spawns multi-layer fire and electric bolts while leaving a ship-wreck stain', () => {
+test('createShipDestructionEffect spawns massive multi-wave ~8s fire and electric explosion while leaving a ship-wreck stain', () => {
   const gfCode = fs.readFileSync(path.resolve(process.cwd(), 'public/gameFunctions.js'), 'utf8');
   const rayoCode = fs.readFileSync(path.resolve(process.cwd(), 'public/rayoElectrico.js'), 'utf8');
 
   const spawned: Array<Record<string, unknown>> = [];
   const stains: Array<Record<string, unknown>> = [];
+  const scheduled: Array<{ id: number; delay: number; fn: () => void; cleared?: boolean }> = [];
+  let nextTimerId = 1;
+  const gameOverScreen = { style: { display: 'none' } };
+  let onGameOverCalls = 0;
+
   const sandbox: Record<string, unknown> = {
     Math,
     Number,
@@ -1490,40 +1495,112 @@ test('createShipDestructionEffect spawns multi-layer fire and electric bolts whi
     USE_CANVAS_RENDER: true,
     WEAPON_SYSTEM: { RIFLE: {}, SHOTGUN: {}, MACHINEGUN: {}, SNIPER: {}, BAZOOKA: {}, MINIGUN: {} },
     COLOR_SYSTEM: { MAX_LEVEL: 32 },
+    DIRECTED_CORPSE_SYSTEM: { splashDamageTotal: 0 },
+    TENTACLE_SYSTEM: { tentacleDamageTotal: 0, tentaclesDestroyed: 0 },
     CANVAS_RENDER: {
       spawnParticle: (p: Record<string, unknown>) => { spawned.push(p); },
     },
     gameState: {
+      gameActive: true,
       playerX: 900,
       playerY: 900,
+      playerRotation: 42,
+      playerLives: 1,
+      score: 1200,
+      hits: 5,
+      wallsDestroyed: 2,
+      specialHits: 0,
+      greenHits: 0,
+      maxLevelReached: 1,
       stains,
       damagedBricks: new Map(),
       destroyedBricks: new Set(),
       obstacles: [],
+      keys: {},
     },
-    gameContainer: { classList: { add: () => {}, remove: () => {} } },
-    document: { getElementById: () => null },
-    setTimeout: () => 0,
-    clearTimeout: () => {},
+    gameOverScreen,
+    finalScoreElement: null,
+    gameOverMessage: null,
+    player: null,
+    formatScore: (n: number) => String(n),
+    getAllActiveHomeBases: () => [],
+    gameContainer: { offsetWidth: 0, classList: { add: () => {}, remove: () => {} } },
+    document: { body: { dataset: { state: 'playing' } }, getElementById: () => null },
+    TRIANGUL0_PERSISTENCE: { onGameOver: () => { onGameOverCalls++; } },
+    setTimeout: (fn: () => void, delay?: number) => {
+      const id = nextTimerId++;
+      scheduled.push({ id, delay: Number(delay) || 0, fn });
+      return id;
+    },
+    clearTimeout: (id: number) => {
+      const hit = scheduled.find((t) => t.id === id);
+      if (hit) hit.cleared = true;
+    },
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(
-    `${rayoCode}; ${gfCode}; this.__explode = createShipDestructionEffect; this.__cleanup = cleanupOldStains;`,
+    `${rayoCode}; ${gfCode}; this.__explode = createShipDestructionEffect; this.__endGame = endGame; this.__clear = clearPendingShipDestruction; this.__cleanup = cleanupOldStains; this.__dur = SHIP_DESTRUCTION_DURATION_MS;`,
     sandbox
   );
 
+  assert.equal(sandbox.__dur, 8000, 'ship destruction duration should be 8 seconds');
   const explode = sandbox.__explode as (x: number, y: number, rot: number, opts: Record<string, unknown>) => Record<string, unknown>;
   const cleanup = sandbox.__cleanup as () => void;
   const wreck = explode(900, 900, 42, { isLocal: true, bluePlayerActive: true });
 
   assert.equal(wreck.type, 'ship-wreck');
-  assert.ok(spawned.some((p) => p.shape === 'glow' && Number(p.expandTo) >= 80), 'explosion should emit large expanding fireball glow');
-  assert.ok(spawned.filter((p) => p.shape === 'shockwave').length >= 2, 'explosion should emit dual fire + electric shockwaves');
-  assert.ok(spawned.filter((p) => p.shape === 'bolt').length >= 8, 'explosion should emit radial electric lightning bolts');
-  assert.ok(spawned.filter((p) => p.shape === 'ember').length >= 24, 'explosion should emit dense fire embers');
-  assert.ok(spawned.filter((p) => p.shape === 'debris').length >= 14, 'explosion should emit flying ship debris');
+  const forbiddenSolid = new Set(['shockwave', 'collision-flash', 'debris', 'rect', 'droplet', 'ember', 'glow', 'circle']);
+  assert.equal(
+    spawned.filter((p) => forbiddenSolid.has(String(p.shape))).length,
+    0,
+    'explosion must not contain solid/geometric circles, rings, or polygons'
+  );
+  const flames = spawned.filter((p) => p.shape === 'flame');
+  assert.ok(flames.length >= 18, 'explosion should emit billowing organic flame tongues');
+  const maxFlameLen = Math.max(...flames.map((f) => Number(f.length) || 0));
+  assert.ok(maxFlameLen >= 50 && maxFlameLen <= 125, `explosion should be visibly more compact (got max length ${maxFlameLen.toFixed(1)}px)`);
+  const uniqueVariants = new Set(flames.map((f) => f.flameVariant));
+  const uniqueTones = new Set(flames.map((f) => f.flameTone));
+  const flipValues = new Set(flames.map((f) => Boolean(f.flameFlipY)));
+  assert.ok(uniqueVariants.size >= 8, `flames should use many distinct silhouettes (got ${uniqueVariants.size})`);
+  assert.ok(uniqueTones.size >= 3, `flames should mix multiple color tones (got ${uniqueTones.size})`);
+  assert.equal(flipValues.size, 2, 'flames should randomly flip vertically for asymmetry');
+  assert.ok(spawned.filter((p) => p.shape === 'fire-wisp').length >= 20, 'explosion should emit soft trailing fire wisps');
+  assert.ok(spawned.filter((p) => p.shape === 'smoke').length >= 6, 'explosion should emit soft smoke clouds');
+  const initialBolts = spawned.filter((p) => p.shape === 'bolt');
+  assert.ok(initialBolts.length >= 3, 'explosion should emit short-circuit micro-arcs');
+  for (const b of initialBolts) {
+    const pts = (b.points as Array<{ x: number; y: number }>) || [];
+    const span = pts.length >= 2
+      ? Math.hypot(pts[pts.length - 1].x - pts[0].x, pts[pts.length - 1].y - pts[0].y)
+      : 0;
+    assert.ok(span <= 24, `short-circuit bolt should stay tiny (got ${span.toFixed(1)}px)`);
+    assert.ok(Number(b.strokeWidth) <= 0.75, 'short-circuit bolt should be thin');
+    assert.ok(((b.branches as unknown[]) || []).length <= 3, 'short-circuit bolt should have at most 1 tiny branch');
+  }
+  const waveDelays = scheduled.map((t) => t.delay).filter((d) => d >= 200 && d < 8000);
+  assert.ok(waveDelays.length >= 10 && Math.max(...waveDelays) >= 7000, 'flame and short-circuit sequence must span ~8 seconds');
+
+  // Execute delayed cascade waves including peak flame wave and short-circuit pops
+  const prevCount = spawned.length;
+  for (const t of scheduled) {
+    if (!t.cleared && t.delay >= 200) t.fn();
+  }
+  assert.ok(spawned.length > prevCount + 250, 'cascading explosion waves must spawn abundant follow-up flames & short circuits');
+  assert.equal(
+    spawned.filter((p) => forbiddenSolid.has(String(p.shape))).length,
+    0,
+    'follow-up waves must also contain zero solid/geometric shapes'
+  );
+  for (const b of spawned.filter((p) => p.shape === 'bolt')) {
+    const pts = (b.points as Array<{ x: number; y: number }>) || [];
+    const span = pts.length >= 2
+      ? Math.hypot(pts[pts.length - 1].x - pts[0].x, pts[pts.length - 1].y - pts[0].y)
+      : 0;
+    assert.ok(span <= 24, `every short-circuit bolt must stay tiny (got ${span.toFixed(1)}px)`);
+  }
 
   // Even when thousands of old stains accumulate, ship-wreck persists permanently
   for (let i = 0; i < 600; i++) {
@@ -1531,6 +1608,32 @@ test('createShipDestructionEffect spawns multi-layer fire and electric bolts whi
   }
   cleanup();
   assert.ok(stains.some((s) => s.type === 'ship-wreck'), 'cleanupOldStains must permanently retain ship-wreck');
+
+  // Verify endGame keeps "JUGAR DE NUEVO" hidden until 8000ms timer fires
+  scheduled.length = 0;
+  (sandbox.__endGame as () => void)();
+  assert.equal(gameOverScreen.style.display, 'none', 'game over panel must stay hidden during explosion');
+  assert.equal(((sandbox.document as { body: { dataset: { state: string } } }).body.dataset.state), 'dying');
+  assert.equal(onGameOverCalls, 0);
+
+  // Duplicate endGame calls during explosion must be ignored
+  const countAfterFirst = scheduled.length;
+  (sandbox.__endGame as () => void)();
+  assert.equal(scheduled.length, countAfterFirst, 'duplicate endGame during animation must no-op');
+
+  const reveal = scheduled.find((t) => t.delay === 8000);
+  assert.ok(reveal, 'endGame must schedule game over reveal at 8000ms');
+  reveal.fn();
+  assert.equal(gameOverScreen.style.display, 'block', 'game over panel appears once explosion finishes');
+  assert.equal(((sandbox.document as { body: { dataset: { state: string } } }).body.dataset.state), 'gameover');
+  assert.equal(onGameOverCalls, 1);
+
+  // Cancel helper clears pending timers cleanly
+  scheduled.length = 0;
+  (sandbox.gameState as { gameActive: boolean }).gameActive = true;
+  (sandbox.__endGame as () => void)();
+  (sandbox.__clear as () => void)();
+  assert.ok(scheduled.every((t) => t.cleared), 'clearPendingShipDestruction must clear all timers');
 });
 
 test('brick damage sync and canvas rendering show cracks on teammates screens even for single-hit and fractional damage', () => {
@@ -1701,5 +1804,121 @@ test('brick damage sync and canvas rendering show cracks on teammates screens ev
 
   assert.ok(strokes.includes('rgba(255, 248, 232, 0.42)'), 'damaged bricks must render pale chipped edge highlight along cracks');
   assert.ok(strokes.includes('rgba(10, 12, 16, 0.96)'), 'damaged bricks must render deep dark fissure cracks');
-  assert.ok(strokes.some((s) => s.startsWith('rgba(255,153,0,')), 'critical brick at health=1 (dmgTier=4) must render pulsing orange border');
+  assert.ok(!strokes.some((s) => s.startsWith('rgba(255,153,0,')), 'damaged bricks must NOT render yellow/orange pulsing border');
+});
+
+test('ship-wreck renderer uses original dark sleek hull style without added bright triangle rim', () => {
+  const strokes: string[] = [];
+  const fakeCtx = {
+    save: () => {},
+    restore: () => {},
+    translate: () => {},
+    rotate: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    ellipse: () => {},
+    arc: () => {},
+    fill: () => {},
+    fillRect: () => {},
+    stroke: () => { strokes.push(String(fakeCtx.strokeStyle)); },
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+  };
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Set,
+    Map,
+    Array,
+    gameState: { cameraX: 600, cameraY: 600, stains: [] },
+    document: { createElement: () => ({ width: 0, height: 0, getContext: () => fakeCtx, style: {} }) },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${terrainCode}; ${canvasCode}; this.__C = CANVAS_RENDER;`, sandbox);
+  const CR = sandbox.__C as {
+    ctx: unknown;
+    logicalW: number;
+    logicalH: number;
+    _drawShipWreckStain: (ctx: unknown, s: Record<string, unknown>, ox: number, oy: number) => void;
+  };
+  CR.ctx = fakeCtx;
+  CR.logicalW = 600;
+  CR.logicalH = 600;
+  CR._drawShipWreckStain(fakeCtx, { type: 'ship-wreck', x: 900, y: 900, color: '#e94560', size: 1, shape: 0.25, opacity: 0.92 }, 600, 600);
+  assert.ok(strokes.includes('#0a0c10'), 'original dark wing outline must be restored');
+  assert.ok(!strokes.includes('rgba(241, 245, 249, 0.72)'), 'extra bright white triangle outline must be removed');
+  assert.ok(!strokes.includes('rgba(226, 232, 240, 0.55)'), 'extra bright wing outlines must be removed');
+});
+
+test('remote enemy sample buffer interpolates smoothly and extrapolates monotonically under network jitter', () => {
+  const gfCode = fs.readFileSync(path.resolve(process.cwd(), 'public/gameFunctions.js'), 'utf8');
+  let fakeNow = 0;
+  const enemy: Record<string, unknown> = { id: 'e1', type: 'green', x: 100, y: 200 };
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Set,
+    Map,
+    Array,
+    Object,
+    console,
+    performance: { now: () => fakeNow },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    REGION_WIDTH: 600,
+    REGION_HEIGHT: 600,
+    WEAPON_SYSTEM: { RIFLE: {}, SHOTGUN: {}, MACHINEGUN: {}, SNIPER: {}, BAZOOKA: {}, MINIGUN: {} },
+    COLOR_SYSTEM: { MAX_LEVEL: 32 },
+    gameState: { enemies: [enemy] },
+    document: { getElementById: () => null },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${gfCode}; this.__push = pushEnemySyncSample; this.__step = stepSyncedRemoteEnemies;`, sandbox);
+
+  const push = sandbox.__push as (e: Record<string, unknown>, x: number, y: number, vx: number, vy: number, t: number) => void;
+  const step = sandbox.__step as () => void;
+
+  // Simulate jittery packet arrivals moving at 200 px/s along +X
+  const packets = [
+    { t: 0, x: 100 },
+    { t: 33, x: 106.6 },
+    { t: 88, x: 117.6 },
+    { t: 121, x: 124.2 },
+    { t: 170, x: 134.0 },
+  ];
+  let pi = 0;
+  const xs: number[] = [];
+  for (let ms = 0; ms <= 210; ms += 16) {
+    fakeNow = ms;
+    while (pi < packets.length && packets[pi].t <= ms) {
+      push(enemy, packets[pi].x, 200, 200, 0, packets[pi].t);
+      pi++;
+    }
+    step();
+    xs.push(Number(enemy.x));
+  }
+
+  // Must progress monotonically without backward jumps or huge snap spikes
+  for (let i = 1; i < xs.length; i++) {
+    const dx = xs[i] - xs[i - 1];
+    assert.ok(dx >= -0.01, `enemy must not snap backward under jitter (dx=${dx.toFixed(2)})`);
+    assert.ok(dx <= 9.0, `enemy must not jump abruptly under jitter (dx=${dx.toFixed(2)})`);
+  }
+  assert.ok(xs[xs.length - 1] > 120, `enemy should advance smoothly toward latest sample (end=${xs[xs.length - 1].toFixed(1)})`);
+
+  // Teleport (>180px) must snap immediately
+  push(enemy, 600, 200, 0, 0, 220);
+  fakeNow = 220;
+  step();
+  assert.equal(enemy.x, 600, 'teleport distance must snap immediately');
 });
