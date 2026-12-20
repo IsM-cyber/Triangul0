@@ -8,27 +8,40 @@ import {
   validatePassword,
   validateUsername,
 } from '../shared/saveRules.ts';
-import { hashPassword, signAuthToken, verifyAuthToken, verifyPassword } from './auth.ts';
+import {
+  generateOpaqueSessionToken,
+  hashPassword,
+  hashSessionToken,
+  verifyAuthToken,
+  verifyPassword,
+} from './auth.ts';
 import { parseAllowedOrigins, resolveCorsOriginHeader } from './cors.ts';
 import { normalizeRoomCode } from '../shared/roomRules.ts';
+import { SESSION_TTL_MS } from '../shared/sessionRules.ts';
 import { RoomManager } from './rooms.ts';
 import {
+  createSessionRecord,
   createUserAccount,
   DatabaseConfigError,
+  deleteSessionByTokenHash,
   DuplicateUsernameError,
+  findSessionByTokenHash,
   findUserById,
   findUserByUsername,
   getStorageMode,
   sanitizePublicProfile,
+  touchSessionRecord,
   updateUserGameState,
   type StoredUserRecord,
 } from './store.ts';
 
 const SESSION_COOKIE_NAME = 'triangul0_session';
-const SEVEN_DAYS_MS = 1000 * 60 * 60 * 24 * 7;
+const SEVEN_DAYS_MS = SESSION_TTL_MS;
 
 interface AuthedRequest extends Request {
   authUser?: StoredUserRecord;
+  authTokenHash?: string | null;
+  authTokenRaw?: string | null;
   usedCookieAuth?: boolean;
 }
 
@@ -105,23 +118,50 @@ function verifyMutationOrigin(req: Request): boolean {
   return false;
 }
 
-async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
+function extractAuthToken(req: Request): { token: string | null; usedCookieAuth: boolean } {
   const authHeader = req.get('authorization');
-  let token: string | null = null;
-  let usedCookieAuth = false;
-
   if (authHeader && authHeader.startsWith('Bearer ')) {
-    token = authHeader.slice('Bearer '.length).trim();
-  } else {
-    const cookies = parseCookies(req.get('cookie'));
-    if (cookies[SESSION_COOKIE_NAME]) {
-      token = cookies[SESSION_COOKIE_NAME];
-      usedCookieAuth = true;
+    const bearer = authHeader.slice('Bearer '.length).trim();
+    if (bearer) {
+      return { token: bearer, usedCookieAuth: false };
     }
   }
+  const cookies = parseCookies(req.get('cookie'));
+  if (cookies[SESSION_COOKIE_NAME]) {
+    return { token: cookies[SESSION_COOKIE_NAME], usedCookieAuth: true };
+  }
+  return { token: null, usedCookieAuth: false };
+}
+
+async function resolveSessionUser(token: string): Promise<{ user: StoredUserRecord; tokenHash: string | null } | null> {
+  // Primary: database-persisted opaque session (survives serverless cold starts without JWT_SECRET)
+  const tokenHash = hashSessionToken(token);
+  const storedSession = await findSessionByTokenHash(tokenHash);
+  if (storedSession) {
+    const user = await findUserById(storedSession.userId);
+    if (!user) {
+      await deleteSessionByTokenHash(tokenHash).catch(() => undefined);
+      return null;
+    }
+    return { user, tokenHash };
+  }
+
+  // Backward-compatibility: accept still-valid signed JWT tokens
+  const jwtPayload = verifyAuthToken(token);
+  if (jwtPayload) {
+    const user = await findUserById(jwtPayload.sub);
+    if (!user) return null;
+    return { user, tokenHash: null };
+  }
+
+  return null;
+}
+
+async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
+  const { token, usedCookieAuth } = extractAuthToken(req);
 
   if (!token) {
-    res.status(401).json({ error: 'Debes iniciar sesión para continuar.' });
+    res.status(401).json({ error: 'Debes iniciar sesión para continuar.', code: 'SESSION_REQUIRED' });
     return;
   }
 
@@ -130,19 +170,16 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
     return;
   }
 
-  const payload = verifyAuthToken(token);
-  if (!payload) {
-    res.status(401).json({ error: 'Tu sesión expiró. Vuelve a iniciar sesión.' });
-    return;
-  }
-
   try {
-    const user = await findUserById(payload.sub);
-    if (!user) {
-      res.status(401).json({ error: 'Usuario no encontrado.' });
+    const resolved = await resolveSessionUser(token);
+    if (!resolved) {
+      clearSessionCookie(req, res);
+      res.status(401).json({ error: 'Tu sesión expiró. Vuelve a iniciar sesión.', code: 'SESSION_EXPIRED' });
       return;
     }
-    req.authUser = user;
+    req.authUser = resolved.user;
+    req.authTokenHash = resolved.tokenHash;
+    req.authTokenRaw = token;
     req.usedCookieAuth = usedCookieAuth;
     next();
   } catch (err) {
@@ -162,7 +199,7 @@ async function ensureMigratedUser(user: StoredUserRecord): Promise<StoredUserRec
 export function createApiApp(roomManager: RoomManager = new RoomManager()): express.Express {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '4mb' }));
 
   const allowedOrigins = parseAllowedOrigins(process.env.ALLOWED_ORIGINS);
   const applyRoomCors = (req: Request, res: Response, next: NextFunction): void => {
@@ -251,7 +288,8 @@ export function createApiApp(roomManager: RoomManager = new RoomManager()): expr
 
       const passwordHash = await hashPassword(passCheck.value);
       const created = await createUserAccount(userCheck.value, passwordHash);
-      const token = signAuthToken({ sub: created.id, username: created.username });
+      const token = generateOpaqueSessionToken();
+      await createSessionRecord(hashSessionToken(token), created.id, created.username, SEVEN_DAYS_MS);
       setSessionCookie(req, res, token);
 
       res.status(201).json({
@@ -290,7 +328,8 @@ export function createApiApp(roomManager: RoomManager = new RoomManager()): expr
       }
 
       const syncedUser = await ensureMigratedUser(existing);
-      const token = signAuthToken({ sub: syncedUser.id, username: syncedUser.username });
+      const token = generateOpaqueSessionToken();
+      await createSessionRecord(hashSessionToken(token), syncedUser.id, syncedUser.username, SEVEN_DAYS_MS);
       setSessionCookie(req, res, token);
 
       res.json({
@@ -302,40 +341,43 @@ export function createApiApp(roomManager: RoomManager = new RoomManager()): expr
     }
   });
 
-  app.post('/api/logout', (req, res) => {
+  app.post('/api/logout', async (req, res) => {
+    const { token } = extractAuthToken(req);
+    if (token) {
+      await deleteSessionByTokenHash(hashSessionToken(token)).catch(() => undefined);
+    }
     clearSessionCookie(req, res);
     res.json({ ok: true });
   });
 
+  app.post('/api/session/heartbeat', requireAuth, async (req: AuthedRequest, res) => {
+    if (req.authTokenHash) {
+      await touchSessionRecord(req.authTokenHash, SEVEN_DAYS_MS).catch(() => undefined);
+    }
+    if (req.authTokenRaw) {
+      setSessionCookie(req, res, req.authTokenRaw);
+    }
+    res.json({ ok: true, serverTime: new Date().toISOString() });
+  });
+
   app.get('/api/session', async (req, res, next) => {
     try {
-      const authHeader = req.get('authorization');
-      let token: string | null = null;
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        token = authHeader.slice('Bearer '.length).trim();
-      } else {
-        const cookies = parseCookies(req.get('cookie'));
-        if (cookies[SESSION_COOKIE_NAME]) {
-          token = cookies[SESSION_COOKIE_NAME];
-        }
-      }
+      const { token } = extractAuthToken(req);
       if (!token) {
         res.json({ authenticated: false, user: null });
         return;
       }
-      const payload = verifyAuthToken(token);
-      if (!payload) {
+      const resolved = await resolveSessionUser(token);
+      if (!resolved) {
         clearSessionCookie(req, res);
         res.json({ authenticated: false, user: null });
         return;
       }
-      const user = await findUserById(payload.sub);
-      if (!user) {
-        clearSessionCookie(req, res);
-        res.json({ authenticated: false, user: null });
-        return;
+      if (resolved.tokenHash) {
+        await touchSessionRecord(resolved.tokenHash, SEVEN_DAYS_MS).catch(() => undefined);
       }
-      const syncedUser = await ensureMigratedUser(user);
+      setSessionCookie(req, res, token);
+      const syncedUser = await ensureMigratedUser(resolved.user);
       res.json({
         authenticated: true,
         user: sanitizePublicProfile(syncedUser),
@@ -373,6 +415,12 @@ export function createApiApp(roomManager: RoomManager = new RoomManager()): expr
         res.status(404).json({ error: 'No se pudo actualizar la partida del usuario.' });
         return;
       }
+      if (req.authTokenHash) {
+        await touchSessionRecord(req.authTokenHash, SEVEN_DAYS_MS).catch(() => undefined);
+      }
+      if (req.authTokenRaw) {
+        setSessionCookie(req, res, req.authTokenRaw);
+      }
 
       res.json({
         ok: true,
@@ -393,6 +441,12 @@ export function createApiApp(roomManager: RoomManager = new RoomManager()): expr
         res.status(404).json({ error: 'No se pudo reiniciar el mundo del usuario.' });
         return;
       }
+      if (req.authTokenHash) {
+        await touchSessionRecord(req.authTokenHash, SEVEN_DAYS_MS).catch(() => undefined);
+      }
+      if (req.authTokenRaw) {
+        setSessionCookie(req, res, req.authTokenRaw);
+      }
       res.json({
         ok: true,
         user: sanitizePublicProfile(updated),
@@ -405,6 +459,15 @@ export function createApiApp(roomManager: RoomManager = new RoomManager()): expr
   app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof DatabaseConfigError) {
       res.status(503).json({ error: err.message });
+      return;
+    }
+    const errObj = err && typeof err === 'object' ? (err as { type?: string; status?: number; statusCode?: number }) : null;
+    if (errObj?.type === 'entity.too.large' || errObj?.status === 413 || errObj?.statusCode === 413) {
+      res.status(413).json({ error: 'La partida es demasiado grande para enviarla en una sola petición.' });
+      return;
+    }
+    if (errObj?.type === 'entity.parse.failed' || errObj?.status === 400 || errObj?.statusCode === 400) {
+      res.status(400).json({ error: 'El formato de los datos enviados no es válido.' });
       return;
     }
     console.error('[Triangul0 API Error]', err);

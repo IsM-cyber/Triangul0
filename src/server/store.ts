@@ -15,6 +15,16 @@ export interface StoredUserRecord extends PersistedUserProfile {
   passwordHash: string;
 }
 
+export interface StoredSessionRecord {
+  tokenHash: string;
+  userId: string;
+  username: string;
+  createdAt: string;
+  lastActivityAt: string;
+  expiresAt: string;
+  expiresAtDate?: Date;
+}
+
 export type StorageMode = 'mongodb-atlas' | 'local-file-fallback';
 
 export class DuplicateUsernameError extends Error {
@@ -33,10 +43,12 @@ export class DatabaseConfigError extends Error {
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const LOCAL_DB_PATH = path.join(DATA_DIR, 'triangul0-users.json');
+const LOCAL_SESSIONS_PATH = path.join(DATA_DIR, 'triangul0-sessions.json');
 
 interface GlobalMongoCache {
   clientPromise?: Promise<MongoClient>;
   indexesReady?: boolean;
+  sessionIndexesReady?: boolean;
 }
 
 const globalForMongo = globalThis as unknown as {
@@ -93,6 +105,31 @@ async function getMongoCollection(): Promise<Collection<StoredUserRecord>> {
     await collection.createIndex({ usernameLower: 1 }, { unique: true });
     await collection.createIndex({ id: 1 }, { unique: true });
     cache.indexesReady = true;
+  }
+  return collection;
+}
+
+async function getMongoSessionsCollection(): Promise<Collection<StoredSessionRecord>> {
+  const uri = getValidMongoUri();
+  if (!uri) {
+    throw new DatabaseConfigError('MONGODB_URI no tiene un formato válido.');
+  }
+  const cache = getMongoCache();
+  if (!cache.clientPromise) {
+    const client = new MongoClient(uri, {
+      maxPoolSize: 10,
+      serverSelectionTimeoutMS: 8000,
+    });
+    cache.clientPromise = client.connect();
+  }
+  const client = await cache.clientPromise;
+  const dbName = process.env.MONGODB_DB?.trim() || undefined;
+  const db = dbName ? client.db(dbName) : client.db();
+  const collection = db.collection<StoredSessionRecord>('sessions');
+  if (!cache.sessionIndexesReady) {
+    await collection.createIndex({ tokenHash: 1 }, { unique: true });
+    await collection.createIndex({ expiresAtDate: 1 }, { expireAfterSeconds: 0 });
+    cache.sessionIndexesReady = true;
   }
   return collection;
 }
@@ -231,3 +268,135 @@ export async function updateUserGameState(
     return users[idx];
   });
 }
+
+async function readLocalSessions(): Promise<StoredSessionRecord[]> {
+  try {
+    const content = await fs.readFile(LOCAL_SESSIONS_PATH, 'utf8');
+    const parsed = JSON.parse(content);
+    return Array.isArray(parsed) ? (parsed as StoredSessionRecord[]) : [];
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') {
+      return [];
+    }
+    throw err;
+  }
+}
+
+async function writeLocalSessions(sessions: StoredSessionRecord[]): Promise<void> {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  const tempPath = `${LOCAL_SESSIONS_PATH}.${process.pid}.tmp`;
+  await fs.writeFile(tempPath, JSON.stringify(sessions, null, 2), { mode: 0o600 });
+  await fs.rename(tempPath, LOCAL_SESSIONS_PATH);
+}
+
+export async function createSessionRecord(
+  tokenHash: string,
+  userId: string,
+  username: string,
+  ttlMs: number,
+): Promise<StoredSessionRecord> {
+  const now = Date.now();
+  const expiresAtMs = now + ttlMs;
+  const record: StoredSessionRecord = {
+    tokenHash,
+    userId,
+    username,
+    createdAt: new Date(now).toISOString(),
+    lastActivityAt: new Date(now).toISOString(),
+    expiresAt: new Date(expiresAtMs).toISOString(),
+    expiresAtDate: new Date(expiresAtMs),
+  };
+
+  const mode = getStorageMode();
+  if (mode === 'mongodb-atlas') {
+    const col = await getMongoSessionsCollection();
+    await col.insertOne(record);
+    return record;
+  }
+
+  return enqueueLocalMutation(async () => {
+    const sessions = await readLocalSessions();
+    const nowIso = new Date(now).toISOString();
+    const active = sessions.filter((s) => s && typeof s.expiresAt === 'string' && s.expiresAt > nowIso);
+    const { expiresAtDate: _unused, ...localRecord } = record;
+    active.push(localRecord);
+    // Keep local file bounded
+    const trimmed = active.slice(-500);
+    await writeLocalSessions(trimmed);
+    return localRecord;
+  });
+}
+
+export async function findSessionByTokenHash(tokenHash: string): Promise<StoredSessionRecord | null> {
+  if (!tokenHash) return null;
+  const nowIso = new Date().toISOString();
+  const mode = getStorageMode();
+  if (mode === 'mongodb-atlas') {
+    const col = await getMongoSessionsCollection();
+    const doc = await col.findOne({ tokenHash });
+    if (!doc) return null;
+    if (typeof doc.expiresAt !== 'string' || doc.expiresAt <= nowIso) {
+      await col.deleteOne({ tokenHash }).catch(() => undefined);
+      return null;
+    }
+    return doc;
+  }
+
+  const sessions = await readLocalSessions();
+  const match = sessions.find((s) => s && s.tokenHash === tokenHash);
+  if (!match) return null;
+  if (typeof match.expiresAt !== 'string' || match.expiresAt <= nowIso) {
+    return null;
+  }
+  return match;
+}
+
+export async function touchSessionRecord(tokenHash: string, ttlMs: number): Promise<void> {
+  if (!tokenHash) return;
+  const now = Date.now();
+  const expiresAtMs = now + ttlMs;
+  const lastActivityAt = new Date(now).toISOString();
+  const expiresAt = new Date(expiresAtMs).toISOString();
+  const mode = getStorageMode();
+
+  if (mode === 'mongodb-atlas') {
+    const col = await getMongoSessionsCollection();
+    await col.updateOne(
+      { tokenHash },
+      { $set: { lastActivityAt, expiresAt, expiresAtDate: new Date(expiresAtMs) } },
+    );
+    return;
+  }
+
+  await enqueueLocalMutation(async () => {
+    const sessions = await readLocalSessions();
+    const idx = sessions.findIndex((s) => s && s.tokenHash === tokenHash);
+    if (idx === -1) return;
+    sessions[idx] = {
+      ...sessions[idx],
+      lastActivityAt,
+      expiresAt,
+    };
+    await writeLocalSessions(sessions);
+  });
+}
+
+export async function deleteSessionByTokenHash(tokenHash: string): Promise<void> {
+  if (!tokenHash) return;
+  const mode = getStorageMode();
+  if (mode === 'mongodb-atlas') {
+    const col = await getMongoSessionsCollection();
+    await col.deleteOne({ tokenHash });
+    return;
+  }
+
+  await enqueueLocalMutation(async () => {
+    const sessions = await readLocalSessions();
+    const next = sessions.filter((s) => s && s.tokenHash !== tokenHash);
+    if (next.length !== sessions.length) {
+      await writeLocalSessions(next);
+    }
+  });
+}
+

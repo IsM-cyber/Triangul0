@@ -72,35 +72,131 @@
     const dmg = rawDmg > 0 ? Math.max(1, Math.min(6, Math.ceil(rawDmg))) : 0;
     if (dmg <= 0 || Math.max(w, h) < 3 || Math.min(w, h) < 2) return [];
 
+    const clampX = (v) => Math.max(0.25, Math.min(w - 0.25, v));
+    const clampY = (v) => Math.max(0.25, Math.min(h - 0.25, v));
+    const minDim = Math.min(w, h);
+    const maxDim = Math.max(w, h);
     const rng = createSeededRng((Math.round(seed * 9973) || 17) + dmg * 131);
     const crackCount = dmg >= 5 ? 5 : dmg >= 4 ? 4 : dmg >= 3 ? 4 : dmg >= 2 ? 3 : 2;
+    const alongX = w >= h;
     const segments = [];
 
     for (let i = 0; i < crackCount; i++) {
-      const alongX = w >= h;
-      const startFrac = (i + 0.25 + rng() * 0.5) / crackCount;
+      const startFrac = (i + 0.22 + rng() * 0.56) / crackCount;
       const fromStartSide = rng() < 0.5;
+      const edgePad = Math.min(0.45, minDim * 0.08);
       const x0 = alongX
-        ? Math.max(0.5, Math.min(w - 0.5, w * startFrac))
-        : (fromStartSide ? 0.4 : Math.max(0.4, w - 0.4));
+        ? clampX(w * startFrac)
+        : (fromStartSide ? edgePad : Math.max(edgePad, w - edgePad));
       const y0 = alongX
-        ? (fromStartSide ? 0.4 : Math.max(0.4, h - 0.4))
-        : Math.max(0.5, Math.min(h - 0.5, h * startFrac));
-      const midX = alongX
-        ? Math.max(0.5, Math.min(w - 0.5, x0 + (rng() - 0.5) * w * 0.34))
-        : Math.max(0.4, Math.min(w - 0.4, w * (0.42 + (rng() - 0.5) * 0.28)));
-      const midY = alongX
-        ? Math.max(0.4, Math.min(h - 0.4, h * (0.45 + (rng() - 0.5) * 0.26)))
-        : Math.max(0.5, Math.min(h - 0.5, y0 + (rng() - 0.5) * h * 0.34));
-      const spanRatio = dmg >= 2 ? 0.88 : 0.72;
-      const endX = alongX
-        ? Math.max(0.5, Math.min(w - 0.5, midX + (rng() - 0.5) * w * 0.36))
-        : Math.max(0.4, Math.min(w - 0.4, fromStartSide ? w * spanRatio : w * (1 - spanRatio)));
-      const endY = alongX
-        ? Math.max(0.4, Math.min(h - 0.4, fromStartSide ? h * spanRatio : h * (1 - spanRatio)))
-        : Math.max(0.5, Math.min(h - 0.5, midY + (rng() - 0.5) * h * 0.36));
+        ? (fromStartSide ? edgePad : Math.max(edgePad, h - edgePad))
+        : clampY(h * startFrac);
 
-      segments.push({ x0, y0, midX, midY, endX, endY });
+      const midX = alongX
+        ? clampX(x0 + (rng() - 0.5) * w * 0.30)
+        : clampX(w * (0.44 + (rng() - 0.5) * 0.26));
+      const midY = alongX
+        ? clampY(h * (0.45 + (rng() - 0.5) * 0.26))
+        : clampY(y0 + (rng() - 0.5) * h * 0.30);
+
+      const spanRatio = dmg >= 4 ? (0.76 + rng() * 0.20) : dmg >= 2 ? (0.64 + rng() * 0.24) : (0.48 + rng() * 0.24);
+      const endX = alongX
+        ? clampX(midX + (rng() - 0.5) * w * 0.34)
+        : clampX(fromStartSide ? w * spanRatio : w * (1 - spanRatio));
+      const endY = alongX
+        ? clampY(fromStartSide ? h * spanRatio : h * (1 - spanRatio))
+        : clampY(midY + (rng() - 0.5) * h * 0.34);
+
+      // Build organic multi-point jagged mineral fracture path passing through mid
+      const subSteps = minDim >= 8 ? 3 : 2;
+      const points = [];
+      const jitterAmp = Math.max(0.35, Math.min(1.9, maxDim * 0.055));
+      for (let s = 0; s < subSteps; s++) {
+        const t = s / subSteps;
+        const px = x0 + (midX - x0) * t;
+        const py = y0 + (midY - y0) * t;
+        if (s === 0) {
+          points.push({ x: clampX(px), y: clampY(py) });
+        } else {
+          const jx = (rng() - 0.5) * jitterAmp * (alongX ? 1.0 : 0.75);
+          const jy = (rng() - 0.5) * jitterAmp * (alongX ? 0.75 : 1.0);
+          points.push({ x: clampX(px + jx), y: clampY(py + jy) });
+        }
+      }
+      points.push({ x: midX, y: midY });
+      for (let s = 1; s <= subSteps; s++) {
+        const t = s / subSteps;
+        const px = midX + (endX - midX) * t;
+        const py = midY + (endY - midY) * t;
+        if (s === subSteps) {
+          points.push({ x: clampX(px), y: clampY(py) });
+        } else {
+          const jx = (rng() - 0.5) * jitterAmp * (alongX ? 1.0 : 0.75);
+          const jy = (rng() - 0.5) * jitterAmp * (alongX ? 0.75 : 1.0);
+          points.push({ x: clampX(px + jx), y: clampY(py + jy) });
+        }
+      }
+
+      // Secondary branching micro-hairlines for realistic mineral cleavage
+      const branches = [];
+      const branchChance = dmg >= 4 ? 0.90 : dmg >= 2 ? 0.65 : 0.30;
+      const maxBranches = (dmg >= 4 && minDim >= 6) ? 2 : (minDim >= 4 ? 1 : 0);
+      for (let b = 0; b < maxBranches; b++) {
+        if (rng() > branchChance) continue;
+        const anchorIdx = Math.max(1, Math.min(points.length - 2, 1 + Math.floor(rng() * (points.length - 2))));
+        const anchor = points[anchorIdx];
+        const prev = points[Math.max(0, anchorIdx - 1)];
+        const baseAng = Math.atan2(anchor.y - prev.y, anchor.x - prev.x);
+        const side = (b === 0 ? (rng() < 0.5 ? -1 : 1) : (rng() < 0.5 ? -1 : 1));
+        const forkAng = baseAng + side * (0.48 + rng() * 0.62);
+        const branchLen = Math.max(1.5, Math.min(maxDim * 0.34, minDim * (0.42 + rng() * 0.45)));
+        const bx1 = clampX(anchor.x + Math.cos(forkAng) * branchLen * 0.52 + (rng() - 0.5) * 0.65);
+        const by1 = clampY(anchor.y + Math.sin(forkAng) * branchLen * 0.52 + (rng() - 0.5) * 0.65);
+        const forkAng2 = forkAng + (rng() - 0.5) * 0.55;
+        const bx2 = clampX(bx1 + Math.cos(forkAng2) * branchLen * 0.55);
+        const by2 = clampY(by1 + Math.sin(forkAng2) * branchLen * 0.55);
+        branches.push({
+          points: [
+            { x: anchor.x, y: anchor.y },
+            { x: bx1, y: by1 },
+            { x: bx2, y: by2 },
+          ],
+          weight: 0.42 + rng() * 0.24,
+        });
+      }
+
+      // Tiny chipped masonry pits / dust specks clustered near origin and bends
+      const chips = [];
+      const chipCount = dmg >= 4 ? 3 : dmg >= 2 ? 2 : 1;
+      for (let c = 0; c < chipCount; c++) {
+        const useOrigin = c === 0 || rng() < 0.55;
+        const src = useOrigin ? points[0] : points[Math.min(points.length - 1, 1 + Math.floor(rng() * (points.length - 2)))];
+        const spread = Math.max(0.5, Math.min(2.2, minDim * 0.22));
+        chips.push({
+          x: clampX(src.x + (rng() - 0.5) * spread),
+          y: clampY(src.y + (rng() - 0.5) * spread),
+          r: Math.max(0.38, Math.min(1.05, minDim * (0.065 + rng() * 0.055))),
+          shade: rng() < 0.62 ? 'dark' : 'light',
+        });
+      }
+
+      // Deterministic per-crack depth and thickness so fractures read asymmetrically
+      const depth = 0.68 + rng() * 0.32;
+      const widthScale = 0.78 + rng() * 0.38;
+
+      segments.push({
+        x0,
+        y0,
+        midX,
+        midY,
+        endX,
+        endY,
+        points,
+        branches,
+        chips,
+        depth,
+        widthScale,
+      });
     }
     return segments;
   }
@@ -298,6 +394,51 @@
     if (!c) return null;
     const ctx = c.getContext('2d');
     if (!ctx) return null;
+
+    if (typeof ctx.createImageData === 'function' && typeof ctx.putImageData === 'function') {
+      const img = ctx.createImageData(size, size);
+      const data = img.data;
+      for (let y = 0; y < size; y++) {
+        const ny = y / size;
+        for (let x = 0; x < size; x++) {
+          const nx = x / size;
+          const nCoarse = tileableValueNoise(nx, ny, 6, 2011);
+          const nMed = tileableValueNoise(nx, ny, 14, 2063);
+          const nFine = tileableValueNoise(nx, ny, 28, 2111);
+          const speck = hash2D(x, y, 2027);
+
+          const height = nCoarse * 0.36 + nMed * 0.34 + nFine * 0.30;
+          const delta = (height - 0.5) * 0.42 + (speck - 0.5) * 0.16;
+          const idx = (y * size + x) * 4;
+
+          if (speck > 0.945) {
+            // Tiny mineral mica/quartz glint
+            data[idx] = 248;
+            data[idx + 1] = 245;
+            data[idx + 2] = 236;
+            data[idx + 3] = 68;
+          } else if (speck < 0.065) {
+            // Fine masonry pore / micro-pit
+            data[idx] = 16;
+            data[idx + 1] = 20;
+            data[idx + 2] = 26;
+            data[idx + 3] = 88;
+          } else if (delta >= 0) {
+            data[idx] = 240;
+            data[idx + 1] = 238;
+            data[idx + 2] = 230;
+            data[idx + 3] = Math.min(72, Math.round(delta * 165));
+          } else {
+            data[idx] = 18;
+            data[idx + 1] = 22;
+            data[idx + 2] = 28;
+            data[idx + 3] = Math.min(82, Math.round(-delta * 185));
+          }
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      return c;
+    }
 
     ctx.clearRect(0, 0, size, size);
     const rng = createSeededRng(2027);

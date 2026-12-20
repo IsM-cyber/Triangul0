@@ -2,6 +2,15 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { normalizeRoomCode } from '../shared/roomRules';
 import { buildGameOverWorldSave, buildHydratedLoadState, type PersistedUserProfile } from '../shared/saveRules';
+import {
+  INACTIVITY_TIMEOUT_MS,
+  INACTIVITY_WARNING_LEAD_MS,
+  parseApiResponseText,
+  SESSION_HEARTBEAT_INTERVAL_MS,
+  shouldEmitInactivityWarning,
+  shouldExpireSessionForInactivity,
+  shouldSendSessionHeartbeat,
+} from '../shared/sessionRules';
 
 interface CoopPlayerEntry {
   id: string;
@@ -185,6 +194,10 @@ export const PersistenceShell: React.FC = () => {
   const inFlightSaveRef = useRef<Promise<boolean> | null>(null);
   const sessionEpochRef = useRef<number>(0);
   const activeRoomHydrationRef = useRef<Record<string, unknown> | null>(null);
+  const lastActivityAtRef = useRef<number>(Date.now());
+  const lastHeartbeatAtRef = useRef<number>(Date.now());
+  const inactivityWarningShownRef = useRef<boolean>(false);
+  const inactivityLoggingOutRef = useRef<boolean>(false);
   const lobbyMount = typeof document !== 'undefined' ? document.getElementById('auth-lobby-mount') : null;
 
   useEffect(() => {
@@ -222,6 +235,11 @@ export const PersistenceShell: React.FC = () => {
     });
   }, []);
 
+  const readApiJson = useCallback(async <T = Record<string, unknown>,>(res: Response) => {
+    const rawText = await res.text();
+    return parseApiResponseText<T>(rawText, res.ok, res.status);
+  }, []);
+
   const syncLiveTelemetryFromDom = useCallback(() => {
     const body = document.body;
     const domState = body.dataset.state as GamePhase | undefined;
@@ -237,10 +255,10 @@ export const PersistenceShell: React.FC = () => {
   }, []);
 
   const saveGame = useCallback(
-    async (mode: 'manual' | 'gameover' = 'manual'): Promise<boolean> => {
+    async (mode: 'manual' | 'gameover' = 'manual', opts?: { silent?: boolean }): Promise<boolean> => {
       const currentUser = userRef.current;
       if (!currentUser) {
-        if (mode === 'manual') {
+        if (mode === 'manual' && !opts?.silent) {
           showToast('Inicia sesión para guardar tu progreso en la nube.', true);
         }
         return false;
@@ -256,28 +274,35 @@ export const PersistenceShell: React.FC = () => {
             method: 'POST',
             body: JSON.stringify({ mode, state: snapshot }),
           });
-          const data = await res.json();
-          if (!res.ok) {
-            throw new Error(data.error || 'No se pudo guardar la partida.');
+          const parsed = await readApiJson<{ user?: PersistedUserProfile }>(res);
+          if (!parsed.ok) {
+            throw new Error(parsed.error || 'No se pudo guardar la partida.');
           }
           if (epoch !== sessionEpochRef.current) {
             return true;
           }
-          userRef.current = data.user;
-          setUser(data.user);
-          const regionsCount = data.user.world.exploredRegions.length;
-          if (mode === 'manual') {
-            showToast(
-              `PARTIDA GUARDADA (G) · ${regionsCount} ${regionsCount === 1 ? 'REGIÓN' : 'REGIONES'} · POSICIÓN Y MUNICIONES GUARDADAS`,
-            );
-          } else {
-            showToast(
-              `EXPLORACIÓN Y MANCHAS GUARDADAS (${regionsCount} ${regionsCount === 1 ? 'REGIÓN' : 'REGIONES'}) · AL MORIR REINICIAS EN EL INICIO SIN MUNICIONES`,
-            );
+          const savedUser = parsed.data.user;
+          if (!savedUser) {
+            throw new Error('Respuesta incompleta del servidor al guardar.');
+          }
+          lastHeartbeatAtRef.current = Date.now();
+          userRef.current = savedUser;
+          setUser(savedUser);
+          if (!opts?.silent) {
+            const regionsCount = savedUser.world.exploredRegions.length;
+            if (mode === 'manual') {
+              showToast(
+                `PARTIDA GUARDADA (G) · ${regionsCount} ${regionsCount === 1 ? 'REGIÓN' : 'REGIONES'} · POSICIÓN Y MUNICIONES GUARDADAS`,
+              );
+            } else {
+              showToast(
+                `EXPLORACIÓN Y MANCHAS GUARDADAS (${regionsCount} ${regionsCount === 1 ? 'REGIÓN' : 'REGIONES'}) · AL MORIR REINICIAS EN EL INICIO SIN MUNICIONES`,
+              );
+            }
           }
           return true;
         } catch (err) {
-          if (epoch === sessionEpochRef.current) {
+          if (epoch === sessionEpochRef.current && !opts?.silent) {
             const msg = err instanceof Error ? err.message : 'Error guardando en el servidor.';
             showToast(msg, true);
           }
@@ -297,7 +322,7 @@ export const PersistenceShell: React.FC = () => {
         }
       }
     },
-    [apiFetch, showToast],
+    [apiFetch, readApiJson, showToast],
   );
 
   const launchSavedGame = useCallback((profile: PersistedUserProfile) => {
@@ -325,24 +350,31 @@ export const PersistenceShell: React.FC = () => {
     setAuthError(null);
     try {
       const res = await apiFetch('/api/new-game', { method: 'POST', body: '{}' });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'No se pudo iniciar una nueva partida.');
+      const parsed = await readApiJson<{ user?: PersistedUserProfile }>(res);
+      if (!parsed.ok) {
+        throw new Error(parsed.error || 'No se pudo iniciar una nueva partida.');
       }
-      userRef.current = data.user;
-      setUser(data.user);
+      const freshUser = parsed.data.user;
+      if (!freshUser) {
+        throw new Error('Respuesta incompleta del servidor al iniciar nueva partida.');
+      }
+      lastActivityAtRef.current = Date.now();
+      lastHeartbeatAtRef.current = Date.now();
+      inactivityWarningShownRef.current = false;
+      userRef.current = freshUser;
+      setUser(freshUser);
       setGamePhase('playing');
       setLiveExploredCount(1);
       setLiveLevel(0);
       setLiveScore(0);
       activeRoomHydrationRef.current = null;
-      window.TRIANGUL0_GAME?.startWithProfile(buildHydratedLoadState(data.user));
+      window.TRIANGUL0_GAME?.startWithProfile(buildHydratedLoadState(freshUser));
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Error creando nueva partida.');
     } finally {
       setSubmitting(false);
     }
-  }, [apiFetch]);
+  }, [apiFetch, readApiJson]);
 
   const handleCreateCoopRoom = useCallback(async () => {
     if (!window.MULTIPLAYER_CLIENT) {
@@ -430,7 +462,7 @@ export const PersistenceShell: React.FC = () => {
   }, [coopState.roomCode, showToast]);
 
   const handleLogout = useCallback(
-    async (saveFirst = false) => {
+    async (saveFirst = false, customMessage?: string) => {
       if (saveFirst && window.TRIANGUL0_GAME?.isPlaying() && !window.MULTIPLAYER_CLIENT?.isInRoom()) {
         await saveGame('manual');
       } else if (inFlightSaveRef.current) {
@@ -439,6 +471,8 @@ export const PersistenceShell: React.FC = () => {
 
       sessionEpochRef.current += 1;
       activeRoomHydrationRef.current = null;
+      inactivityWarningShownRef.current = false;
+      inactivityLoggingOutRef.current = false;
       window.MULTIPLAYER_CLIENT?.leaveRoom();
       try {
         await apiFetch('/api/logout', { method: 'POST', body: '{}' });
@@ -453,7 +487,7 @@ export const PersistenceShell: React.FC = () => {
       setAuthError(null);
       setGamePhase('title');
       window.TRIANGUL0_GAME?.returnToTitle();
-      showToast('Sesión cerrada.');
+      showToast(customMessage || 'Sesión cerrada.');
     },
     [apiFetch, saveGame, showToast],
   );
@@ -478,19 +512,27 @@ export const PersistenceShell: React.FC = () => {
         method: 'POST',
         body: JSON.stringify({ username: trimmedUser, password }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Error de autenticación.');
+      const parsed = await readApiJson<{ token?: string; user?: PersistedUserProfile }>(res);
+      if (!parsed.ok) {
+        throw new Error(parsed.error || 'Error de autenticación.');
+      }
+      if (!parsed.data.user) {
+        throw new Error('Respuesta incompleta del servidor al iniciar sesión.');
       }
       sessionEpochRef.current += 1;
-      authTokenRef.current = data.token;
-      userRef.current = data.user;
-      setUser(data.user);
+      const now = Date.now();
+      lastActivityAtRef.current = now;
+      lastHeartbeatAtRef.current = now;
+      inactivityWarningShownRef.current = false;
+      inactivityLoggingOutRef.current = false;
+      authTokenRef.current = parsed.data.token || null;
+      userRef.current = parsed.data.user;
+      setUser(parsed.data.user);
       setPassword('');
       showToast(
         authMode === 'register'
-          ? `Cuenta creada: ${data.user.username}`
-          : `Bienvenido de vuelta, ${data.user.username}`,
+          ? `Cuenta creada: ${parsed.data.user.username}`
+          : `Bienvenido de vuelta, ${parsed.data.user.username}`,
       );
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Error conectando con el servidor.');
@@ -567,14 +609,19 @@ export const PersistenceShell: React.FC = () => {
     (async () => {
       try {
         const res = await apiFetch('/api/session', { method: 'GET' });
-        const data = await res.json();
-        if (res.ok && data.authenticated && data.user && active && !userRef.current) {
-          userRef.current = data.user;
-          setUser(data.user);
+        const parsed = await readApiJson<{ authenticated?: boolean; user?: PersistedUserProfile | null }>(res);
+        const restoredUser = parsed.ok && parsed.data.authenticated ? parsed.data.user : null;
+        if (restoredUser && active && !userRef.current) {
+          const now = Date.now();
+          lastActivityAtRef.current = now;
+          lastHeartbeatAtRef.current = now;
+          inactivityWarningShownRef.current = false;
+          userRef.current = restoredUser;
+          setUser(restoredUser);
           if (validInvite && autostart) {
             void handleJoinCoopRoom(validInvite);
           } else if (autostart && !validInvite) {
-            launchSavedGame(data.user);
+            launchSavedGame(restoredUser);
           }
         } else if (validInvite && autostart && active) {
           void handleJoinCoopRoom(validInvite);
@@ -597,7 +644,96 @@ export const PersistenceShell: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [apiFetch, handleJoinCoopRoom, handleLogout, launchSavedGame, saveGame, syncLiveTelemetryFromDom]);
+  }, [apiFetch, handleJoinCoopRoom, handleLogout, launchSavedGame, readApiJson, saveGame, syncLiveTelemetryFromDom]);
+
+  // Track real player activity, keep active sessions alive via heartbeat,
+  // and auto-save + log out after 10 minutes without any input.
+  useEffect(() => {
+    if (!user) return;
+    const nowInit = Date.now();
+    lastActivityAtRef.current = nowInit;
+    lastHeartbeatAtRef.current = nowInit;
+    inactivityWarningShownRef.current = false;
+    inactivityLoggingOutRef.current = false;
+
+    let lastThrottleMs = 0;
+    const markActivity = (e: Event) => {
+      if (!e.isTrusted) return;
+      const now = Date.now();
+      if (now - lastThrottleMs < 1000) return;
+      lastThrottleMs = now;
+      lastActivityAtRef.current = now;
+      inactivityWarningShownRef.current = false;
+    };
+
+    const events: Array<keyof WindowEventMap> = [
+      'pointerdown',
+      'pointermove',
+      'keydown',
+      'wheel',
+      'touchstart',
+      'touchmove',
+      'mousedown',
+      'click',
+    ];
+    for (const evt of events) {
+      window.addEventListener(evt, markActivity, { passive: true });
+    }
+
+    const timerId = window.setInterval(() => {
+      if (!userRef.current || inactivityLoggingOutRef.current) return;
+      const now = Date.now();
+
+      if (
+        shouldSendSessionHeartbeat(
+          lastHeartbeatAtRef.current,
+          lastActivityAtRef.current,
+          now,
+          SESSION_HEARTBEAT_INTERVAL_MS,
+        )
+      ) {
+        lastHeartbeatAtRef.current = now;
+        void apiFetch('/api/session/heartbeat', { method: 'POST', body: '{}' }).catch(() => undefined);
+      }
+
+      if (
+        shouldEmitInactivityWarning(
+          lastActivityAtRef.current,
+          now,
+          inactivityWarningShownRef.current,
+          INACTIVITY_TIMEOUT_MS,
+          INACTIVITY_WARNING_LEAD_MS,
+        )
+      ) {
+        inactivityWarningShownRef.current = true;
+        showToast('1 minuto sin actividad — se guardará tu partida y se cerrará la sesión automáticamente.', false);
+      }
+
+      if (shouldExpireSessionForInactivity(lastActivityAtRef.current, now, INACTIVITY_TIMEOUT_MS)) {
+        inactivityLoggingOutRef.current = true;
+        const canAutoSaveSolo = Boolean(window.TRIANGUL0_GAME?.isPlaying() && !window.MULTIPLAYER_CLIENT?.isInRoom());
+        void (async () => {
+          let savedOk = false;
+          if (canAutoSaveSolo) {
+            savedOk = await saveGame('manual', { silent: true });
+          }
+          const msg = canAutoSaveSolo
+            ? savedOk
+              ? 'Sesión cerrada tras 10 minutos sin actividad. Tu partida se guardó automáticamente.'
+              : 'Sesión cerrada tras 10 minutos sin actividad. No se pudo confirmar el guardado automático.'
+            : 'Sesión cerrada tras 10 minutos sin actividad.';
+          await handleLogout(false, msg);
+        })();
+      }
+    }, 15_000);
+
+    return () => {
+      for (const evt of events) {
+        window.removeEventListener(evt, markActivity);
+      }
+      window.clearInterval(timerId);
+    };
+  }, [user, apiFetch, handleLogout, saveGame, showToast]);
 
   // Poll lightweight DOM telemetry while playing
   useEffect(() => {

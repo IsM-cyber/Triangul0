@@ -1460,24 +1460,15 @@ function shouldCreateGreenEnemy() {
     return fuchsiaCount >= 3 && gameState.greenEnemiesCount === 0;
 }
 
+function emitBeastSpawnFlash(colorHex, opts) {
+    if (typeof CANVAS_RENDER !== 'undefined' && CANVAS_RENDER && typeof CANVAS_RENDER.triggerMapFlash === 'function') {
+        CANVAS_RENDER.triggerMapFlash(colorHex, opts);
+    }
+}
+
 function createGreenEnemy() {
     gameState.greenEnemiesCount++;
-    
-    const notification = document.createElement('div');
-    notification.className = 'green-event-notification';
-    notification.textContent = '¡BESTIA VERDE INMINENTE!';
-    notification.style.opacity = '1';
-    worldContainer.appendChild(notification);
-    
-    setTimeout(() => {
-        notification.style.left = `${gameState.playerX}px`;
-        notification.style.top = `${gameState.playerY}px`;
-    }, 0);
-    
-    setTimeout(() => {
-        notification.style.opacity = '0';
-        setTimeout(() => notification.remove(), 1000);
-    }, 3000);
+    emitBeastSpawnFlash('#00ff44', { durationMs: 950, peakAlpha: 0.34 });
     
     let greenEnemy = null;
     let attempts = 0;
@@ -1566,15 +1557,28 @@ function createGreenEnemy() {
     }
 }
 
+function isBlueBeastUnlockedLocal() {
+    if (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.hasUnlockedBlueBeasts) {
+        return BLUE_BEAST_LOGIC.hasUnlockedBlueBeasts(gameState);
+    }
+    return Boolean(
+        gameState.blueBeastsUnlocked ||
+        gameState.bluePlayerActive ||
+        Number(gameState.blueHits || 0) > 0 ||
+        Number(gameState.colorCycleAnchorCount || 1) > 1 ||
+        (Array.isArray(gameState.homeBases) && gameState.homeBases.length > 1)
+    );
+}
+
 function shouldCreateBlueEnemy() {
     if (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.shouldSpawnBlueBeast) {
         return BLUE_BEAST_LOGIC.shouldSpawnBlueBeast(gameState);
     }
-    return Boolean(gameState.bluePlayerActive) && Number(gameState.blueEnemiesCount || 0) < 10;
+    return !gameState.blackTurboActive && isBlueBeastUnlockedLocal() && Number(gameState.blueEnemiesCount || 0) < 10;
 }
 
 function createBlueEnemy() {
-    if (!gameState.bluePlayerActive) return null;
+    if (!isBlueBeastUnlockedLocal() || gameState.blackTurboActive) return null;
     const maxBlue = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC)
         ? (BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC.maxCount || 10)
         : 10;
@@ -1585,21 +1589,7 @@ function createBlueEnemy() {
     const now = Date.now();
     if (!gameState.lastBlueAlertAt || now - gameState.lastBlueAlertAt > 8000) {
         gameState.lastBlueAlertAt = now;
-        const notification = document.createElement('div');
-        notification.className = 'blue-event-notification';
-        notification.textContent = '¡BESTIAS AZULES INMINENTES!';
-        notification.style.opacity = '1';
-        worldContainer.appendChild(notification);
-
-        setTimeout(() => {
-            notification.style.left = `${gameState.playerX}px`;
-            notification.style.top = `${gameState.playerY - 30}px`;
-        }, 0);
-
-        setTimeout(() => {
-            notification.style.opacity = '0';
-            setTimeout(() => notification.remove(), 1000);
-        }, 3000);
+        emitBeastSpawnFlash('#00bfff', { durationMs: 950, peakAlpha: 0.34 });
     }
 
     let blueEnemy = null;
@@ -1786,7 +1776,7 @@ function ensureVioletEnemiesInFrontier() {
     if (playerRegionDist < 3) return;
 
     const maxViolet = VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.maxCount || 4;
-    if ((Number(gameState.violetEnemiesCount || 0) + Number(gameState.violetHits || 0)) >= maxViolet) return;
+    if (Number(gameState.violetEnemiesCount || 0) >= maxViolet) return;
 
     const candidates = [];
     for (const [, regionData] of regionState.loadedRegions) {
@@ -1804,7 +1794,7 @@ function ensureVioletEnemiesInFrontier() {
 
     candidates.sort((a, b) => a.dist - b.dist);
     for (let i = 0; i < candidates.length; i++) {
-        if ((Number(gameState.violetEnemiesCount || 0) + Number(gameState.violetHits || 0)) >= maxViolet) break;
+        if (Number(gameState.violetEnemiesCount || 0) >= maxViolet) break;
         createVioletEnemyInRegion(candidates[i].x, candidates[i].y);
     }
 }
@@ -3685,6 +3675,35 @@ function finalizeEnemyDeathEffects(enemy, impactAngle, runHostSpawns = true) {
                 '#c77dff'
             );
         }
+        return;
+    }
+
+    if (enemy.type === 'mini-worm') {
+        if (enemy.element) enemy.element.remove();
+        const miniScore = (typeof DUNE_WORM_LOGIC !== 'undefined' && DUNE_WORM_LOGIC.DUNE_WORM_SPEC)
+            ? DUNE_WORM_LOGIC.DUNE_WORM_SPEC.miniWorm.score
+            : 35;
+        gameState.score += miniScore;
+        updateScoreDisplay();
+        if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+            for (let p = 0; p < 7; p++) {
+                const ang = Math.random() * Math.PI * 2;
+                const spd = 45 + Math.random() * 85;
+                CANVAS_RENDER.spawnParticle({
+                    x: enemy.x,
+                    y: enemy.y,
+                    vx: Math.cos(ang) * spd,
+                    vy: Math.sin(ang) * spd,
+                    life: 0.35 + Math.random() * 0.25,
+                    size: 1.8 + Math.random() * 2.2,
+                    color: p % 2 === 0 ? '#2f8a88' : '#a8e4dc',
+                    gravity: 10,
+                    drag: 0.85,
+                    shape: 'droplet',
+                    alphaDecay: 0.9,
+                });
+            }
+        }
     }
 }
 
@@ -3756,6 +3775,10 @@ function handleEnemyHit(enemy, amount, impactAngle) {
             died = true;
             finalizeEnemyDeathEffects(enemy, impactAngle, true);
         }
+    } else if (enemy.type === 'mini-worm') {
+        enemy.hitsTaken += amount;
+        died = true;
+        finalizeEnemyDeathEffects(enemy, impactAngle, true);
     } else {
         enemy.hitsTaken += amount;
     }
@@ -3932,6 +3955,61 @@ function updateProjectiles() {
                         enemy.auraSlowed = true;
                     }
                 }
+            }
+        }
+
+        // Check projectile hits against emerged giant Dune sandworms
+        if (Array.isArray(gameState.duneWorms) && gameState.duneWorms.length > 0 && typeof DUNE_WORM_LOGIC !== 'undefined') {
+            const nowHit = Date.now();
+            let wormConsumedBullet = false;
+            for (let wIdx = 0; wIdx < gameState.duneWorms.length; wIdx++) {
+                const worm = gameState.duneWorms[wIdx];
+                if (!worm || worm.forcedRetreatAt) continue;
+                const chain = DUNE_WORM_LOGIC.computeWormSegmentChain(worm, nowHit);
+                if (chain.state.emergence < 0.25 || !chain.segments.length) continue;
+                for (let sIdx = chain.segments.length - 1; sIdx >= 0; sIdx -= 2) {
+                    const seg = chain.segments[sIdx];
+                    const hitR = seg.radius + 3;
+                    const dxW = projectile.x - seg.x;
+                    const dyW = projectile.y - seg.y;
+                    if (dxW * dxW + dyW * dyW <= hitR * hitR) {
+                        worm.hitsTaken = (worm.hitsTaken || 0) + (projectile.damage || 1);
+                        if (window.SOUND_SYSTEM) {
+                            SOUND_SYSTEM.play('beast_pain', 0.35, 0.55 + Math.random() * 0.15);
+                        }
+                        if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+                            for (let k = 0; k < 4; k++) {
+                                const ang = Math.random() * Math.PI * 2;
+                                CANVAS_RENDER.spawnParticle({
+                                    x: projectile.x,
+                                    y: projectile.y,
+                                    vx: Math.cos(ang) * (55 + Math.random() * 75),
+                                    vy: Math.sin(ang) * (55 + Math.random() * 75),
+                                    life: 0.26 + Math.random() * 0.16,
+                                    size: 2.2,
+                                    color: k % 2 === 0 ? '#e6d8be' : '#8b7152',
+                                    drag: 0.85,
+                                    shape: 'droplet',
+                                });
+                            }
+                        }
+                        const retreatThreshold = DUNE_WORM_LOGIC.DUNE_WORM_SPEC.retreatHitsThreshold;
+                        if (worm.hitsTaken >= retreatThreshold) {
+                            worm.forcedRetreatAt = nowHit;
+                            worm.forcedRetreatEmergence = chain.state.emergence;
+                            gameState.score += DUNE_WORM_LOGIC.DUNE_WORM_SPEC.retreatScoreBonus;
+                            updateScoreDisplay();
+                        }
+                        wormConsumedBullet = true;
+                        break;
+                    }
+                }
+                if (wormConsumedBullet) break;
+            }
+            if (wormConsumedBullet) {
+                WEAPON_SYSTEM.removeProjectile(projectile);
+                gameState.projectiles.splice(i, 1);
+                continue;
             }
         }
     }
@@ -4136,6 +4214,18 @@ function updateEnemyAI(enemy, deltaTime) {
             } else if (distance > 0) {
                 enemy.speedX = (dx / distance) * 0.72;
                 enemy.speedY = (dy / distance) * 0.72;
+            }
+            break;
+        }
+
+        case 'mini-worm': {
+            if (typeof DUNE_WORM_LOGIC !== 'undefined' && DUNE_WORM_LOGIC.stepMiniWorm) {
+                const vel = DUNE_WORM_LOGIC.stepMiniWorm(enemy, px, py, Date.now(), gameState.enemies);
+                enemy.speedX = vel.vx;
+                enemy.speedY = vel.vy;
+            } else if (distance > 0) {
+                enemy.speedX = (dx / distance) * 4.85;
+                enemy.speedY = (dy / distance) * 4.85;
             }
             break;
         }
@@ -4968,6 +5058,18 @@ function updateEnemies(deltaTime) {
                 if (window.SOUND_SYSTEM) {
                     SOUND_SYSTEM.play('player_damage', 0.6, 0.9 + Math.random() * 0.2);
                 }
+            } else if (enemy.type === 'mini-worm') {
+                const miniDmg = (typeof DUNE_WORM_LOGIC !== 'undefined' && DUNE_WORM_LOGIC.DUNE_WORM_SPEC)
+                    ? DUNE_WORM_LOGIC.DUNE_WORM_SPEC.miniWorm.contactDamage
+                    : 2;
+                gameState.playerLives = Math.max(0, gameState.playerLives - miniDmg);
+                if (window.SOUND_SYSTEM) {
+                    if (typeof SOUND_SYSTEM.playMiniWormBite === 'function') {
+                        SOUND_SYSTEM.playMiniWormBite();
+                    } else {
+                        SOUND_SYSTEM.play('player_damage', 0.35, 1.45);
+                    }
+                }
             } else {
                 gameState.playerLives = Math.max(0, gameState.playerLives - 1);
             }
@@ -5138,6 +5240,13 @@ function endGame() {
     gameState.detachedExoShip = null;
     gameState.bluePlayerActive = false;
     gameState.preBlackTurboBlueActive = false;
+    gameState.blueBeastsUnlocked = false;
+    gameState.blackTurboCount = 0;
+    gameState.duneWorms = [];
+    gameState.duneWormNextSpawnAt = 0;
+    if (typeof _duneWormOverlapCooldowns !== 'undefined' && _duneWormOverlapCooldowns && typeof _duneWormOverlapCooldowns.clear === 'function') {
+        _duneWormOverlapCooldowns.clear();
+    }
     gameState.blueEnemiesCount = 0;
     gameState.lastBlueAlertAt = 0;
     gameState.violetEnemiesCount = 0;
@@ -6737,6 +6846,8 @@ function finishBlackTurbo() {
         };
     const nextBlueActive = Boolean(shipReleaseState.bluePlayerActive);
     gameState.bluePlayerActive = nextBlueActive;
+    gameState.blueBeastsUnlocked = true;
+    gameState.blackTurboCount = Math.max(0, Math.floor(Number(gameState.blackTurboCount || 0))) + 1;
     gameState.preBlackTurboBlueActive = false;
 
     gameState.turboRequested = false;
@@ -6881,11 +6992,231 @@ function finishBlackTurbo() {
         nextBlueActive ? '#93c5fd' : '#fda4af'
     );
 
-    if (nextBlueActive && typeof ensureBlueEnemiesPack === 'function') {
+    if (typeof ensureBlueEnemiesPack === 'function') {
         ensureBlueEnemiesPack();
     }
     if (typeof updateDynamicLoading === 'function') {
         updateDynamicLoading();
+    }
+    if (typeof ensureVioletEnemiesInFrontier === 'function') {
+        ensureVioletEnemiesInFrontier();
+    }
+    // At the 3rd completed Black Turbo, unlock Dune Sandworms with a desaturated ochre map pulse
+    if (
+        typeof DUNE_WORM_LOGIC !== 'undefined' &&
+        DUNE_WORM_LOGIC.isDuneWormUnlocked(gameState) &&
+        Number(gameState.blackTurboCount || 0) === DUNE_WORM_LOGIC.DUNE_WORM_SPEC.unlockBlackTurbos
+    ) {
+        emitBeastSpawnFlash('#2fa8a0', { durationMs: 1100, peakAlpha: 0.36 });
+        gameState.duneWormNextSpawnAt = Date.now() + 2600;
+    }
+}
+
+const _duneWormOverlapCooldowns = new Map();
+
+function spawnMiniWormFromSandworm(originX, originY, targetX, targetY, fanIndex, fanCount) {
+    if (!gameState || typeof DUNE_WORM_LOGIC === 'undefined') return null;
+    const spec = DUNE_WORM_LOGIC.DUNE_WORM_SPEC.miniWorm;
+    const activeCount = gameState.enemies.filter((e) => e && e.type === 'mini-worm' && !e.deadClass).length;
+    if (activeCount >= spec.maxActiveCount) return null;
+
+    const mini = DUNE_WORM_LOGIC.createMiniWorm(
+        originX,
+        originY,
+        targetX,
+        targetY,
+        `mw_${Date.now()}_${Math.floor(Math.random() * 100000)}`,
+        Math.random,
+        Date.now(),
+        { fanIndex, fanCount }
+    );
+    mini.regionX = Math.floor(mini.x / REGION_WIDTH);
+    mini.regionY = Math.floor(mini.y / REGION_HEIGHT);
+    mini.element = null;
+    gameState.enemies.push(mini);
+    gameState.currentEnemyCount = gameState.enemies.length;
+    return mini;
+}
+
+function updateDuneWorms(_deltaTime) {
+    if (!gameState || !gameState.gameActive || gameState.blackTurboActive) return;
+    if (typeof DUNE_WORM_LOGIC === 'undefined' || !DUNE_WORM_LOGIC) return;
+
+    const now = Date.now();
+
+    // Expire old mini-worms so they don't linger infinitely offscreen
+    for (let i = gameState.enemies.length - 1; i >= 0; i--) {
+        const e = gameState.enemies[i];
+        if (e && e.type === 'mini-worm' && e.expiresAt && now >= e.expiresAt) {
+            if (e.element) e.element.remove();
+            gameState.enemies.splice(i, 1);
+            gameState.currentEnemyCount = Math.max(0, gameState.enemies.length);
+        }
+    }
+
+    if (!DUNE_WORM_LOGIC.isDuneWormUnlocked(gameState)) return;
+
+    if (!Array.isArray(gameState.duneWorms)) {
+        gameState.duneWorms = [];
+    }
+
+    const inCoop = Boolean(window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isInRoom && window.MULTIPLAYER_CLIENT.isInRoom());
+    const isCoopHost = Boolean(!inCoop || (window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isHost && window.MULTIPLAYER_CLIENT.isHost()));
+    if (inCoop && !isCoopHost) return;
+
+    const spec = DUNE_WORM_LOGIC.DUNE_WORM_SPEC;
+
+    // 1. Try spawning a Dune sandworm inside an overlapping blue slow zone near the player
+    if (
+        gameState.duneWorms.length < spec.maxActiveWorms &&
+        now >= (gameState.duneWormNextSpawnAt || 0)
+    ) {
+        const overlaps = DUNE_WORM_LOGIC.computeSlowZoneOverlaps(
+            gameState.obstacles,
+            gameState.playerX,
+            gameState.playerY,
+            spec.searchRadius,
+            spec.minOverlapDim
+        );
+        const chosen = DUNE_WORM_LOGIC.pickWormSpawnOverlap(
+            overlaps,
+            gameState.duneWorms,
+            _duneWormOverlapCooldowns,
+            now
+        );
+        if (chosen) {
+            const worm = DUNE_WORM_LOGIC.createDuneWorm(
+                chosen,
+                gameState.playerX,
+                gameState.playerY,
+                `worm_${now}_${Math.floor(Math.random() * 10000)}`,
+                now
+            );
+            gameState.duneWorms.push(worm);
+            _duneWormOverlapCooldowns.set(chosen.key, now + spec.overlapCooldownMs);
+            gameState.duneWormNextSpawnAt =
+                now + spec.spawnIntervalMinMs + Math.random() * (spec.spawnIntervalMaxMs - spec.spawnIntervalMinMs);
+            if (window.SOUND_SYSTEM && typeof SOUND_SYSTEM.playWormRumble === 'function') {
+                SOUND_SYSTEM.playWormRumble(spec.timings.telegraphMs / 1000);
+            }
+        } else {
+            // Re-check quickly when player enters a region with overlapping blue zones
+            gameState.duneWormNextSpawnAt = now + 1200;
+        }
+    }
+
+    // 2. Step active Dune sandworms (slam effects, spitting mini-worms, 3/4 energy hit)
+    const invulnerable = Boolean(gameState.spawnInvulnerableUntil && now < gameState.spawnInvulnerableUntil);
+
+    for (let i = gameState.duneWorms.length - 1; i >= 0; i--) {
+        const worm = gameState.duneWorms[i];
+        if (!worm) {
+            gameState.duneWorms.splice(i, 1);
+            continue;
+        }
+        const chain = DUNE_WORM_LOGIC.computeWormSegmentChain(worm, now);
+        const st = chain.state;
+
+        if (st.phase === 'done') {
+            gameState.duneWorms.splice(i, 1);
+            continue;
+        }
+
+        // Slamming the edge of the overlapping blue zone triggers shockwave + spits aggressive mini-worms
+        if (st.phase === 'slam' && !worm.hasSlammed) {
+            worm.hasSlammed = true;
+            const head = chain.head || { x: worm.pitX, y: worm.pitY, angle: worm.angle };
+            if (window.SOUND_SYSTEM && typeof SOUND_SYSTEM.playWormSlam === 'function') {
+                SOUND_SYSTEM.playWormSlam();
+            }
+            if (gameContainer) {
+                gameContainer.classList.add('screen-shake');
+                setTimeout(() => gameContainer.classList.remove('screen-shake'), 380);
+            }
+            if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER) {
+                for (let k = 0; k < 22; k++) {
+                    const ang = Math.random() * Math.PI * 2;
+                    const spd = 65 + Math.random() * 145;
+                    CANVAS_RENDER.spawnParticle({
+                        x: head.x + (Math.random() - 0.5) * worm.radius * 0.6,
+                        y: head.y + (Math.random() - 0.5) * worm.radius * 0.6,
+                        vx: Math.cos(ang) * spd,
+                        vy: Math.sin(ang) * spd,
+                        life: 0.55 + Math.random() * 0.45,
+                        size: 2.8 + Math.random() * 4.5,
+                        color: k % 3 === 0 ? '#7fd6ff' : (k % 2 === 0 ? '#4ec2b4' : '#1b5a60'),
+                        gravity: 16,
+                        drag: 0.65,
+                        shape: 'droplet',
+                        alphaDecay: 0.85,
+                    });
+                }
+            }
+
+            if (!worm.hasSpit) {
+                worm.hasSpit = true;
+                if (window.SOUND_SYSTEM && typeof SOUND_SYSTEM.playWormSpit === 'function') {
+                    SOUND_SYSTEM.playWormSpit();
+                }
+                const miniSpec = spec.miniWorm;
+                const count =
+                    miniSpec.minCountPerSpit +
+                    Math.floor(Math.random() * (miniSpec.maxCountPerSpit - miniSpec.minCountPerSpit + 1));
+                for (let m = 0; m < count; m++) {
+                    spawnMiniWormFromSandworm(head.x, head.y, gameState.playerX, gameState.playerY, m, count);
+                }
+            }
+        }
+
+        // Massive anterior-half body / maw impact deals 3/4 of the player's energy bar
+        if (!worm.hasHitPlayer && !invulnerable && st.emergence >= 0.4 && chain.segments.length > 0) {
+            const checkStart = Math.max(0, Math.floor(chain.segments.length * 0.45));
+            for (let sIdx = chain.segments.length - 1; sIdx >= checkStart; sIdx--) {
+                const seg = chain.segments[sIdx];
+                const dx = gameState.playerX - seg.x;
+                const dy = gameState.playerY - seg.y;
+                const hitR = seg.radius * 0.92 + 12;
+                if (dx * dx + dy * dy <= hitR * hitR) {
+                    worm.hasHitPlayer = true;
+                    const dmg = DUNE_WORM_LOGIC.computeDuneWormDamage(MAX_LIVES);
+                    gameState.playerLives = Math.max(0, gameState.playerLives - dmg);
+                    gameState.spawnInvulnerableUntil = Math.max(
+                        gameState.spawnInvulnerableUntil || 0,
+                        now + spec.playerInvulnAfterHitMs
+                    );
+                    if (window.SOUND_SYSTEM) {
+                        if (typeof SOUND_SYSTEM.playWormSlam === 'function') {
+                            SOUND_SYSTEM.playWormSlam();
+                        }
+                        SOUND_SYSTEM.play('player_damage', 0.85, 0.72);
+                    }
+                    if (gameContainer) {
+                        gameContainer.classList.add('screen-shake');
+                        setTimeout(() => gameContainer.classList.remove('screen-shake'), 480);
+                    }
+                    updateHealthBar();
+                    if (typeof player !== 'undefined' && player) {
+                        player.style.opacity = '0.35';
+                        setTimeout(() => {
+                            if (gameState.gameActive) player.style.opacity = '1';
+                        }, 320);
+                    }
+                    const dist = Math.hypot(dx, dy) || 1;
+                    const kbX = gameState.playerX + (dx / dist) * 58;
+                    const kbY = gameState.playerY + (dy / dist) * 58;
+                    if (typeof checkPlayerCollisionAtPosition === 'function') {
+                        const safeCheck = checkPlayerCollisionAtPosition(kbX, kbY, gameState.playerX, gameState.playerY);
+                        gameState.playerX = safeCheck.collided ? safeCheck.safeX : kbX;
+                        gameState.playerY = safeCheck.collided ? safeCheck.safeY : kbY;
+                    }
+                    if (gameState.playerLives <= 0) {
+                        endGame();
+                        return;
+                    }
+                    break;
+                }
+            }
+        }
     }
 }
 

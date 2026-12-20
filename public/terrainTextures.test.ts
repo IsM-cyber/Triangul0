@@ -32,7 +32,19 @@ function loadTerrainTextures() {
       damageLevel: number,
       w: number,
       h: number
-    ) => Array<{ x0: number; y0: number; midX: number; midY: number; endX: number; endY: number }>;
+    ) => Array<{
+      x0: number;
+      y0: number;
+      midX: number;
+      midY: number;
+      endX: number;
+      endY: number;
+      points?: Array<{ x: number; y: number }>;
+      branches?: Array<{ points: Array<{ x: number; y: number }>; weight: number }>;
+      chips?: Array<{ x: number; y: number; r: number; shade: string }>;
+      depth?: number;
+      widthScale?: number;
+    }>;
     evaluateFloorSlabPixel: (
       px: number,
       py: number,
@@ -85,7 +97,18 @@ test('computeBrickCracks produces deterministic progressive fracture geometry ac
     assert.ok(seg.midY >= 0 && seg.midY <= 12);
     assert.ok(seg.endX >= 0 && seg.endX <= 24);
     assert.ok(seg.endY >= 0 && seg.endY <= 12);
+    assert.ok(Array.isArray(seg.points) && seg.points.length >= 5, 'cracks should use multi-point organic fracture paths');
+    for (const pt of seg.points!) {
+      assert.ok(pt.x >= 0 && pt.x <= 24 && pt.y >= 0 && pt.y <= 12, 'fracture vertex must stay clamped inside brick');
+    }
+    assert.ok(Array.isArray(seg.chips) && seg.chips.length >= 1, 'cracks should emit subtle chipped masonry specks');
+    for (const br of seg.branches || []) {
+      for (const bpt of br.points) {
+        assert.ok(bpt.x >= 0 && bpt.x <= 24 && bpt.y >= 0 && bpt.y <= 12, 'branch vertex must stay clamped inside brick');
+      }
+    }
   }
+  assert.ok(dmg4.some((s) => (s.branches || []).length > 0), 'heavily damaged bricks should develop branching micro-hairlines');
 });
 
 test('CANVAS_RENDER draws textured water, granite, and masonry bricks in strict layer order with minimal or pattern-capable ctx', () => {
@@ -1799,12 +1822,34 @@ test('brick damage sync and canvas rendering show cracks on teammates screens ev
   CR.ctx = renderCtx;
   CR.logicalW = 600;
   CR.logicalH = 600;
+  const strokeWidths: number[] = [];
+  const origStroke = renderCtx.stroke;
+  renderCtx.stroke = () => {
+    strokeWidths.push(renderCtx.lineWidth);
+    origStroke();
+  };
   strokes.length = 0;
   CR.drawObstacles();
 
-  assert.ok(strokes.includes('rgba(255, 248, 232, 0.42)'), 'damaged bricks must render pale chipped edge highlight along cracks');
-  assert.ok(strokes.includes('rgba(10, 12, 16, 0.96)'), 'damaged bricks must render deep dark fissure cracks');
+  assert.ok(!strokes.includes('rgba(10, 12, 16, 0.96)'), 'cracks must no longer use flat solid pitch-black ink');
+  assert.ok(!strokes.includes('rgba(255, 248, 232, 0.42)'), 'cracks must no longer use thick flat highlight ink');
   assert.ok(!strokes.some((s) => s.startsWith('rgba(255,153,0,')), 'damaged bricks must NOT render yellow/orange pulsing border');
+
+  const rgbaStrokes = strokes
+    .map((s) => {
+      const m = s.match(/^rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)$/);
+      return m ? { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: Number(m[4]) } : null;
+    })
+    .filter((v): v is { r: number; g: number; b: number; a: number } => Boolean(v));
+  const softAoStrokes = rgbaStrokes.filter((c) => c.r < 65 && c.a >= 0.08 && c.a <= 0.25);
+  const taperedCoreStrokes = rgbaStrokes.filter((c) => c.r < 65 && c.a >= 0.30 && c.a <= 0.85);
+  const litEdgeStrokes = rgbaStrokes.filter((c) => c.r >= 180 && c.a >= 0.20 && c.a <= 0.36);
+
+  assert.ok(softAoStrokes.length >= 2, 'damaged bricks must render soft recessed AO grooves');
+  assert.ok(taperedCoreStrokes.length >= 8, 'damaged bricks must render segmented tapered mineral fissures');
+  assert.ok(litEdgeStrokes.length >= 2, 'damaged bricks must render delicate lit fractured stone edges');
+  assert.ok(Math.min(...strokeWidths) <= 0.5, 'tapered crack tips and micro-hairlines must narrow to fine hairlines');
+  assert.ok(Math.max(...strokeWidths.filter((w) => w > 0)) <= 2.4, 'crack strokes must remain scaled to masonry proportions');
 });
 
 test('ship-wreck renderer uses original dark sleek hull style without added bright triangle rim', () => {

@@ -280,6 +280,19 @@
             detachedExoShip: null,
             bluePlayerActive: Boolean(hydratedSave && hydratedSave.bluePlayerActive),
             preBlackTurboBlueActive: false,
+            blueBeastsUnlocked: Boolean(
+                hydratedSave && (
+                    hydratedSave.bluePlayerActive ||
+                    Number(hydratedSave.blueHits || 0) > 0 ||
+                    Number(hydratedSave.colorCycleAnchorCount || 1) > 1 ||
+                    (Array.isArray(hydratedSave.extraBases) && hydratedSave.extraBases.length > 0)
+                )
+            ),
+            blackTurboCount: hydratedSave && Number.isFinite(Number(hydratedSave.blackTurboCount))
+                ? Math.max(0, Math.floor(Number(hydratedSave.blackTurboCount)))
+                : (hydratedSave && Array.isArray(hydratedSave.extraBases) ? hydratedSave.extraBases.length : 0),
+            duneWorms: [],
+            duneWormNextSpawnAt: Date.now() + 4500,
             isOnRubble: false,
             rubbleDeviationX: 0,
             rubbleDeviationY: 0,
@@ -619,7 +632,7 @@
             createEnemy('fuchsia');
 
             updateEnemyActivity();
-            if (gameState.bluePlayerActive && typeof ensureBlueEnemiesPack === 'function') {
+            if (typeof shouldCreateBlueEnemy === 'function' && shouldCreateBlueEnemy() && typeof ensureBlueEnemiesPack === 'function') {
                 ensureBlueEnemiesPack();
             }
             if (inCoopRoom && window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.maybeSendEnemiesSync === 'function') {
@@ -679,6 +692,9 @@
                     updateEnemies(deltaTime);
                     if (typeof updateAcidSpits === 'function') {
                         updateAcidSpits(deltaTime);
+                    }
+                    if (typeof updateDuneWorms === 'function') {
+                        updateDuneWorms(deltaTime);
                     }
                     if (window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.maybeSendPlayerState === 'function') {
                         window.MULTIPLAYER_CLIENT.maybeSendPlayerState(gameState, performance.now());
@@ -1303,7 +1319,8 @@
             turboCurrent: Number(gameState.turboCurrent ?? 12.0),
             currentWeaponId: WEAPON_SYSTEM.currentWeapon ? WEAPON_SYSTEM.currentWeapon.id : 0,
             blackTurboActive: Boolean(gameState.blackTurboActive),
-            bluePlayerActive: Boolean(gameState.bluePlayerActive || (player && player.classList.contains('blue-player')))
+            bluePlayerActive: Boolean(gameState.bluePlayerActive || (player && player.classList.contains('blue-player'))),
+            blackTurboCount: Math.max(0, Math.floor(Number(gameState.blackTurboCount || 0)))
         };
     }
 

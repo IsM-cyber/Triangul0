@@ -75,6 +75,10 @@ let gameState = {
     blackTurboTotalMs: 0,
     detachedExoShip: null,
     preBlackTurboBlueActive: false,
+    blueBeastsUnlocked: false,
+    blackTurboCount: 0,
+    duneWorms: [],
+    duneWormNextSpawnAt: 0,
     homeBases: [],
     
     currentLevel: 0,

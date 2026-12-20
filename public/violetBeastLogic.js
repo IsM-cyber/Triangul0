@@ -62,16 +62,14 @@
     function isVioletSpawnRegion(regionX, regionY) {
         if (!Number.isFinite(regionX) || !Number.isFinite(regionY)) return false;
         const dist = Math.abs(Math.round(regionX)) + Math.abs(Math.round(regionY));
-        return dist >= VIOLET_BEAST_SPEC.spawnMinRegionDist &&
-            dist <= VIOLET_BEAST_SPEC.spawnMaxRegionDist;
+        return dist >= VIOLET_BEAST_SPEC.spawnMinRegionDist;
     }
 
     function shouldSpawnVioletBeast(regionX, regionY, state) {
-        if (!state) return false;
+        if (!state || state.blackTurboActive) return false;
         if (!isVioletSpawnRegion(regionX, regionY)) return false;
         const alive = Number(state.violetEnemiesCount || 0);
-        const killed = Number(state.violetHits || 0);
-        return (alive + killed) < VIOLET_BEAST_SPEC.maxCount;
+        return alive < VIOLET_BEAST_SPEC.maxCount;
     }
 
     function getVioletBeastCollisionRadius(enemy) {

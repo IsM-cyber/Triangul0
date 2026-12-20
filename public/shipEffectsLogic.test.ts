@@ -2144,8 +2144,8 @@ test('18. ship color alternates RED <-> BLUE on every Black Turbo finish (2nd Bl
   assert.equal(classSet.has('blue-player'), false, 'blue-player class removed when returning to red');
   assert.equal(playerEl.style.borderBottomColor, '#e94560', 'DOM triangle color restored to initial red');
   assert.equal(shipLogic.getPlayerShipPalette({ bluePlayerActive: gameState.bluePlayerActive }).mid, '#e94560', 'Canvas hull palette restored to initial red');
-  assert.equal(bluePackCalls, 1, 'ensureBlueEnemiesPack not triggered when returning to red ship');
-  assert.equal(fnShouldBlue(), false, 'blue beasts stop spawning when returning to red ship');
+  assert.equal(bluePackCalls, 2, 'ensureBlueEnemiesPack stays active after 2nd Black Turbo even when ship returns to red');
+  assert.equal(fnShouldBlue(), true, 'blue beasts remain unlocked and keep spawning after returning to red ship');
 
   // 3rd Black Turbo -> turns BLUE again!
   fnStart(0);
@@ -2153,5 +2153,5 @@ test('18. ship color alternates RED <-> BLUE on every Black Turbo finish (2nd Bl
   assert.equal(gameState.bluePlayerActive, true, '3rd Black Turbo alternates back to BLUE ship');
   assert.equal(gameState.colorCycleDirection, 'to-blue');
   assert.equal(classSet.has('blue-player'), true);
-  assert.equal(bluePackCalls, 2);
+  assert.equal(bluePackCalls, 3);
 });

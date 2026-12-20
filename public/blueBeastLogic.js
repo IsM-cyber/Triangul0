@@ -67,9 +67,20 @@
         maxCount: 10,
     };
 
-    function shouldSpawnBlueBeast(state) {
+    function hasUnlockedBlueBeasts(state) {
         if (!state) return false;
-        return Boolean(state.bluePlayerActive) && Number(state.blueEnemiesCount || 0) < BLUE_BEAST_SPEC.maxCount;
+        return Boolean(
+            state.blueBeastsUnlocked ||
+            state.bluePlayerActive ||
+            Number(state.blueHits || 0) > 0 ||
+            Number(state.colorCycleAnchorCount || 1) > 1 ||
+            (Array.isArray(state.homeBases) && state.homeBases.length > 1)
+        );
+    }
+
+    function shouldSpawnBlueBeast(state) {
+        if (!state || state.blackTurboActive) return false;
+        return hasUnlockedBlueBeasts(state) && Number(state.blueEnemiesCount || 0) < BLUE_BEAST_SPEC.maxCount;
     }
 
     function getBlueBeastRegionPool(playerRegionX, playerRegionY, rng, radiusOverride) {
@@ -445,6 +456,7 @@
     return {
         BLUE_BEAST_SPEC,
         ACID_ORGANIC_COLORS,
+        hasUnlockedBlueBeasts,
         shouldSpawnBlueBeast,
         getBlueBeastRegionPool,
         selectBlueBeastCandidateRegions,

@@ -953,6 +953,10 @@
                 this.drawBlueBeast(e, pos);
                 return;
             }
+            if (e.type === 'mini-worm') {
+                this.drawMiniWorm(e, pos);
+                return;
+            }
     
             const isTexturedBeast =
                 typeof BEAST_TEXTURES !== 'undefined' &&
@@ -1332,6 +1336,133 @@
             }
         },
 
+        _drawMasonryCracks(ctx, left, top, w, h, cracks, dmgTier, rTone, gTone, bTone) {
+            if (!cracks || cracks.length === 0) return;
+
+            // Harmonize crevice and lit lip tones with each brick's own mineral shade
+            const crevR = Math.max(22, Math.round(rTone * 0.20));
+            const crevG = Math.max(24, Math.round(gTone * 0.21));
+            const crevB = Math.max(28, Math.round(bTone * 0.24));
+            const hiR = Math.min(252, rTone + 30);
+            const hiG = Math.min(250, gTone + 28);
+            const hiB = Math.min(242, bTone + 20);
+            const minDim = Math.min(w, h);
+            const lightOff = minDim >= 8 ? 0.45 : 0.3;
+
+            ctx.save();
+            if (typeof ctx.clip === 'function') {
+                ctx.beginPath();
+                ctx.rect(left, top, w, h);
+                ctx.clip();
+            }
+            ctx.lineCap = 'butt';
+            ctx.lineJoin = 'bevel';
+
+            for (let c = 0; c < cracks.length; c++) {
+                const seg = cracks[c];
+                const pts = (Array.isArray(seg.points) && seg.points.length >= 2)
+                    ? seg.points
+                    : [
+                        { x: seg.x0, y: seg.y0 },
+                        { x: seg.midX, y: seg.midY },
+                        { x: seg.endX, y: seg.endY },
+                    ];
+                const depth = Number.isFinite(seg.depth) ? seg.depth : 0.85;
+                const widthScale = Number.isFinite(seg.widthScale) ? seg.widthScale : 1.0;
+                const baseW = Math.min(0.96, Math.max(0.40, Math.min(0.90, minDim * 0.088)) * (0.86 + dmgTier * 0.035) * widthScale);
+
+                // 1) Very subtle tight recessed trough so fissure embeds naturally into stone grain
+                ctx.strokeStyle = `rgba(${crevR}, ${crevG}, ${crevB}, ${(0.14 * depth).toFixed(3)})`;
+                ctx.lineWidth = baseW * 1.48;
+                ctx.beginPath();
+                ctx.moveTo(left + pts[0].x, top + pts[0].y);
+                for (let p = 1; p < pts.length; p++) {
+                    ctx.lineTo(left + pts[p].x, top + pts[p].y);
+                }
+                ctx.stroke();
+
+                // 2) Fine fractured stone bevel catching light on the opposite lip
+                ctx.strokeStyle = `rgba(${hiR}, ${hiG}, ${hiB}, ${(0.24 + depth * 0.08).toFixed(3)})`;
+                ctx.lineWidth = Math.max(0.32, baseW * 0.72);
+                ctx.beginPath();
+                ctx.moveTo(left + pts[0].x + lightOff, top + pts[0].y + lightOff);
+                for (let p = 1; p < pts.length; p++) {
+                    ctx.lineTo(left + pts[p].x + lightOff, top + pts[p].y + lightOff);
+                }
+                ctx.stroke();
+
+                // 3) Asymmetric angular chip notch right where the fracture enters the brick edge
+                if (pts.length >= 2 && minDim >= 6) {
+                    const p0 = pts[0];
+                    const p1 = pts[1];
+                    const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+                    const perpX = -Math.sin(ang);
+                    const perpY = Math.cos(ang);
+                    const notchW = Math.max(0.65, Math.min(1.65, baseW * 1.65));
+                    const notchL = Math.max(0.95, Math.min(2.4, minDim * 0.16));
+                    ctx.fillStyle = `rgba(${crevR}, ${crevG}, ${crevB}, ${(0.34 * depth).toFixed(3)})`;
+                    ctx.beginPath();
+                    ctx.moveTo(left + p0.x + perpX * notchW, top + p0.y + perpY * notchW);
+                    ctx.lineTo(left + p0.x - perpX * notchW * 0.7, top + p0.y - perpY * notchW * 0.7);
+                    ctx.lineTo(left + p0.x + Math.cos(ang) * notchL, top + p0.y + Math.sin(ang) * notchL);
+                    ctx.closePath();
+                    ctx.fill();
+                }
+
+                // 4) Tapered, crisp stone cleavage core (wider at edge, fine hairline fading at tip)
+                const segCount = Math.max(1, pts.length - 1);
+                for (let p = 0; p < segCount; p++) {
+                    const t = segCount > 1 ? p / (segCount - 1) : 0;
+                    const rough = 0.80 + ((p * 37 + c * 19) % 5) * 0.065;
+                    const segW = Math.max(0.28, baseW * (1.0 - t * 0.62));
+                    const segA = Math.min(0.76, (0.48 + depth * 0.22) * (1.0 - t * 0.44) * rough);
+                    ctx.strokeStyle = `rgba(${crevR}, ${crevG}, ${crevB}, ${segA.toFixed(3)})`;
+                    ctx.lineWidth = segW;
+                    ctx.beginPath();
+                    ctx.moveTo(left + pts[p].x, top + pts[p].y);
+                    ctx.lineTo(left + pts[p + 1].x, top + pts[p + 1].y);
+                    ctx.stroke();
+                }
+
+                // 5) Secondary branching micro-hairlines
+                if (Array.isArray(seg.branches) && seg.branches.length > 0) {
+                    for (let b = 0; b < seg.branches.length; b++) {
+                        const br = seg.branches[b];
+                        const bPts = br && br.points;
+                        if (!Array.isArray(bPts) || bPts.length < 2) continue;
+                        const weight = Number.isFinite(br.weight) ? br.weight : 0.5;
+                        for (let p = 0; p < bPts.length - 1; p++) {
+                            const bt = bPts.length > 2 ? p / (bPts.length - 2) : 0;
+                            const bw = Math.max(0.24, baseW * weight * 0.62 * (1.0 - bt * 0.48));
+                            const ba = (0.30 + depth * 0.14) * (1.0 - bt * 0.44);
+                            ctx.strokeStyle = `rgba(${crevR}, ${crevG}, ${crevB}, ${ba.toFixed(3)})`;
+                            ctx.lineWidth = bw;
+                            ctx.beginPath();
+                            ctx.moveTo(left + bPts[p].x, top + bPts[p].y);
+                            ctx.lineTo(left + bPts[p + 1].x, top + bPts[p + 1].y);
+                            ctx.stroke();
+                        }
+                    }
+                }
+
+                // 6) Tiny chipped masonry pits and dust specks at fracture origin/bends
+                if (Array.isArray(seg.chips) && seg.chips.length > 0) {
+                    for (let k = 0; k < seg.chips.length; k++) {
+                        const chip = seg.chips[k];
+                        const sz = Math.max(0.45, Math.min(1.05, (chip.r || 0.45) * 1.05));
+                        if (chip.shade === 'light') {
+                            ctx.fillStyle = `rgba(${hiR}, ${hiG}, ${hiB}, 0.26)`;
+                        } else {
+                            ctx.fillStyle = `rgba(${crevR}, ${crevG}, ${crevB}, ${(0.34 * depth).toFixed(3)})`;
+                        }
+                        ctx.fillRect(left + chip.x - sz * 0.5, top + chip.y - sz * 0.5, sz, sz);
+                    }
+                }
+            }
+
+            ctx.restore();
+        },
+
         drawObstacle(o) {
             if (!o) return;
             const ctx = this.ctx;
@@ -1368,7 +1499,7 @@
 
                 if (patterns && patterns.stoneGrain && texMod) {
                     if (texMod.setPatternWorldOffset(patterns.stoneGrain, -camX, -camY)) {
-                        ctx.globalAlpha = 0.38;
+                        ctx.globalAlpha = dmgTier >= 4 ? 0.50 : dmgTier >= 1 ? 0.44 : 0.38;
                         ctx.fillStyle = patterns.stoneGrain;
                         ctx.fillRect(left, top, w, h);
                         ctx.globalAlpha = 1;
@@ -1405,33 +1536,12 @@
                     ctx.stroke();
                 }
 
-                // Grietas progresivas según nivel de daño (con borde astillado claro + fisura profunda)
+                // Grietas progresivas integradas en la textura de piedra (con bisel, desvanecido y micro-ramas)
                 if (dmgTier >= 1 && texMod) {
                     const seed = texMod.hash2D(o.x, o.y, 97);
                     const cracks = texMod.computeBrickCracks(seed, dmgTier, w, h);
                     if (cracks.length > 0) {
-                        const crackWidth = Math.max(1.15, Math.min(2.1, Math.min(w, h) * 0.24));
-                        ctx.strokeStyle = 'rgba(255, 248, 232, 0.42)';
-                        ctx.lineWidth = crackWidth;
-                        ctx.beginPath();
-                        for (let c = 0; c < cracks.length; c++) {
-                            const seg = cracks[c];
-                            ctx.moveTo(left + seg.x0 + 0.6, top + seg.y0 + 0.6);
-                            ctx.lineTo(left + seg.midX + 0.6, top + seg.midY + 0.6);
-                            ctx.lineTo(left + seg.endX + 0.6, top + seg.endY + 0.6);
-                        }
-                        ctx.stroke();
-
-                        ctx.strokeStyle = 'rgba(10, 12, 16, 0.96)';
-                        ctx.lineWidth = crackWidth;
-                        ctx.beginPath();
-                        for (let c = 0; c < cracks.length; c++) {
-                            const seg = cracks[c];
-                            ctx.moveTo(left + seg.x0, top + seg.y0);
-                            ctx.lineTo(left + seg.midX, top + seg.midY);
-                            ctx.lineTo(left + seg.endX, top + seg.endY);
-                        }
-                        ctx.stroke();
+                        this._drawMasonryCracks(ctx, left, top, w, h, cracks, dmgTier, rTone, gTone, bTone);
                     }
                 }
 
@@ -3754,6 +3864,538 @@
             ctx.restore();
         },
 
+        triggerMapFlash(colorHex, opts) {
+            if (!Array.isArray(this.mapFlashes)) this.mapFlashes = [];
+            const options = opts && typeof opts === 'object' ? opts : {};
+            const hex = typeof colorHex === 'string' && colorHex.trim() ? colorHex.trim() : '#00ff44';
+            const durationMs = Math.max(250, Math.min(2400, Number(options.durationMs) || 950));
+            const peakAlpha = Math.max(0.08, Math.min(0.65, Number(options.peakAlpha) || 0.34));
+            const nowMs = Date.now();
+            // Avoid flooding duplicate flashes of identical color
+            this.mapFlashes = this.mapFlashes.filter((f) => f && f.expiresAt > nowMs && f.color !== hex);
+            this.mapFlashes.push({
+                color: hex,
+                startedAt: nowMs,
+                durationMs,
+                expiresAt: nowMs + durationMs,
+                peakAlpha,
+            });
+            if (this.mapFlashes.length > 4) {
+                this.mapFlashes.splice(0, this.mapFlashes.length - 4);
+            }
+        },
+
+        _hexToRgbTuple(hex) {
+            if (typeof hex !== 'string') return '0, 255, 68';
+            const clean = hex.trim().replace(/^#/, '');
+            if (clean.length === 3) {
+                const r = parseInt(clean[0] + clean[0], 16) || 0;
+                const g = parseInt(clean[1] + clean[1], 16) || 0;
+                const b = parseInt(clean[2] + clean[2], 16) || 0;
+                return `${r}, ${g}, ${b}`;
+            }
+            if (clean.length >= 6) {
+                const r = parseInt(clean.slice(0, 2), 16) || 0;
+                const g = parseInt(clean.slice(2, 4), 16) || 0;
+                const b = parseInt(clean.slice(4, 6), 16) || 0;
+                return `${r}, ${g}, ${b}`;
+            }
+            return '0, 255, 68';
+        },
+
+        drawMapFlashes() {
+            const ctx = this.ctx;
+            if (!ctx || !Array.isArray(this.mapFlashes) || this.mapFlashes.length === 0) return;
+            const nowMs = Number.isFinite(this._frameNow) ? this._frameNow : Date.now();
+            const w = this.logicalW || 600;
+            const h = this.logicalH || 600;
+            const cx = w * 0.5;
+            const cy = h * 0.5;
+            const maxR = Math.hypot(cx, cy);
+
+            const alive = [];
+            for (let i = 0; i < this.mapFlashes.length; i++) {
+                const f = this.mapFlashes[i];
+                if (!f) continue;
+                const elapsed = nowMs - f.startedAt;
+                if (elapsed < 0 || elapsed >= f.durationMs) continue;
+                alive.push(f);
+
+                const progress = elapsed / f.durationMs;
+                // Crisp dual-beat pulse: fast strike, brief dip, smooth fade out
+                let env;
+                if (progress < 0.14) {
+                    env = progress / 0.14;
+                } else if (progress < 0.34) {
+                    env = 1 - ((progress - 0.14) / 0.20) * 0.42;
+                } else if (progress < 0.48) {
+                    env = 0.58 + ((progress - 0.34) / 0.14) * 0.24;
+                } else {
+                    const tail = (progress - 0.48) / 0.52;
+                    env = 0.82 * (1 - tail) * (1 - tail);
+                }
+
+                const alpha = Math.max(0, Math.min(0.65, f.peakAlpha * env));
+                if (alpha <= 0.005) continue;
+                const rgb = this._hexToRgbTuple(f.color);
+
+                ctx.save();
+                if (typeof ctx.createRadialGradient === 'function') {
+                    const grad = ctx.createRadialGradient(cx, cy, maxR * 0.18, cx, cy, maxR);
+                    grad.addColorStop(0, `rgba(${rgb}, ${(alpha * 0.22).toFixed(3)})`);
+                    grad.addColorStop(0.62, `rgba(${rgb}, ${(alpha * 0.52).toFixed(3)})`);
+                    grad.addColorStop(1, `rgba(${rgb}, ${alpha.toFixed(3)})`);
+                    ctx.fillStyle = grad;
+                } else {
+                    ctx.fillStyle = `rgba(${rgb}, ${(alpha * 0.45).toFixed(3)})`;
+                }
+                ctx.fillRect(0, 0, w, h);
+
+                ctx.strokeStyle = `rgba(${rgb}, ${Math.min(0.85, alpha * 1.45).toFixed(3)})`;
+                ctx.lineWidth = 4;
+                ctx.strokeRect(2, 2, Math.max(1, w - 4), Math.max(1, h - 4));
+                ctx.restore();
+            }
+            this.mapFlashes = alive;
+        },
+
+        drawMiniWorm(e, pos) {
+            const ctx = this.ctx;
+            if (!ctx || !e) return;
+            const now = Number.isFinite(this._frameNow) ? this._frameNow : Date.now();
+            const angle = Number.isFinite(e.angle)
+                ? e.angle
+                : Math.atan2(e.speedY || 0, e.speedX || 1);
+            const seed = Number.isFinite(e.wigglePhase) ? e.wigglePhase : 0;
+            const phase = now * 0.036 + seed;
+            // Extra-fine lightning-filament scale: ~8–9.5px long, delicate writhing blue-green thread
+            const nodes = 6;
+            const segLen = 1.5;
+
+            ctx.save();
+            ctx.translate(pos.sx, pos.sy);
+            ctx.rotate(angle);
+
+            // Compute jagged frantic filament nodes (resembling contact-weapon arcs)
+            const ptsX = new Array(nodes);
+            const ptsY = new Array(nodes);
+            for (let i = 0; i < nodes; i++) {
+                const t = i / (nodes - 1);
+                const zig = (i % 2 === 0 ? 1 : -1) * (0.48 + 0.52 * Math.sin(phase * 1.5 + i * 2.2));
+                const wave = Math.sin(phase - i * 1.75) * (0.72 + t * 1.25);
+                ptsX[i] = -i * segLen;
+                ptsY[i] = (wave + zig * 0.72) * (0.42 + t * 0.62);
+            }
+
+            // Pass 1: Soft dark abyssal teal shadow specks along the filament (no solid stroke)
+            for (let i = 0; i < nodes; i++) {
+                const x = ptsX[i];
+                const y = ptsY[i];
+                const s = 0.85 - (i / nodes) * 0.34;
+                ctx.fillStyle = 'rgba(4, 14, 18, 0.38)';
+                ctx.beginPath();
+                ctx.arc(x + 0.4, y + 0.75, s, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // Pass 2: Mottled teal/verdigris/sea-aqua micro-stipples bridging each jagged node
+            for (let i = 0; i < nodes - 1; i++) {
+                const x0 = ptsX[i];
+                const y0 = ptsY[i];
+                const x1 = ptsX[i + 1];
+                const y1 = ptsY[i + 1];
+                const subSteps = 3;
+                for (let s = 0; s < subSteps; s++) {
+                    const u = (i + s / subSteps) / (nodes - 1);
+                    const px = x0 + (x1 - x0) * (s / subSteps);
+                    const py = y0 + (y1 - y0) * (s / subSteps);
+                    const h1 = Math.sin(seed * 11.7 + i * 5.9 + s * 3.1);
+                    const h2 = Math.cos(seed * 6.3 + i * 9.7 + s * 4.7);
+                    const jx = h1 * 0.28;
+                    const jy = h2 * 0.3;
+                    const rad = Math.max(0.32, (0.78 - u * 0.44) * (0.86 + Math.abs(h1) * 0.26));
+
+                    // Weathered petrol-teal / sea-green grain cluster
+                    ctx.fillStyle = (i + s) % 2 === 0
+                        ? `rgba(26, 108, 108, ${(0.92 - u * 0.22).toFixed(3)})`
+                        : `rgba(48, 152, 142, ${(0.88 - u * 0.22).toFixed(3)})`;
+                    ctx.beginPath();
+                    ctx.ellipse(px + jx, py + jy, rad * 1.12, rad * 0.78, h1, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    // Pale aqua-bone spine glint (high contrast against dark navy blue zones)
+                    if ((i + s) % 2 === 0 || i === 0) {
+                        const gs = Math.max(0.24, rad * 0.54);
+                        ctx.fillStyle = i === 0
+                            ? 'rgba(196, 244, 236, 0.94)'
+                            : `rgba(136, 218, 210, ${(0.76 - u * 0.32).toFixed(3)})`;
+                        ctx.beginPath();
+                        ctx.arc(px - jx * 0.3, py - rad * 0.34, gs, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                }
+            }
+
+            // Pass 3: Microscopic forked sea-bone biting tip
+            const tipFlick = Math.sin(phase * 2.1) * 0.3;
+            ctx.fillStyle = 'rgba(198, 242, 234, 0.94)';
+            ctx.beginPath();
+            ctx.ellipse(1.05, -0.58 - tipFlick * 0.28, 0.7, 0.24, 0.32, 0, Math.PI * 2);
+            ctx.ellipse(1.05, 0.58 + tipFlick * 0.28, 0.7, 0.24, -0.32, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = 'rgba(8, 26, 32, 0.9)';
+            ctx.beginPath();
+            ctx.arc(0.32, 0, 0.48, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.restore();
+        },
+
+        drawDuneWorms() {
+            const ctx = this.ctx;
+            if (!ctx || !gameState || !Array.isArray(gameState.duneWorms) || gameState.duneWorms.length === 0) return;
+            if (typeof DUNE_WORM_LOGIC === 'undefined' || !DUNE_WORM_LOGIC) return;
+            const now = Number.isFinite(this._frameNow) ? this._frameNow : Date.now();
+            const tex = typeof DUNE_WORM_TEXTURES !== 'undefined' ? DUNE_WORM_TEXTURES : null;
+            if (tex && !this._wormGulletPattern && typeof tex.getGulletPatternCanvas === 'function') {
+                const gc = tex.getGulletPatternCanvas();
+                if (gc) this._wormGulletPattern = ctx.createPattern(gc, 'repeat');
+            }
+            const siltRing = tex && typeof tex.getSiltRing === 'function' ? tex.getSiltRing() : null;
+            const dustWave = tex && typeof tex.getDustWave === 'function' ? tex.getDustWave() : null;
+            const fangSprite = tex && typeof tex.getFang === 'function' ? tex.getFang() : null;
+
+            for (let wIdx = 0; wIdx < gameState.duneWorms.length; wIdx++) {
+                const worm = gameState.duneWorms[wIdx];
+                if (!worm) continue;
+                const pitPos = this.worldToScreen(worm.pitX, worm.pitY);
+                const reach = (worm.maxLength || 200) + (worm.radius || 40) * 2.5;
+                if (
+                    pitPos.sx + reach < -80 ||
+                    pitPos.sx - reach > this.logicalW + 80 ||
+                    pitPos.sy + reach < -80 ||
+                    pitPos.sy - reach > this.logicalH + 80
+                ) {
+                    continue;
+                }
+
+                const chain = DUNE_WORM_LOGIC.computeWormSegmentChain(worm, now);
+                const st = chain.state;
+                if (st.phase === 'done') continue;
+
+                const pitRadius = (worm.radius || 32) * (1.32 + st.emergence * 0.36 + (st.phase === 'telegraph' ? st.phaseProgress * 0.42 : 0));
+
+                // 1. Textured churning abyssal sinkhole pit inside the overlapping blue zones
+                ctx.save();
+                ctx.translate(pitPos.sx, pitPos.sy);
+
+                // Textured tremor dust rings expanding slowly during heavy telegraph buildup
+                if (st.phase === 'telegraph' && dustWave) {
+                    const pulse = (now * 0.0018) % 1;
+                    for (let ring = 0; ring < 2; ring++) {
+                        const rp = (pulse + ring * 0.5) % 1;
+                        const size = pitRadius * (1.8 + rp * 2.4);
+                        ctx.globalAlpha = (1 - rp) * 0.52 * (0.35 + st.phaseProgress * 0.65);
+                        ctx.save();
+                        ctx.rotate(now * 0.0005 * (ring === 0 ? 1 : -1) + (worm.seed || 0));
+                        ctx.drawImage(dustWave, -size * 0.5, -size * 0.5, size, size);
+                        ctx.restore();
+                    }
+                    ctx.globalAlpha = 1;
+                }
+
+                // Irregular radiating silt fissure dust specks before breach (no solid geometric lines)
+                if (st.phase === 'telegraph') {
+                    for (let c = 0; c < 11; c++) {
+                        const ca = (c / 11) * Math.PI * 2 + (worm.seed || 0);
+                        const steps = 6;
+                        for (let s = 0; s < steps; s++) {
+                            const frac = s / (steps - 1);
+                            const rr = pitRadius * (0.58 + frac * (0.48 + st.phaseProgress * 0.38));
+                            const jag = Math.sin(c * 4.7 + s * 6.3 + (worm.seed || 0)) * 5.2;
+                            const px = Math.cos(ca) * rr - Math.sin(ca) * jag;
+                            const py = Math.sin(ca) * rr + Math.cos(ca) * jag;
+                            const sz = (1 - frac * 0.55) * (2.6 + (c % 3) * 0.9);
+                            ctx.fillStyle = s % 2 === 0
+                                ? `rgba(8, 22, 26, ${(0.56 * (0.4 + st.phaseProgress * 0.6)).toFixed(3)})`
+                                : `rgba(56, 146, 144, ${(0.42 * st.phaseProgress).toFixed(3)})`;
+                            ctx.fillRect(px - sz * 0.5, py - sz * 0.5, sz, sz * 0.85);
+                        }
+                    }
+                }
+
+                // Cached procedural churning silt & abyss crater sprite
+                if (siltRing) {
+                    const spin = now * 0.0011 * (st.phase === 'retreat' ? -1.2 : 1) + (worm.seed || 0);
+                    ctx.save();
+                    ctx.rotate(spin);
+                    const pitDraw = pitRadius * 2.45;
+                    ctx.drawImage(siltRing, -pitDraw * 0.5, -pitDraw * 0.5, pitDraw, pitDraw);
+                    ctx.restore();
+                } else {
+                    const pitGrad = ctx.createRadialGradient(0, 0, pitRadius * 0.08, 0, 0, pitRadius * 1.15);
+                    pitGrad.addColorStop(0, 'rgba(3, 4, 8, 0.96)');
+                    pitGrad.addColorStop(0.55, 'rgba(8, 14, 24, 0.88)');
+                    pitGrad.addColorStop(1, 'rgba(12, 24, 42, 0)');
+                    ctx.fillStyle = pitGrad;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, pitRadius * 1.15, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // Heavy textured slam dust shockwave radiating across the blue overlap edge
+                if (st.phase === 'slam' && st.slamPulse > 0.02 && dustWave) {
+                    const impactHead = chain.head;
+                    if (impactHead) {
+                        const hp = this.worldToScreen(impactHead.x, impactHead.y);
+                        const dx = hp.sx - pitPos.sx;
+                        const dy = hp.sy - pitPos.sy;
+                        const waveSize = (worm.radius || 32) * (2.6 + (1 - st.slamPulse) * 6.4);
+                        ctx.save();
+                        ctx.translate(dx, dy);
+                        ctx.rotate(now * 0.0009 + (worm.seed || 0));
+                        ctx.globalAlpha = Math.min(0.88, st.slamPulse * 0.82);
+                        ctx.drawImage(dustWave, -waveSize * 0.5, -waveSize * 0.5, waveSize, waveSize);
+                        ctx.globalAlpha = Math.min(0.52, st.slamPulse * 0.48);
+                        const innerSize = waveSize * 0.68;
+                        ctx.rotate(-0.8);
+                        ctx.drawImage(dustWave, -innerSize * 0.5, -innerSize * 0.5, innerSize, innerSize);
+                        ctx.restore();
+                        ctx.globalAlpha = 1;
+                    }
+                }
+                ctx.restore();
+
+                const segments = chain.segments;
+                if (!segments || segments.length === 0) continue;
+
+                // 2. Feathered ground shadow beneath the heavy arching anterior half-body
+                ctx.save();
+                for (let i = 0; i < segments.length; i++) {
+                    const seg = segments[i];
+                    const sp = this.worldToScreen(seg.x, seg.y);
+                    const sGrad = ctx.createRadialGradient(
+                        sp.sx + 7, sp.sy + 14, seg.radius * 0.15,
+                        sp.sx + 7, sp.sy + 14, seg.radius * 1.18
+                    );
+                    sGrad.addColorStop(0, 'rgba(3, 5, 10, 0.5)');
+                    sGrad.addColorStop(0.65, 'rgba(4, 6, 12, 0.24)');
+                    sGrad.addColorStop(1, 'rgba(4, 6, 12, 0)');
+                    ctx.fillStyle = sGrad;
+                    ctx.beginPath();
+                    ctx.ellipse(sp.sx + 7, sp.sy + 14, seg.radius * 1.12, seg.radius * 0.92, seg.angle, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                ctx.restore();
+
+                // 3. Textured per-pixel bump-mapped chitinous armor segments (pit -> head)
+                for (let i = 0; i < segments.length - 1; i++) {
+                    const seg = segments[i];
+                    const sp = this.worldToScreen(seg.x, seg.y);
+                    const sr = seg.radius;
+                    const pitFade = i < 4 ? Math.min(1, (i + 0.35) / 4) : 1;
+
+                    ctx.save();
+                    ctx.translate(sp.sx, sp.sy);
+                    ctx.rotate(seg.angle);
+                    ctx.globalAlpha = 0.28 + pitFade * 0.72;
+
+                    const sprite = tex && typeof tex.getSegmentSprite === 'function'
+                        ? tex.getSegmentSprite(i + Math.floor(worm.seed || 0))
+                        : null;
+                    if (sprite) {
+                        const drawSz = sr * 2.24;
+                        ctx.drawImage(sprite, -drawSz * 0.5, -drawSz * 0.5, drawSz, drawSz);
+                    } else {
+                        const g = ctx.createRadialGradient(0, -sr * 0.3, sr * 0.1, 0, 0, sr);
+                        g.addColorStop(0, '#785c3e');
+                        g.addColorStop(1, '#22170f');
+                        ctx.fillStyle = g;
+                        ctx.beginPath();
+                        ctx.ellipse(0, 0, sr * 0.74, sr * 1.0, 0, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+
+                    ctx.restore();
+                }
+
+                // 3b. Soft feathered abyss + swirling silt dust collar over base segments so worm erupts organically FROM the pit
+                ctx.save();
+                ctx.translate(pitPos.sx, pitPos.sy);
+                ctx.rotate(worm.angle + Math.PI);
+
+                const collarGrad = ctx.createRadialGradient(
+                    pitRadius * 0.22, 0, pitRadius * 0.08,
+                    pitRadius * 0.08, 0, pitRadius * 1.12
+                );
+                collarGrad.addColorStop(0, 'rgba(3, 4, 8, 0.96)');
+                collarGrad.addColorStop(0.42, 'rgba(6, 9, 15, 0.78)');
+                collarGrad.addColorStop(0.76, 'rgba(12, 16, 24, 0.26)');
+                collarGrad.addColorStop(1, 'rgba(12, 16, 24, 0)');
+                ctx.fillStyle = collarGrad;
+                ctx.beginPath();
+                ctx.ellipse(pitRadius * 0.14, 0, pitRadius * 1.02, pitRadius * 1.12, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                if (siltRing) {
+                    ctx.save();
+                    ctx.globalAlpha = 0.55;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, pitRadius * 1.25, -Math.PI * 0.55, Math.PI * 0.55);
+                    ctx.lineTo(0, 0);
+                    ctx.closePath();
+                    ctx.clip();
+                    const sd = pitRadius * 2.52;
+                    ctx.rotate(now * 0.0006);
+                    ctx.drawImage(siltRing, -sd * 0.5, -sd * 0.5, sd, sd);
+                    ctx.restore();
+                }
+
+                // Organic rounded mineral pebbles scattered softly around the churning crater lip
+                for (let clod = 0; clod < 18; clod++) {
+                    const ca = -Math.PI * 0.58 + (clod / 17) * Math.PI * 1.16 + Math.sin(clod * 7.1 + (worm.seed || 0)) * 0.08;
+                    const cr = pitRadius * (0.76 + ((clod * 13) % 9) * 0.044);
+                    const cxClod = Math.cos(ca) * cr;
+                    const cyClod = Math.sin(ca) * cr;
+                    const sz = 1.6 + ((clod * 5) % 4) * 0.72;
+                    ctx.fillStyle = clod % 3 === 0
+                        ? 'rgba(84, 178, 172, 0.46)'
+                        : clod % 3 === 1
+                            ? 'rgba(34, 96, 102, 0.5)'
+                            : 'rgba(10, 28, 34, 0.58)';
+                    ctx.beginPath();
+                    ctx.ellipse(cxClod, cyClod, sz * 1.35, sz * 0.82, ca + (clod % 5) * 0.4, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                ctx.restore();
+
+                // 4. Textured Tri-Lobe Dune Maw with striated organic mandibles, mottled wet gullet & porous bone fangs
+                const head = chain.head;
+                if (head) {
+                    const hp = this.worldToScreen(head.x, head.y);
+                    const hr = head.radius * (1.08 + st.jawOpen * 0.3);
+                    const jaw = Math.max(0.08, Math.min(1, st.jawOpen));
+
+                    ctx.save();
+                    ctx.translate(hp.sx, hp.sy);
+                    ctx.rotate(head.angle);
+
+                    // Textured outer collar ring behind splitting petals
+                    const collarSprite = tex && typeof tex.getSegmentSprite === 'function' ? tex.getSegmentSprite(1) : null;
+                    if (collarSprite) {
+                        const cs = hr * 2.38;
+                        ctx.drawImage(collarSprite, -cs * 0.5, -cs * 0.5, cs, cs);
+                    }
+
+                    // Three splitting textured serrated mandible petals (chitin exterior + vascular wet inner flesh)
+                    const petalCount = 3;
+                    for (let p = 0; p < petalCount; p++) {
+                        const pa = (p * Math.PI * 2) / petalCount + Math.PI * 0.16;
+                        const spread = hr * (0.24 + jaw * 0.32);
+                        ctx.save();
+                        ctx.rotate(pa);
+                        ctx.translate(spread, 0);
+
+                        const mSprite = tex && typeof tex.getMandibleSprite === 'function'
+                            ? tex.getMandibleSprite(p + Math.floor(worm.seed || 0))
+                            : null;
+                        if (mSprite) {
+                            const mw = hr * 1.15;
+                            const mh = hr * 1.38;
+                            ctx.drawImage(mSprite, -mw * 0.3, -mh * 0.5, mw, mh);
+                        }
+                        ctx.restore();
+                    }
+
+                    // Organic irregular gullet opening (no crisp geometric circle) blending into mandible flesh
+                    const mawR = hr * (0.53 + jaw * 0.34);
+                    const traceOrganicMaw = (radiusScale) => {
+                        const steps = 28;
+                        ctx.beginPath();
+                        for (let s = 0; s < steps; s++) {
+                            const a = (s / steps) * Math.PI * 2;
+                            const lobe = Math.cos(a * 3 - Math.PI * 0.48) * 0.055;
+                            const ripple = Math.sin(a * 7 + (worm.seed || 0)) * 0.032 + Math.cos(a * 11 - (worm.seed || 0) * 0.6) * 0.018;
+                            const rr = mawR * radiusScale * (1 + lobe + ripple);
+                            const mx = Math.cos(a) * rr;
+                            const my = Math.sin(a) * rr;
+                            if (s === 0) ctx.moveTo(mx, my);
+                            else ctx.lineTo(mx, my);
+                        }
+                        ctx.closePath();
+                    };
+
+                    if (this._wormGulletPattern) {
+                        ctx.save();
+                        traceOrganicMaw(1.0);
+                        ctx.clip();
+                        ctx.fillStyle = this._wormGulletPattern;
+                        ctx.fillRect(-mawR * 1.2, -mawR * 1.2, mawR * 2.4, mawR * 2.4);
+                        const voidGrad = ctx.createRadialGradient(0, 0, mawR * 0.04, 0, 0, mawR * 1.08);
+                        voidGrad.addColorStop(0, 'rgba(1, 2, 4, 0.99)');
+                        voidGrad.addColorStop(0.54, 'rgba(2, 10, 14, 0.88)');
+                        voidGrad.addColorStop(0.8, 'rgba(16, 62, 68, 0.44)');
+                        voidGrad.addColorStop(0.95, 'rgba(8, 28, 34, 0.82)');
+                        voidGrad.addColorStop(1, 'rgba(5, 18, 24, 0.96)');
+                        ctx.fillStyle = voidGrad;
+                        ctx.fillRect(-mawR * 1.2, -mawR * 1.2, mawR * 2.4, mawR * 2.4);
+                        ctx.restore();
+                    } else {
+                        const throatGrad = ctx.createRadialGradient(0, 0, mawR * 0.05, 0, 0, mawR);
+                        throatGrad.addColorStop(0, '#010204');
+                        throatGrad.addColorStop(0.55, '#030d12');
+                        throatGrad.addColorStop(1, '#18545c');
+                        ctx.fillStyle = throatGrad;
+                        traceOrganicMaw(1.0);
+                        ctx.fill();
+                    }
+
+                    // 3 dense concentric rings of textured porous bone/ivory fangs
+                    const toothRings = [
+                        { count: 18, baseR: mawR * 0.98, len: mawR * 0.35, w: mawR * 0.16, alpha: 0.96 },
+                        { count: 14, baseR: mawR * 0.72, len: mawR * 0.27, w: mawR * 0.135, alpha: 0.84 },
+                        { count: 10, baseR: mawR * 0.49, len: mawR * 0.21, w: mawR * 0.11, alpha: 0.68 },
+                    ];
+                    for (let rIdx = 0; rIdx < toothRings.length; rIdx++) {
+                        const ring = toothRings[rIdx];
+                        ctx.globalAlpha = ring.alpha;
+                        for (let ti = 0; ti < ring.count; ti++) {
+                            const ta = (ti / ring.count) * Math.PI * 2 + rIdx * 0.31;
+                            ctx.save();
+                            ctx.rotate(ta);
+                            ctx.translate(ring.baseR, 0);
+                            ctx.rotate(-Math.PI * 0.5 + (rIdx % 2 === 0 ? 0.06 : -0.06));
+                            if (fangSprite) {
+                                ctx.drawImage(fangSprite, -ring.w * 0.5, -ring.len, ring.w, ring.len);
+                            } else {
+                                ctx.fillStyle = '#d4bf9b';
+                                ctx.beginPath();
+                                ctx.moveTo(-ring.w * 0.4, 0);
+                                ctx.lineTo(0, -ring.len);
+                                ctx.lineTo(ring.w * 0.4, 0);
+                                ctx.closePath();
+                                ctx.fill();
+                            }
+                            ctx.restore();
+                        }
+                    }
+                    ctx.globalAlpha = 1;
+
+                    // Soft feathered center void ensuring terrifying abyssal depth
+                    const abyssGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, mawR * 0.34);
+                    abyssGrad.addColorStop(0, 'rgba(1, 1, 2, 0.96)');
+                    abyssGrad.addColorStop(0.6, 'rgba(2, 1, 2, 0.72)');
+                    abyssGrad.addColorStop(1, 'rgba(2, 1, 2, 0)');
+                    ctx.fillStyle = abyssGrad;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, mawR * 0.34, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    ctx.restore();
+                }
+            }
+        },
+
         render(deltaTime) {
             if (!this.ctx || !gameState) return;
             const ctx = this.ctx;
@@ -3767,6 +4409,7 @@
             this.drawCorpses();
             this.drawShipWrecks();
             this.drawObstacles();
+            this.drawDuneWorms();
             this.drawHomeBase();
             this.drawExitTriangle();
             this.drawDetachedExoShip(deltaTime);
@@ -3803,6 +4446,7 @@
             this.drawRemotePlayers();
             this.drawPlayerEffects();
             this.drawParticles(deltaTime);
+            this.drawMapFlashes();
         },
     
         start() {

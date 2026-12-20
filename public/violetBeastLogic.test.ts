@@ -44,18 +44,205 @@ test('violet beast spec matches exact size, HP, speed, poison, and 4-beast dista
   // Slowest beast (< 1.0 px/frame, slower than fuchsia, orange, green, blue)
   assert.ok(VIOLET_BEAST_SPEC.baseSpeed < 1.0);
 
-  // Distance 4..5 only
+  // Distance >= 4 across the open frontier (no upper cap after 2nd black turbo)
   assert.equal(isVioletSpawnRegion(1, 1), false); // d = 2
   assert.equal(isVioletSpawnRegion(2, 1), false); // d = 3
   assert.equal(isVioletSpawnRegion(3, 1), true);  // d = 4
   assert.equal(isVioletSpawnRegion(-2, 3), true); // d = 5
-  assert.equal(isVioletSpawnRegion(3, 3), false); // d = 6
+  assert.equal(isVioletSpawnRegion(3, 3), true);  // d = 6
+  assert.equal(isVioletSpawnRegion(12, -8), true); // far frontier after multiple black turbos
 
   assert.equal(shouldSpawnVioletBeast(3, 1, { violetEnemiesCount: 0, violetHits: 0 }), true);
   assert.equal(shouldSpawnVioletBeast(3, 2, { violetEnemiesCount: 3, violetHits: 0 }), true);
   assert.equal(shouldSpawnVioletBeast(3, 2, { violetEnemiesCount: 4, violetHits: 0 }), false);
-  assert.equal(shouldSpawnVioletBeast(3, 2, { violetEnemiesCount: 2, violetHits: 2 }), false);
+  // Lifetime violetHits must NOT permanently lock out new violet spawns
+  assert.equal(shouldSpawnVioletBeast(10, 4, { violetEnemiesCount: 2, violetHits: 12 }), true);
+  assert.equal(shouldSpawnVioletBeast(3, 2, { violetEnemiesCount: 4, violetHits: 12 }), false);
+  assert.equal(shouldSpawnVioletBeast(3, 2, { violetEnemiesCount: 0, violetHits: 0, blackTurboActive: true }), false);
   assert.equal(shouldSpawnVioletBeast(1, 1, { violetEnemiesCount: 0, violetHits: 0 }), false);
+});
+
+test('blue beasts stay unlocked after the 1st black turbo even when 2nd black turbo switches ship back to red', () => {
+  const { hasUnlockedBlueBeasts, shouldSpawnBlueBeast } = require('./blueBeastLogic.js');
+
+  // Fresh run: locked
+  const freshRun = {
+    blueBeastsUnlocked: false,
+    bluePlayerActive: false,
+    blueHits: 0,
+    colorCycleAnchorCount: 1,
+    homeBases: [{ x: 900, y: 900 }],
+    blueEnemiesCount: 0,
+    blackTurboActive: false,
+  };
+  assert.equal(hasUnlockedBlueBeasts(freshRun), false);
+  assert.equal(shouldSpawnBlueBeast(freshRun), false);
+
+  // After 1st black turbo (blue ship)
+  const afterFirst = {
+    ...freshRun,
+    blueBeastsUnlocked: true,
+    bluePlayerActive: true,
+    colorCycleAnchorCount: 12,
+    homeBases: [{ x: 900, y: 900 }, { x: 2400, y: 900 }],
+  };
+  assert.equal(shouldSpawnBlueBeast(afterFirst), true);
+
+  // After 2nd black turbo (red ship again!) — must stay unlocked and keep spawning up to 10
+  const afterSecond = {
+    ...freshRun,
+    blueBeastsUnlocked: true,
+    bluePlayerActive: false,
+    colorCycleAnchorCount: 25,
+    homeBases: [{ x: 900, y: 900 }, { x: 2400, y: 900 }, { x: 4200, y: 900 }],
+    blueEnemiesCount: 3,
+  };
+  assert.equal(hasUnlockedBlueBeasts(afterSecond), true);
+  assert.equal(shouldSpawnBlueBeast(afterSecond), true);
+  assert.equal(shouldSpawnBlueBeast({ ...afterSecond, blueEnemiesCount: 10 }), false);
+  assert.equal(shouldSpawnBlueBeast({ ...afterSecond, blackTurboActive: true }), false);
+
+  // Reloaded save after 2nd black turbo (blueBeastsUnlocked inferred from persisted fields)
+  const reloadedAfterSecond = {
+    blueBeastsUnlocked: false,
+    bluePlayerActive: false,
+    blueHits: 0,
+    colorCycleAnchorCount: 18,
+    homeBases: [{ x: 900, y: 900 }],
+    blueEnemiesCount: 0,
+  };
+  assert.equal(hasUnlockedBlueBeasts(reloadedAfterSecond), true);
+  assert.equal(shouldSpawnBlueBeast(reloadedAfterSecond), true);
+});
+
+test('green and blue beast spawns emit colored map flashes instead of text notification phrases', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+
+  const gfCode = fs.readFileSync(path.resolve(process.cwd(), 'public/gameFunctions.js'), 'utf8');
+  const canvasCode = fs.readFileSync(path.resolve(process.cwd(), 'public/canvasRender.js'), 'utf8');
+  const blueCode = fs.readFileSync(path.resolve(process.cwd(), 'public/blueBeastLogic.js'), 'utf8');
+
+  assert.ok(!gfCode.includes('BESTIA VERDE INMINENTE'), 'green beast text warning phrase must be removed');
+  assert.ok(!gfCode.includes('BESTIAS AZULES INMINENTES'), 'blue beast text warning phrase must be removed');
+
+  const appendedNodes: unknown[] = [];
+  const flashes: Array<{ color: string; opts?: Record<string, unknown> }> = [];
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Date,
+    Set,
+    Map,
+    Array,
+    Object,
+    console,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    REGION_WIDTH: 600,
+    REGION_HEIGHT: 600,
+    USE_CANVAS_RENDER: true,
+    WEAPON_SYSTEM: { RIFLE: {}, SHOTGUN: {}, MACHINEGUN: {}, SNIPER: {}, BAZOOKA: {}, MINIGUN: {} },
+    COLOR_SYSTEM: { MAX_LEVEL: 32 },
+    TENTACLE_SYSTEM: { createTentaclesForGreenEnemy: () => {}, updateTentacles: () => {} },
+    CANVAS_RENDER: {
+      triggerMapFlash: (color: string, opts?: Record<string, unknown>) => {
+        flashes.push({ color, opts });
+      },
+    },
+    worldContainer: { appendChild: (el: unknown) => appendedNodes.push(el) },
+    document: { createElement: () => ({ style: {}, className: '', classList: { add: () => {}, remove: () => {} }, textContent: '', remove: () => {} }), getElementById: () => null },
+    getRegionFromWorldCoords: () => ({ x: 1, y: 1 }),
+    loadRegion: () => {},
+    updateEnemyActivity: () => {},
+    createGreenExplosion: () => {},
+    createBlueExplosion: () => {},
+    gameState: {
+      playerX: 900,
+      playerY: 900,
+      greenEnemiesCount: 0,
+      blueEnemiesCount: 0,
+      blueBeastsUnlocked: true,
+      bluePlayerActive: false,
+      blackTurboActive: false,
+      colorCycleAnchorCount: 20,
+      lastBlueAlertAt: 0,
+      currentEnemyCount: 0,
+      enemies: [],
+      obstacles: [],
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${blueCode}; ${gfCode}; this.__spawnGreen = createGreenEnemy; this.__spawnBlue = createBlueEnemy;`, sandbox);
+
+  (sandbox.__spawnGreen as () => void)();
+  (sandbox.__spawnBlue as () => void)();
+
+  const notifNodes = (appendedNodes as Array<{ className?: string; textContent?: string }>).filter(
+    (n) => (n.className || '').includes('notification') || /INMINENTE/i.test(n.textContent || '')
+  );
+  assert.equal(notifNodes.length, 0, 'spawning green or blue beasts must not append text notification DOM nodes');
+  assert.equal(flashes.length, 2, 'green and blue spawns must trigger map flashes');
+  assert.equal(flashes[0].color, '#00ff44');
+  assert.equal(flashes[1].color, '#00bfff');
+
+  // Verify CANVAS_RENDER.drawMapFlashes paints radial glow + border frame and expires cleanly
+  const paintOps: string[] = [];
+  let fakeNow = 1000;
+  const origNow = Date.now;
+  Date.now = () => fakeNow;
+  try {
+    const cSandbox: Record<string, unknown> = {
+      Math,
+      Number,
+      Date,
+      Set,
+      Map,
+      Array,
+      document: { createElement: () => ({ style: {} }) },
+      gameState: { cameraX: 0, cameraY: 0 },
+    };
+    cSandbox.window = cSandbox;
+    cSandbox.globalThis = cSandbox;
+    vm.createContext(cSandbox);
+    vm.runInContext(`${canvasCode}; this.__C = CANVAS_RENDER;`, cSandbox);
+    const CR = cSandbox.__C as {
+      ctx: unknown;
+      logicalW: number;
+      logicalH: number;
+      _frameNow: number;
+      mapFlashes: unknown[];
+      triggerMapFlash: (c: string, o?: Record<string, unknown>) => void;
+      drawMapFlashes: () => void;
+    };
+    CR.logicalW = 600;
+    CR.logicalH = 600;
+    CR.ctx = {
+      save: () => {},
+      restore: () => {},
+      createRadialGradient: () => ({ addColorStop: () => {} }),
+      fillRect: () => paintOps.push('fillRect'),
+      strokeRect: () => paintOps.push('strokeRect:' + String((CR.ctx as { strokeStyle: string }).strokeStyle)),
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+    };
+
+    CR.triggerMapFlash('#00ff44', { durationMs: 950, peakAlpha: 0.34 });
+    CR._frameNow = 1120;
+    CR.drawMapFlashes();
+    assert.ok(paintOps.includes('fillRect'), 'flash must draw translucent map wash');
+    assert.ok(paintOps.some((p) => p.includes('0, 255, 68')), 'flash border must use green RGB color');
+
+    CR._frameNow = 2500;
+    CR.drawMapFlashes();
+    assert.equal(CR.mapFlashes.length, 0, 'expired flash must clear itself cleanly');
+  } finally {
+    Date.now = origNow;
+  }
 });
 
 test('violet beast core-only collision and obstacle-adaptive deformable aura', () => {

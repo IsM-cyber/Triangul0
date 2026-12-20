@@ -103,6 +103,7 @@ export interface PersistedRunState {
   currentWeaponId: number;
   blackTurboActive: boolean;
   bluePlayerActive: boolean;
+  blackTurboCount?: number;
 }
 
 export interface PersistedUserProfile {
@@ -203,6 +204,7 @@ export function createEmptyRunState(): PersistedRunState {
     currentWeaponId: 0,
     blackTurboActive: false,
     bluePlayerActive: false,
+    blackTurboCount: 0,
   };
 }
 
@@ -927,6 +929,7 @@ export function buildSaveSnapshot(
     currentWeaponId: toFiniteInt(raw.currentWeaponId, 0, 0, 6),
     blackTurboActive: Boolean(raw.blackTurboActive),
     bluePlayerActive: Boolean(raw.bluePlayerActive),
+    blackTurboCount: toFiniteInt(raw.blackTurboCount, 0, 0, 999),
   };
 
   return { world, savedRun };
@@ -1042,5 +1045,6 @@ export function buildHydratedLoadState(profile: PersistedUserProfile) {
     currentWeaponId: latest.savedRun.currentWeaponId,
     blackTurboActive: latest.savedRun.blackTurboActive,
     bluePlayerActive: Boolean(latest.savedRun.bluePlayerActive),
+    blackTurboCount: Number(latest.savedRun.blackTurboCount || 0),
   };
 }
