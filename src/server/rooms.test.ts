@@ -191,6 +191,43 @@ test('Co-op rooms support REST creation, 2-client WebSocket sync, monotonic seq,
     assert.equal(killHost.killerId, 'p_bravo');
     assert.equal(killGuest.killerId, 'p_bravo');
 
+    // Fast blue beast velocity (>200 px/s) is preserved without clipping, and Guest fatal:true kills immediately on both Host & Guest
+    ws1.send(
+      JSON.stringify({
+        type: 'enemies:sync',
+        mode: 'delta',
+        enemies: [
+          { id: 're:2,2:blue', type: 'blue', x: 950, y: 950, vx: 372, vy: -180, hitsTaken: 10, hitsRequired: 65, active: true },
+        ],
+        removedIds: [],
+      }),
+    );
+    const blueDelta = await q2.next(
+      (m) => m.type === 'enemies:delta' && Array.isArray(m.enemies) && m.enemies.some((e: unknown) => (e as { id: string }).id === 're:2,2:blue'),
+    );
+    const blueSnap = (blueDelta.enemies as Array<{ id: string; vx: number; vy: number }>).find((e) => e.id === 're:2,2:blue');
+    assert.equal(blueSnap?.vx, 372);
+    assert.equal(blueSnap?.vy, -180);
+
+    ws2.send(JSON.stringify({
+      type: 'enemy:hit',
+      enemyId: 're:2,2:blue',
+      amount: 1,
+      fatal: true,
+      handledOnHost: false,
+      enemyType: 'blue',
+      x: 950,
+      y: 950,
+      hitsRequired: 65,
+      impactAngle: 0.4,
+    }));
+    const [blueKillHost, blueKillGuest] = await Promise.all([
+      q1.next((m) => m.type === 'enemy:killed' && m.enemyId === 're:2,2:blue'),
+      q2.next((m) => m.type === 'enemy:killed' && m.enemyId === 're:2,2:blue'),
+    ]);
+    assert.equal(blueKillHost.enemyType, 'blue');
+    assert.equal(blueKillGuest.killerId, 'p_bravo');
+
     // Host spawns ammo pickup -> first collector wins atomically
     ws1.send(
       JSON.stringify({

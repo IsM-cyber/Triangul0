@@ -361,8 +361,8 @@ export function sanitizeEnemySnapshot(raw: unknown): SyncedEnemySnapshot | null 
     type,
     x: Math.round(clampFinite(x, -1e7, 1e7, 900) * 10) / 10,
     y: Math.round(clampFinite(y, -1e7, 1e7, 900) * 10) / 10,
-    vx: Math.round(clampFinite(input.vx, -200, 200, 0) * 100) / 100,
-    vy: Math.round(clampFinite(input.vy, -200, 200, 0) * 100) / 100,
+    vx: Math.round(clampFinite(input.vx, -1200, 1200, 0) * 100) / 100,
+    vy: Math.round(clampFinite(input.vy, -1200, 1200, 0) * 100) / 100,
     hitsTaken,
     hitsRequired,
     active: input.active !== undefined ? Boolean(input.active) : true,
@@ -376,6 +376,7 @@ export function sanitizeEnemySyncList(
   killedEnemyIds: ReadonlySet<string>,
   existingEnemies?: ReadonlyMap<string, SyncedEnemySnapshot>,
   maxEnemies = 720,
+  autoKilledOut?: SyncedEnemySnapshot[],
 ): Map<string, SyncedEnemySnapshot> {
   const next = new Map<string, SyncedEnemySnapshot>();
   if (!Array.isArray(rawList)) return next;
@@ -387,9 +388,10 @@ export function sanitizeEnemySyncList(
     const prev = existingEnemies?.get(clean.id);
     if (prev) {
       clean.hitsTaken = Math.max(clean.hitsTaken, prev.hitsTaken);
-      if (clean.hitsTaken >= clean.hitsRequired) {
-        continue;
-      }
+    }
+    if (clean.hitsTaken >= clean.hitsRequired) {
+      if (autoKilledOut) autoKilledOut.push(clean);
+      continue;
     }
     next.set(clean.id, clean);
   }
@@ -402,9 +404,10 @@ export function mergeEnemyDeltaList(
   rawRemovedIds: unknown,
   killedEnemyIds: ReadonlySet<string>,
   maxEnemies = 720,
-): { updated: SyncedEnemySnapshot[]; removedIds: string[] } {
+): { updated: SyncedEnemySnapshot[]; removedIds: string[]; autoKilled: SyncedEnemySnapshot[] } {
   const updated: SyncedEnemySnapshot[] = [];
   const removedIds: string[] = [];
+  const autoKilled: SyncedEnemySnapshot[] = [];
 
   if (Array.isArray(rawRemovedIds)) {
     for (let i = 0; i < rawRemovedIds.length; i += 1) {
@@ -424,10 +427,13 @@ export function mergeEnemyDeltaList(
       const prev = existingEnemies.get(clean.id);
       if (prev) {
         clean.hitsTaken = Math.max(clean.hitsTaken, prev.hitsTaken);
-        if (clean.hitsTaken >= clean.hitsRequired) {
-          continue;
-        }
-      } else if (existingEnemies.size >= maxEnemies) {
+      }
+      if (clean.hitsTaken >= clean.hitsRequired) {
+        existingEnemies.delete(clean.id);
+        autoKilled.push(clean);
+        continue;
+      }
+      if (!prev && existingEnemies.size >= maxEnemies) {
         continue;
       }
       existingEnemies.set(clean.id, clean);
@@ -435,7 +441,7 @@ export function mergeEnemyDeltaList(
     }
   }
 
-  return { updated, removedIds };
+  return { updated, removedIds, autoKilled };
 }
 
 export interface EnemyHitApplicationResult {

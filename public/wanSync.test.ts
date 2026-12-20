@@ -148,6 +148,7 @@ test('Shared enemy sync timeline moves monotonically under jitter and stops clea
     Map,
     Set,
     gameState,
+    _finalizedRemoteKillIds: new Set(),
     REGION_WIDTH: 600,
     REGION_HEIGHT: 600,
     performance: { now: () => fakeNow },
@@ -230,3 +231,97 @@ test('Shared enemy sync timeline moves monotonically under jitter and stops clea
   assert.equal(timeline.lastPacketTime, null);
   assert.equal(timeline.lastRenderTime, null);
 });
+
+test('applyRemoteEnemyKilled synthesizes corpse when pruned early by delta/full sync and never double-spawns', () => {
+  const helperBlock = extractSlice(
+    gameFunctionsCode,
+    'function buildFallbackKilledEnemy(',
+    'function applyRemoteAcidVolley(',
+  );
+
+  const deathCalls: Array<{ id: string; type: string; x: number; y: number; runHostSpawns: boolean }> = [];
+  const finalized = new Set<string>();
+  const gameState = {
+    enemies: [] as Array<Record<string, unknown>>,
+    currentEnemyCount: 0,
+  };
+  const sandbox: Record<string, unknown> = {
+    Math,
+    Number,
+    Array,
+    Set,
+    gameState,
+    window: {
+      gameState,
+      MULTIPLAYER_CLIENT: {
+        isHost: () => false,
+        getLocalPlayerId: () => 'p_guest1',
+      },
+    },
+    _finalizedRemoteKillIds: finalized,
+    finalizeEnemyDeathEffects: (enemy: Record<string, unknown>, _angle: number, runHostSpawns: boolean) => {
+      const id = String(enemy.id || '');
+      if (id && finalized.has(id)) return;
+      if (id) finalized.add(id);
+      deathCalls.push({
+        id,
+        type: String(enemy.type),
+        x: Number(enemy.x),
+        y: Number(enemy.y),
+        runHostSpawns,
+      });
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `
+    ${helperBlock}
+    this.applyRemoteEnemyKilled = applyRemoteEnemyKilled;
+    `,
+    sandbox,
+  );
+
+  const applyKilled = sandbox.applyRemoteEnemyKilled as (msg: Record<string, unknown>) => void;
+
+  // 1. Enemy already removed by enemies:delta before enemy:killed arrives -> corpse STILL spawns at exact coords
+  applyKilled({
+    enemyId: 'dyn_ab12_7_fuchsia',
+    enemyType: 'fuchsia',
+    killerId: 'p_host1',
+    impactAngle: 0.7,
+    x: 840,
+    y: 920,
+  });
+  assert.equal(deathCalls.length, 1);
+  assert.equal(deathCalls[0].type, 'fuchsia');
+  assert.equal(deathCalls[0].x, 840);
+  assert.equal(deathCalls[0].y, 920);
+  assert.equal(deathCalls[0].runHostSpawns, false);
+
+  // 2. Duplicate enemy:killed echo must NOT spawn a second corpse
+  applyKilled({
+    enemyId: 'dyn_ab12_7_fuchsia',
+    enemyType: 'fuchsia',
+    killerId: 'p_host1',
+    impactAngle: 0.7,
+    x: 840,
+    y: 920,
+  });
+  assert.equal(deathCalls.length, 1);
+
+  // 3. Normal kill when enemy is still alive in gameState.enemies removes it and spawns corpse once
+  gameState.enemies.push({ id: 'dyn_ab12_8_blue', type: 'blue', x: 1000, y: 1100, radius: 45, deadClass: false });
+  gameState.currentEnemyCount = 1;
+  applyKilled({
+    enemyId: 'dyn_ab12_8_blue',
+    enemyType: 'blue',
+    killerId: 'p_host1',
+    impactAngle: 1.2,
+    x: 1000,
+    y: 1100,
+  });
+  assert.equal(gameState.enemies.length, 0);
+  assert.equal(deathCalls.length, 2);
+  assert.equal(deathCalls[1].id, 'dyn_ab12_8_blue');
+});
+

@@ -991,7 +991,7 @@
             state.lastEnemiesSentAt = nowMs;
             state.lastEnemyHostSampleAt = nowMs;
 
-            const periodicFullDue = state.lastFullEnemySyncAt > 0 && (nowMs - state.lastFullEnemySyncAt) >= 5000;
+            const periodicFullDue = state.lastFullEnemySyncAt > 0 && (nowMs - state.lastFullEnemySyncAt) >= 15000;
             const sendFull = Boolean(force || state.forceFullEnemySync || state.lastSentEnemyMap.size === 0 || periodicFullDue);
             const activeList = [];
             const inactiveList = [];
@@ -1100,7 +1100,7 @@
             }
         },
 
-        sendEnemyHit(enemyId, amount, impactAngle, enemySnapshot, handledOnHost = false) {
+        sendEnemyHit(enemyId, amount, impactAngle, enemySnapshot, handledOnHost = false, fatal = Boolean(handledOnHost)) {
             if (!this.isConnected() || !enemyId) return;
             sendRaw({
                 type: 'enemy:hit',
@@ -1112,7 +1112,7 @@
                 x: enemySnapshot ? enemySnapshot.x : undefined,
                 y: enemySnapshot ? enemySnapshot.y : undefined,
                 hitsRequired: enemySnapshot ? enemySnapshot.hitsRequired : undefined,
-                fatal: Boolean(handledOnHost),
+                fatal: Boolean(fatal),
             });
         },
 

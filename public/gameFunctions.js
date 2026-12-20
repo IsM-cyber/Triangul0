@@ -1299,6 +1299,8 @@ function getEnemyOuterRadius(enemy) {
 }
 
 let _hostDynamicEnemyCounter = 0;
+const _hostDynamicEnemySession = Math.random().toString(36).slice(2, 6);
+const _finalizedRemoteKillIds = new Set();
 
 function createEnemy(type = 'orange', x = null, y = null, options = {}) {
     // Con canvas render el enemigo vivo NO crea div (el canvas lo dibuja por datos).
@@ -1401,7 +1403,7 @@ function createEnemy(type = 'orange', x = null, y = null, options = {}) {
     const enemyId = (options && typeof options.id === 'string' && options.id)
         ? options.id
         : (window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isInRoom && window.MULTIPLAYER_CLIENT.isInRoom()
-            ? `dyn_${++_hostDynamicEnemyCounter}_${type}`
+            ? `dyn_${_hostDynamicEnemySession}_${++_hostDynamicEnemyCounter}_${type}`
             : `enemy_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`);
     const now = Date.now();
     
@@ -3539,6 +3541,10 @@ function spawnAmmoPickup(x, y, ammo, color, options = {}) {
 
 function finalizeEnemyDeathEffects(enemy, impactAngle, runHostSpawns = true) {
     if (!enemy) return;
+    if (enemy.id) {
+        if (_finalizedRemoteKillIds.has(enemy.id)) return;
+        _finalizedRemoteKillIds.add(enemy.id);
+    }
 
     if (enemy.type === 'orange') {
         gameState.hits++;
@@ -3683,6 +3689,7 @@ function finalizeEnemyDeathEffects(enemy, impactAngle, runHostSpawns = true) {
 }
 
 function handleEnemyHit(enemy, amount, impactAngle) {
+    if (!enemy || enemy.deadClass) return false;
     // SONIDO: Rugido de dolor al recibir impacto
     if (window.SOUND_SYSTEM) {
         SOUND_SYSTEM.play('beast_pain', 0.4, 0.9 + Math.random() * 0.3);
@@ -3709,7 +3716,7 @@ function handleEnemyHit(enemy, amount, impactAngle) {
             finalizeEnemyDeathEffects(enemy, impactAngle, false);
             window.MULTIPLAYER_CLIENT.markEnemyKilledLocally(enemy.id);
         }
-        window.MULTIPLAYER_CLIENT.sendEnemyHit(enemy.id, amount, impactAngle, enemy, false);
+        window.MULTIPLAYER_CLIENT.sendEnemyHit(enemy.id, amount, impactAngle, enemy, false, predictedKilled);
         return predictedKilled;
     }
 
@@ -3757,7 +3764,7 @@ function handleEnemyHit(enemy, amount, impactAngle) {
         if (died) {
             window.MULTIPLAYER_CLIENT.markEnemyKilledLocally(enemy.id);
         }
-        window.MULTIPLAYER_CLIENT.sendEnemyHit(enemy.id, amount, impactAngle, enemy, died);
+        window.MULTIPLAYER_CLIENT.sendEnemyHit(enemy.id, amount, impactAngle, enemy, died, died);
     }
 
     return died;
@@ -3858,6 +3865,7 @@ function updateProjectiles() {
         
         for (let j = gameState.enemies.length - 1; j >= 0; j--) {
             const enemy = gameState.enemies[j];
+            if (!enemy || enemy.deadClass) continue;
             // La bala penetrante no vuelve a golpear al mismo enemigo
             if (projectile.hitEnemies && projectile.hitEnemies.has(enemy)) continue;
             const bulletPad = projectile.weaponType === "shotgun" ? 1.5 : 0.5;
@@ -4672,6 +4680,7 @@ function resetEnemySyncTimeline() {
     _enemySyncTimeline.lastPacketTime = null;
     _enemySyncTimeline.lastRenderTime = null;
     _enemySyncTimeline.lastEvalNowMs = null;
+    _finalizedRemoteKillIds.clear();
 }
 
 function recordEnemySyncPacket(sampleTimeMs) {
@@ -4983,7 +4992,7 @@ function updateEnemies(deltaTime) {
                     }
                     gameState.currentEnemyCount = Math.max(0, gameState.enemies.length);
                     window.MULTIPLAYER_CLIENT.markEnemyKilledLocally(enemy.id);
-                    window.MULTIPLAYER_CLIENT.sendEnemyHit(enemy.id, 999, Number.isFinite(impactAngle) ? impactAngle : 0, enemy, false);
+                    window.MULTIPLAYER_CLIENT.sendEnemyHit(enemy.id, 999, Number.isFinite(impactAngle) ? impactAngle : 0, enemy, false, true);
                 } else {
                     if (enemy.type === 'green') {
                         TENTACLE_SYSTEM.removeAllTentaclesForEnemy(enemy.id);
@@ -5020,7 +5029,7 @@ function updateEnemies(deltaTime) {
 
                     if (inCoop && isCoopHost) {
                         window.MULTIPLAYER_CLIENT.markEnemyKilledLocally(enemy.id);
-                        window.MULTIPLAYER_CLIENT.sendEnemyHit(enemy.id, 999, Number.isFinite(impactAngle) ? impactAngle : 0, enemy, true);
+                        window.MULTIPLAYER_CLIENT.sendEnemyHit(enemy.id, 999, Number.isFinite(impactAngle) ? impactAngle : 0, enemy, true, true);
                     }
 
                     if (enemy.type === 'green') {
@@ -6480,20 +6489,61 @@ function applyRemoteEnemiesDelta(deltaEnemies, removedIds, sampleTimeMs) {
 function applyRemoteEnemyDamaged(msg) {
     if (!window.gameState || !Array.isArray(gameState.enemies) || !msg || !msg.enemyId) return;
     const enemy = gameState.enemies.find((e) => e && e.id === msg.enemyId);
-    if (!enemy) return;
+    if (!enemy || enemy.deadClass) return;
     if (Number.isFinite(msg.hitsTaken)) {
         enemy.hitsTaken = Math.max(enemy.hitsTaken || 0, Number(msg.hitsTaken));
     }
 }
 
+function buildFallbackKilledEnemy(msg) {
+    const type = msg && typeof msg.enemyType === 'string' ? msg.enemyType : '';
+    const x = Number(msg && msg.x);
+    const y = Number(msg && msg.y);
+    if (!type || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const radii = type === 'orange'
+        ? { radius: 10, coreRadius: 10, outerRadius: 10 }
+        : type === 'fuchsia'
+            ? { radius: 20, coreRadius: 20, outerRadius: 20 }
+            : type === 'blue'
+                ? { radius: 45, coreRadius: 24, outerRadius: 45 }
+                : type === 'green'
+                    ? { radius: 80, coreRadius: 80, outerRadius: 80 }
+                    : type === 'violet'
+                        ? { radius: 160, coreRadius: 40, outerRadius: 160 }
+                        : null;
+    if (!radii) return null;
+    return {
+        id: msg.enemyId,
+        type,
+        x,
+        y,
+        radius: radii.radius,
+        coreRadius: radii.coreRadius,
+        outerRadius: radii.outerRadius,
+        element: null,
+        deadClass: true,
+    };
+}
+
 function applyRemoteEnemyKilled(msg) {
     if (!window.gameState || !Array.isArray(gameState.enemies) || !msg || !msg.enemyId) return;
     const idx = gameState.enemies.findIndex((e) => e && e.id === msg.enemyId);
-    if (idx === -1) return;
-    const enemy = gameState.enemies[idx];
-    enemy.deadClass = true;
-    gameState.enemies.splice(idx, 1);
-    gameState.currentEnemyCount = Math.max(0, gameState.enemies.length);
+    let enemy = null;
+    if (idx !== -1) {
+        enemy = gameState.enemies[idx];
+        enemy.deadClass = true;
+        gameState.enemies.splice(idx, 1);
+        gameState.currentEnemyCount = Math.max(0, gameState.enemies.length);
+    }
+
+    if (_finalizedRemoteKillIds.has(msg.enemyId)) {
+        return;
+    }
+
+    if (!enemy) {
+        enemy = buildFallbackKilledEnemy(msg);
+        if (!enemy) return;
+    }
 
     const isHost = Boolean(window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isHost && window.MULTIPLAYER_CLIENT.isHost());
     const localId = window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.getLocalPlayerId ? window.MULTIPLAYER_CLIENT.getLocalPlayerId() : null;

@@ -671,8 +671,22 @@ export class RoomManager {
               player.id,
             );
           }
+          for (const dead of delta.autoKilled) {
+            if (room.killedEnemyIds.has(dead.id)) continue;
+            room.killedEnemyIds.add(dead.id);
+            this.broadcastToRoom(room, {
+              type: 'enemy:killed',
+              enemyId: dead.id,
+              enemyType: dead.type,
+              killerId: player.id,
+              impactAngle: 0,
+              x: dead.x,
+              y: dead.y,
+            });
+          }
         } else {
-          room.enemies = sanitizeEnemySyncList(msg.enemies, room.killedEnemyIds, room.enemies);
+          const autoKilled: typeof room.enemies extends Map<string, infer V> ? V[] : never = [];
+          room.enemies = sanitizeEnemySyncList(msg.enemies, room.killedEnemyIds, room.enemies, 720, autoKilled);
           this.broadcastToRoom(
             room,
             {
@@ -682,6 +696,19 @@ export class RoomManager {
             },
             player.id,
           );
+          for (const dead of autoKilled) {
+            if (room.killedEnemyIds.has(dead.id)) continue;
+            room.killedEnemyIds.add(dead.id);
+            this.broadcastToRoom(room, {
+              type: 'enemy:killed',
+              enemyId: dead.id,
+              enemyType: dead.type,
+              killerId: player.id,
+              impactAngle: 0,
+              x: dead.x,
+              y: dead.y,
+            });
+          }
         }
         break;
       }
