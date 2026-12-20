@@ -4665,18 +4665,18 @@ const ENEMY_SYNC_TELEPORT_SQ = 180 * 180;
 const ENEMY_SYNC_EXTRAPOLATE_MS = 120;
 
 const _enemySyncTimeline = {
-    emaMs: 34,
-    jitterMs: 16,
-    smoothDelayMs: 94,
+    emaMs: 50,
+    jitterMs: 18,
+    smoothDelayMs: 102,
     lastPacketTime: null,
     lastRenderTime: null,
     lastEvalNowMs: null,
 };
 
 function resetEnemySyncTimeline() {
-    _enemySyncTimeline.emaMs = 34;
-    _enemySyncTimeline.jitterMs = 16;
-    _enemySyncTimeline.smoothDelayMs = 94;
+    _enemySyncTimeline.emaMs = 50;
+    _enemySyncTimeline.jitterMs = 18;
+    _enemySyncTimeline.smoothDelayMs = 102;
     _enemySyncTimeline.lastPacketTime = null;
     _enemySyncTimeline.lastRenderTime = null;
     _enemySyncTimeline.lastEvalNowMs = null;
@@ -4738,7 +4738,7 @@ function pushEnemySyncSample(enemy, x, y, vx, vy, sampleTimeMs) {
 
 function stepSyncedRemoteEnemies() {
     const nowMs = performance.now();
-    const targetDelayMs = Math.max(58, Math.min(195, _enemySyncTimeline.emaMs * 1.45 + _enemySyncTimeline.jitterMs * 1.65));
+    const targetDelayMs = Math.max(68, Math.min(220, _enemySyncTimeline.emaMs * 1.45 + _enemySyncTimeline.jitterMs * 1.65));
     const dtEval = _enemySyncTimeline.lastEvalNowMs !== null ? Math.max(0, Math.min(100, nowMs - _enemySyncTimeline.lastEvalNowMs)) : 16;
     const maxUp = Math.max(0.5, dtEval * 0.08);
     const maxDown = Math.max(0.3, dtEval * 0.045);

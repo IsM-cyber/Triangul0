@@ -5,6 +5,7 @@ import { isOriginAllowed, parseAllowedOrigins } from './cors.ts';
 import {
   MAX_ROOM_PLAYERS,
   applyServerEnemyDamage,
+  compactEnemySnapshotForWire,
   createShipWreckRecord,
   generateRoomCode,
   getSquadPlayerColor,
@@ -435,7 +436,7 @@ export class RoomManager {
       damagedBricks: Object.fromEntries(room.damagedBricks),
       shipWrecks: room.shipWrecks,
       extraBases: room.extraBases,
-      enemies: Array.from(room.enemies.values()),
+      enemies: Array.from(room.enemies.values()).map(compactEnemySnapshotForWire),
       killedEnemyIds: Array.from(room.killedEnemyIds),
       pickups: Array.from(room.pickups.values()),
       colorCycleDirection: room.colorCycleDirection,
@@ -665,7 +666,7 @@ export class RoomManager {
               {
                 type: 'enemies:delta',
                 serverTime: enemyServerTime,
-                enemies: delta.updated,
+                enemies: delta.updated.map(compactEnemySnapshotForWire),
                 removedIds: delta.removedIds,
               },
               player.id,
@@ -692,7 +693,7 @@ export class RoomManager {
             {
               type: 'enemies:full',
               serverTime: enemyServerTime,
-              enemies: Array.from(room.enemies.values()),
+              enemies: Array.from(room.enemies.values()).map(compactEnemySnapshotForWire),
             },
             player.id,
           );

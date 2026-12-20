@@ -1,6 +1,7 @@
 // ========== CLIENTE MULTIJUGADOR CO-OP (WEBSOCKET + INTERPOLACIÓN) ==========
 (function () {
-    const SNAPSHOT_INTERVAL_MS = 33; // 30 Hz
+    const SNAPSHOT_INTERVAL_MS = 33; // 30 Hz para jugadores
+    const ENEMY_SYNC_INTERVAL_MS = 50; // 20 Hz para enemigos (interpolado a 60+ FPS, 33% menos carga en WAN)
     const RECONNECT_BASE_MS = 700;
     const RECONNECT_MAX_MS = 8000;
     const CLIENT_PLAYER_ID_KEY = 'triangul0_coop_player_id';
@@ -301,7 +302,7 @@
         // Suavizado progresivo del retardo de render (evita que renderTime salte hacia atrás en picos de jitter)
         const ema = entry.emaIntervalMs || SNAPSHOT_INTERVAL_MS;
         const jitter = entry.jitterMs || 14;
-        const targetDelay = Math.max(55, Math.min(190, ema * 1.45 + jitter * 1.65));
+        const targetDelay = Math.max(55, Math.min(210, ema * 1.45 + jitter * 1.65));
         const curDelay = Number.isFinite(entry.smoothDelayMs) ? entry.smoothDelayMs : targetDelay;
         const dtEval = Number.isFinite(entry.lastEvalNowMs) ? Math.max(0, Math.min(100, nowMs - entry.lastEvalNowMs)) : 16;
         const maxUp = Math.max(0.5, dtEval * 0.08);
@@ -984,17 +985,41 @@
         maybeSendEnemiesSync(enemies, nowMs = performance.now(), force = false) {
             if (!this.isConnected() || !this.isHost()) return;
             const elapsedMs = nowMs - state.lastEnemiesSentAt;
-            if (!force && !state.forceFullEnemySync && elapsedMs < SNAPSHOT_INTERVAL_MS) return;
+            if (!force && !state.forceFullEnemySync && elapsedMs < ENEMY_SYNC_INTERVAL_MS) return;
             const dtSec = state.lastEnemyHostSampleAt > 0
                 ? Math.max(0.016, Math.min(0.25, (nowMs - state.lastEnemyHostSampleAt) / 1000))
-                : 0.033;
+                : 0.05;
             state.lastEnemiesSentAt = nowMs;
             state.lastEnemyHostSampleAt = nowMs;
 
-            const periodicFullDue = state.lastFullEnemySyncAt > 0 && (nowMs - state.lastFullEnemySyncAt) >= 15000;
-            const sendFull = Boolean(force || state.forceFullEnemySync || state.lastSentEnemyMap.size === 0 || periodicFullDue);
+            // Solo enviar lista completa al iniciar, forzar o cuando entra un jugador nuevo (nunca en timer periódico que bloquea TCP)
+            const sendFull = Boolean(force || state.forceFullEnemySync || state.lastSentEnemyMap.size === 0);
             const activeList = [];
             const inactiveList = [];
+            const defaultHitsByType = {
+                orange: 1,
+                fuchsia: 25,
+                blue: 65,
+                green: 100,
+                violet: 50,
+            };
+            const toWire = (cur) => {
+                const wire = {
+                    id: cur.id,
+                    type: cur.type,
+                    x: cur.x,
+                    y: cur.y,
+                };
+                if (cur.vx !== 0) wire.vx = cur.vx;
+                if (cur.vy !== 0) wire.vy = cur.vy;
+                if (cur.hitsTaken > 0) wire.hitsTaken = cur.hitsTaken;
+                const defHits = defaultHitsByType[cur.type] || 1;
+                if (cur.hitsRequired !== defHits) wire.hitsRequired = cur.hitsRequired;
+                if (!cur.active) wire.active = false;
+                if (cur.auraSlowed) wire.auraSlowed = true;
+                if (cur.absorbedByVioletId) wire.absorbedByVioletId = cur.absorbedByVioletId;
+                return wire;
+            };
             const serialize = (e) => {
                 const prevPos = state.lastEnemyPosMap.get(e.id);
                 let vxVal = 0;
@@ -1002,7 +1027,7 @@
                 if (prevPos) {
                     const dx = e.x - prevPos.x;
                     const dy = e.y - prevPos.y;
-                    if (dx * dx + dy * dy < 200 * 200) {
+                    if (dx * dx + dy * dy < 260 * 260) {
                         vxVal = dx / dtSec;
                         vyVal = dy / dtSec;
                     }
@@ -1016,10 +1041,10 @@
                     type: e.type,
                     x: Math.round(e.x * 10) / 10,
                     y: Math.round(e.y * 10) / 10,
-                    vx: Math.round(vxVal * 10) / 10,
-                    vy: Math.round(vyVal * 10) / 10,
+                    vx: Math.round(vxVal),
+                    vy: Math.round(vyVal),
                     hitsTaken: Number(e.hitsTaken || 0),
-                    hitsRequired: Number(e.hitsRequired || 1),
+                    hitsRequired: Number(e.hitsRequired || defaultHitsByType[e.type] || 1),
                     active: Boolean(e.active),
                     auraSlowed: Boolean(e.auraSlowed),
                     absorbedByVioletId: e.absorbedByVioletId || null,
@@ -1051,7 +1076,7 @@
                 sendRaw({
                     type: 'enemies:sync',
                     mode: 'full',
-                    enemies: list,
+                    enemies: list.map(toWire),
                 });
                 return;
             }
@@ -1062,21 +1087,21 @@
                 const cur = list[i];
                 presentIds.add(cur.id);
                 const prev = state.lastSentEnemyMap.get(cur.id);
-                const stoppedNow = (Math.abs(prev ? prev.vx : 0) >= 0.5 && Math.abs(cur.vx) < 0.5)
-                    || (Math.abs(prev ? prev.vy : 0) >= 0.5 && Math.abs(cur.vy) < 0.5);
+                const stoppedNow = (Math.abs(prev ? prev.vx : 0) >= 1 && Math.abs(cur.vx) < 1)
+                    || (Math.abs(prev ? prev.vy : 0) >= 1 && Math.abs(cur.vy) < 1);
                 if (
                     !prev ||
                     stoppedNow ||
-                    Math.abs(cur.x - prev.x) >= 0.15 ||
-                    Math.abs(cur.y - prev.y) >= 0.15 ||
-                    Math.abs(cur.vx - prev.vx) >= 0.25 ||
-                    Math.abs(cur.vy - prev.vy) >= 0.25 ||
+                    Math.abs(cur.x - prev.x) >= 0.5 ||
+                    Math.abs(cur.y - prev.y) >= 0.5 ||
+                    Math.abs(cur.vx - prev.vx) >= 4 ||
+                    Math.abs(cur.vy - prev.vy) >= 4 ||
                     cur.hitsTaken !== prev.hitsTaken ||
                     cur.active !== prev.active ||
                     cur.auraSlowed !== prev.auraSlowed ||
                     cur.absorbedByVioletId !== prev.absorbedByVioletId
                 ) {
-                    changed.push(cur);
+                    changed.push(toWire(cur));
                     state.lastSentEnemyMap.set(cur.id, cur);
                 }
             }

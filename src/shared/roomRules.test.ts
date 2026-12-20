@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   applyServerEnemyDamage,
+  compactEnemySnapshotForWire,
   createSeededRng,
   createShipWreckRecord,
   generateRoomCode,
@@ -309,4 +310,50 @@ test('createShipWreckRecord preserves orientation, ship variant color, and turbo
   assert.equal(blackWreck.color, '#181a24');
   assert.equal(blackWreck.size, 1.2);
 });
+
+test('compactEnemySnapshotForWire strips default fields while preserving non-default state', () => {
+  const full: SyncedEnemySnapshot = {
+    id: 'dyn_aa11_1_orange',
+    type: 'orange',
+    x: 500.5,
+    y: 600.2,
+    vx: 0,
+    vy: 0,
+    hitsTaken: 0,
+    hitsRequired: 1,
+    active: true,
+    auraSlowed: false,
+    absorbedByVioletId: null,
+  };
+  const compact = compactEnemySnapshotForWire(full);
+  assert.deepEqual(compact, { id: 'dyn_aa11_1_orange', type: 'orange', x: 500.5, y: 600.2 });
+  assert.ok(JSON.stringify(compact).length < JSON.stringify(full).length * 0.45);
+
+  const blue: SyncedEnemySnapshot = {
+    id: 'dyn_aa11_2_blue',
+    type: 'blue',
+    x: 800,
+    y: 900,
+    vx: 372.4,
+    vy: -120.8,
+    hitsTaken: 12,
+    hitsRequired: 65,
+    active: false,
+    auraSlowed: true,
+    absorbedByVioletId: 'v1',
+  };
+  assert.deepEqual(compactEnemySnapshotForWire(blue), {
+    id: 'dyn_aa11_2_blue',
+    type: 'blue',
+    x: 800,
+    y: 900,
+    vx: 372,
+    vy: -121,
+    hitsTaken: 12,
+    active: false,
+    auraSlowed: true,
+    absorbedByVioletId: 'v1',
+  });
+});
+
 

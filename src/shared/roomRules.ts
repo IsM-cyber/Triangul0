@@ -371,6 +371,23 @@ export function sanitizeEnemySnapshot(raw: unknown): SyncedEnemySnapshot | null 
   };
 }
 
+export function compactEnemySnapshotForWire(snap: SyncedEnemySnapshot): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    id: snap.id,
+    type: snap.type,
+    x: snap.x,
+    y: snap.y,
+  };
+  if (snap.vx !== 0) out.vx = Math.round(snap.vx);
+  if (snap.vy !== 0) out.vy = Math.round(snap.vy);
+  if (snap.hitsTaken > 0) out.hitsTaken = snap.hitsTaken;
+  if (snap.hitsRequired !== ENEMY_DEFAULT_HITS[snap.type]) out.hitsRequired = snap.hitsRequired;
+  if (!snap.active) out.active = false;
+  if (snap.auraSlowed) out.auraSlowed = true;
+  if (snap.absorbedByVioletId) out.absorbedByVioletId = snap.absorbedByVioletId;
+  return out;
+}
+
 export function sanitizeEnemySyncList(
   rawList: unknown,
   killedEnemyIds: ReadonlySet<string>,
