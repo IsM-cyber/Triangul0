@@ -63,14 +63,39 @@
         lastSentVx: 0,
         lastSentVy: 0,
         lastEnemiesSentAt: 0,
+        lastFullEnemySyncAt: 0,
         lastEnemyHostSampleAt: 0,
         lastEnemyPosMap: new Map(),
+        serverClockOffsetMs: null,
         ws: null,
         reconnectAttempts: 0,
         reconnectTimer: null,
         manualDisconnect: false,
         pendingJoinParams: null,
     };
+
+    function mapServerTimeToLocal(serverTime, localNow, updateOffset = true) {
+        if (!Number.isFinite(serverTime)) return localNow;
+        if (updateOffset || !Number.isFinite(state.serverClockOffsetMs)) {
+            const sampleOffset = localNow - serverTime;
+            if (!Number.isFinite(state.serverClockOffsetMs)) {
+                state.serverClockOffsetMs = sampleOffset;
+            } else {
+                const diff = sampleOffset - state.serverClockOffsetMs;
+                // Re-sincronizar solo si el reloj cambió bruscamente (>2.5s); si llega más rápido que antes, ajustar rápido (piso mínimo de latencia)
+                if (Math.abs(diff) > 2500) {
+                    state.serverClockOffsetMs = sampleOffset;
+                } else if (diff < 0) {
+                    state.serverClockOffsetMs += diff * 0.25;
+                } else {
+                    state.serverClockOffsetMs += diff * 0.015;
+                }
+            }
+        }
+        const mapped = serverTime + state.serverClockOffsetMs;
+        // Evitar timestamps futuros o excesivamente viejos
+        return Math.max(localNow - 450, Math.min(localNow + 40, mapped));
+    }
 
     function getSummary() {
         return {
@@ -157,46 +182,53 @@
         }
     }
 
-    const MAX_REMOTE_SAMPLES = 10;
+    const MAX_REMOTE_SAMPLES = 14;
     const TELEPORT_SNAP_DIST_SQ = 260 * 260;
 
-    function pushRemoteSample(entry, x, y, rot, vx, vy, nowMs) {
+    function pushRemoteSample(entry, x, y, rot, vx, vy, sampleTime, seq, updatedAt) {
         if (!Array.isArray(entry.samples)) entry.samples = [];
         const samples = entry.samples;
         const last = samples.length > 0 ? samples[samples.length - 1] : null;
         if (last) {
-            const dt = nowMs - last.t;
-            // Teletransporte o respawn: reiniciar buffer para evitar arrastre largo
+            // Descartar duplicados exactos (cuando otro jugador disparó un snapshot sin cambios para este)
+            const sameSeq = Number.isFinite(seq) && seq > 0 && last.seq === seq;
+            const sameUpdated = Number.isFinite(updatedAt) && updatedAt > 0 && last.updatedAt === updatedAt;
+            if (sameSeq && sameUpdated) {
+                return;
+            }
+            // Ignorar muestras fuera de orden
+            if (Number.isFinite(seq) && seq > 0 && Number.isFinite(last.seq) && seq < last.seq) {
+                return;
+            }
             const jdx = x - last.x;
             const jdy = y - last.y;
             if (jdx * jdx + jdy * jdy > TELEPORT_SNAP_DIST_SQ) {
                 samples.length = 0;
-                samples.push({ x, y, rot, vx, vy, t: nowMs });
+                samples.push({ x, y, rot, vx, vy, t: sampleTime, seq: seq || 0, updatedAt: updatedAt || 0 });
+                entry.lastRenderTime = sampleTime;
                 return;
             }
-            if (dt > 4 && dt < 260) {
+            // Asegurar orden temporal estricto aunque lleguen en ráfaga TCP
+            const safeT = sampleTime > last.t ? sampleTime : (last.t + 1);
+            const dt = safeT - last.t;
+            if (dt > 8 && dt < 320) {
                 const prevInterval = entry.emaIntervalMs || SNAPSHOT_INTERVAL_MS;
                 const jitterSample = Math.abs(dt - prevInterval);
-                entry.emaIntervalMs = prevInterval * 0.78 + dt * 0.22;
-                entry.jitterMs = (entry.jitterMs || 8) * 0.78 + jitterSample * 0.22;
+                entry.emaIntervalMs = prevInterval * 0.85 + dt * 0.15;
+                entry.jitterMs = (entry.jitterMs || 14) * 0.85 + jitterSample * 0.15;
             }
-            if (dt < 2) {
-                last.x = x;
-                last.y = y;
-                last.rot = rot;
-                last.vx = vx;
-                last.vy = vy;
-                return;
-            }
+            samples.push({ x, y, rot, vx, vy, t: safeT, seq: seq || 0, updatedAt: updatedAt || 0 });
+        } else {
+            samples.push({ x, y, rot, vx, vy, t: sampleTime, seq: seq || 0, updatedAt: updatedAt || 0 });
         }
-        samples.push({ x, y, rot, vx, vy, t: nowMs });
         if (samples.length > MAX_REMOTE_SAMPLES) {
             samples.shift();
         }
     }
 
-    function syncRemotePlayersFromRoster(roster) {
+    function syncRemotePlayersFromRoster(roster, serverTime) {
         const now = performance.now();
+        const mappedPacketTime = mapServerTimeToLocal(serverTime, now);
         const activeIds = new Set();
 
         for (let i = 0; i < roster.length; i++) {
@@ -208,12 +240,21 @@
             const prot = Number.isFinite(p.rot) ? p.rot : 0;
             const pvx = Number.isFinite(p.vx) ? p.vx : 0;
             const pvy = Number.isFinite(p.vy) ? p.vy : 0;
+            const pSeq = Number.isFinite(p.seq) ? p.seq : 0;
+            const pUpdatedAt = Number.isFinite(p.updatedAt) ? p.updatedAt : 0;
+            const sampleTime = pUpdatedAt > 0
+                ? mapServerTimeToLocal(pUpdatedAt, now, false)
+                : mappedPacketTime;
+
             const existing = state.remoteBuffers.get(p.id);
             if (!existing) {
                 state.remoteBuffers.set(p.id, {
-                    samples: [{ x: px, y: py, rot: prot, vx: pvx, vy: pvy, t: now }],
+                    samples: [{ x: px, y: py, rot: prot, vx: pvx, vy: pvy, t: sampleTime, seq: pSeq, updatedAt: pUpdatedAt }],
                     emaIntervalMs: SNAPSHOT_INTERVAL_MS,
-                    jitterMs: 8,
+                    jitterMs: 16,
+                    smoothDelayMs: 92,
+                    lastRenderTime: null,
+                    lastEvalNowMs: now,
                     lastUpdateMs: now,
                     meta: p,
                 });
@@ -222,7 +263,7 @@
                 const wasAlive = !prevMeta || (prevMeta.alive !== false && Number(prevMeta.hp ?? 99) > 0);
                 const nowDead = p.alive === false || Number(p.hp) <= 0;
                 const cur = interpolateEntry(existing, now);
-                pushRemoteSample(existing, px, py, prot, pvx, pvy, now);
+                pushRemoteSample(existing, px, py, prot, pvx, pvy, sampleTime, pSeq, pUpdatedAt);
                 existing.lastUpdateMs = now;
                 existing.meta = p;
                 if (wasAlive && nowDead && typeof window.onRemotePlayerDestroyed === 'function') {
@@ -257,10 +298,27 @@
             return { ...entry.meta, x: s.x, y: s.y, rot: s.rot };
         }
 
+        // Suavizado progresivo del retardo de render (evita que renderTime salte hacia atrás en picos de jitter)
         const ema = entry.emaIntervalMs || SNAPSHOT_INTERVAL_MS;
-        const jitter = entry.jitterMs || 8;
-        const renderDelay = Math.max(46, Math.min(115, ema * 1.25 + jitter * 1.35));
-        const renderTime = nowMs - renderDelay;
+        const jitter = entry.jitterMs || 14;
+        const targetDelay = Math.max(55, Math.min(190, ema * 1.45 + jitter * 1.65));
+        const curDelay = Number.isFinite(entry.smoothDelayMs) ? entry.smoothDelayMs : targetDelay;
+        const dtEval = Number.isFinite(entry.lastEvalNowMs) ? Math.max(0, Math.min(100, nowMs - entry.lastEvalNowMs)) : 16;
+        const maxUp = Math.max(0.5, dtEval * 0.08);
+        const maxDown = Math.max(0.3, dtEval * 0.045);
+        if (targetDelay > curDelay) {
+            entry.smoothDelayMs = Math.min(targetDelay, curDelay + maxUp);
+        } else {
+            entry.smoothDelayMs = Math.max(targetDelay, curDelay - maxDown);
+        }
+        entry.lastEvalNowMs = nowMs;
+
+        let renderTime = nowMs - entry.smoothDelayMs;
+        if (Number.isFinite(entry.lastRenderTime) && Math.abs(renderTime - entry.lastRenderTime) < 1000) {
+            // Reloj estrictamente monótono: nunca retroceder al jugador remoto
+            renderTime = Math.max(entry.lastRenderTime, renderTime);
+        }
+        entry.lastRenderTime = renderTime;
 
         // Antes de la muestra más vieja
         if (renderTime <= samples[0].t) {
@@ -284,10 +342,10 @@
             }
         }
 
-        // Si renderTime superó brevemente la última muestra, extrapolar suavemente (máx 85ms) con amortiguación
+        // Extrapolación suave (máx 120ms) con amortiguación cuadrática cuando hay retraso puntual de red
         const last = samples[samples.length - 1];
         const prev = samples[samples.length - 2];
-        const extraMs = Math.max(0, Math.min(85, renderTime - last.t));
+        const extraMs = Math.max(0, Math.min(120, renderTime - last.t));
         const extraSec = extraMs / 1000;
         const sampleDtSec = Math.max(0.016, (last.t - prev.t) / 1000);
         const derivedVx = (last.x - prev.x) / sampleDtSec;
@@ -295,7 +353,8 @@
         const useVx = Number.isFinite(last.vx) && Math.abs(last.vx) > 0.5 ? last.vx : derivedVx;
         const useVy = Number.isFinite(last.vy) && Math.abs(last.vy) > 0.5 ? last.vy : derivedVy;
         const speedSq = useVx * useVx + useVy * useVy;
-        const damp = Math.max(0.25, 1 - extraMs / 120);
+        const normExtra = extraMs / 120;
+        const damp = Math.max(0.15, 1 - normExtra * normExtra * 0.85);
         const clampedVx = speedSq > 1600 * 1600 ? 0 : useVx;
         const clampedVy = speedSq > 1600 * 1600 ? 0 : useVy;
         return {
@@ -405,7 +464,8 @@
                     state.slotIndex = Number(msg.slotIndex || 0);
                     state.hostId = msg.hostId || null;
                     state.players = Array.isArray(msg.players) ? msg.players : [];
-                    syncRemotePlayersFromRoster(state.players);
+                    const welcomeSampleTime = mapServerTimeToLocal(msg.serverTime, performance.now());
+                    syncRemotePlayersFromRoster(state.players, msg.serverTime);
                     state.killedEnemyIds = new Set(Array.isArray(msg.killedEnemyIds) ? msg.killedEnemyIds : []);
                     state.latestEnemies = Array.isArray(msg.enemies) ? msg.enemies.slice() : [];
                     state.latestPickups = Array.isArray(msg.pickups) ? msg.pickups.slice() : [];
@@ -435,7 +495,7 @@
                                 }));
                             }
                             if (Array.isArray(msg.enemies) && typeof window.syncRemoteEnemiesFromServer === 'function' && state.hostId !== state.playerId) {
-                                window.syncRemoteEnemiesFromServer(msg.enemies);
+                                window.syncRemoteEnemiesFromServer(msg.enemies, welcomeSampleTime);
                             }
                             if (Array.isArray(msg.pickups) && typeof window.applyRemotePickupSpawned === 'function') {
                                 msg.pickups.forEach((pk) => window.applyRemotePickupSpawned(pk));
@@ -465,17 +525,19 @@
                 }
 
                 if (msg.type === 'room:snapshot') {
+                    const localNow = performance.now();
                     if (Array.isArray(msg.players)) {
                         state.players = msg.players;
-                        syncRemotePlayersFromRoster(msg.players);
+                        syncRemotePlayersFromRoster(msg.players, msg.serverTime);
                     }
                     if (Array.isArray(msg.enemies)) {
+                        const enemySampleTime = mapServerTimeToLocal(msg.serverTime, localNow);
                         state.latestEnemies = msg.enemies.slice();
                         if (
                             state.hostId !== state.playerId &&
                             typeof window.syncRemoteEnemiesFromServer === 'function'
                         ) {
-                            window.syncRemoteEnemiesFromServer(msg.enemies);
+                            window.syncRemoteEnemiesFromServer(msg.enemies, enemySampleTime);
                         }
                     }
                     return;
@@ -483,12 +545,13 @@
 
                 if (msg.type === 'enemies:full') {
                     if (Array.isArray(msg.enemies)) {
+                        const enemySampleTime = mapServerTimeToLocal(msg.serverTime, performance.now());
                         state.latestEnemies = msg.enemies.slice();
                         if (
                             state.hostId !== state.playerId &&
                             typeof window.syncRemoteEnemiesFromServer === 'function'
                         ) {
-                            window.syncRemoteEnemiesFromServer(msg.enemies);
+                            window.syncRemoteEnemiesFromServer(msg.enemies, enemySampleTime);
                         }
                     }
                     return;
@@ -498,6 +561,7 @@
                     const updated = Array.isArray(msg.enemies) ? msg.enemies : [];
                     const removed = Array.isArray(msg.removedIds) ? msg.removedIds : [];
                     if (updated.length > 0 || removed.length > 0) {
+                        const enemySampleTime = mapServerTimeToLocal(msg.serverTime, performance.now());
                         const removedSet = removed.length > 0 ? new Set(removed) : null;
                         const byId = new Map();
                         for (let i = 0; i < state.latestEnemies.length; i++) {
@@ -515,7 +579,7 @@
                             state.hostId !== state.playerId &&
                             typeof window.applyRemoteEnemiesDelta === 'function'
                         ) {
-                            window.applyRemoteEnemiesDelta(updated, removed);
+                            window.applyRemoteEnemiesDelta(updated, removed, enemySampleTime);
                         }
                     }
                     return;
@@ -772,9 +836,18 @@
             state.latestEnemies = [];
             state.latestPickups = [];
             state.lastSentEnemyMap.clear();
+            state.lastEnemyPosMap.clear();
+            state.lastSentPlayerX = null;
+            state.lastSentPlayerY = null;
+            state.lastFullEnemySyncAt = 0;
+            state.lastEnemyHostSampleAt = 0;
+            state.serverClockOffsetMs = null;
             state.forceFullEnemySync = true;
             state.lastEnemiesSentAt = 0;
             state.pendingJoinParams = null;
+            if (typeof window.resetEnemySyncTimeline === 'function') {
+                window.resetEnemySyncTimeline();
+            }
             if (window.gameState) {
                 window.gameState.roomCode = null;
                 window.gameState.remotePlayers = [];
@@ -918,7 +991,8 @@
             state.lastEnemiesSentAt = nowMs;
             state.lastEnemyHostSampleAt = nowMs;
 
-            const sendFull = Boolean(force || state.forceFullEnemySync || state.lastSentEnemyMap.size === 0);
+            const periodicFullDue = state.lastFullEnemySyncAt > 0 && (nowMs - state.lastFullEnemySyncAt) >= 5000;
+            const sendFull = Boolean(force || state.forceFullEnemySync || state.lastSentEnemyMap.size === 0 || periodicFullDue);
             const activeList = [];
             const inactiveList = [];
             const serialize = (e) => {
@@ -969,6 +1043,7 @@
 
             if (sendFull) {
                 state.forceFullEnemySync = false;
+                state.lastFullEnemySyncAt = nowMs;
                 state.lastSentEnemyMap.clear();
                 for (let i = 0; i < list.length; i++) {
                     state.lastSentEnemyMap.set(list[i].id, list[i]);
@@ -987,12 +1062,15 @@
                 const cur = list[i];
                 presentIds.add(cur.id);
                 const prev = state.lastSentEnemyMap.get(cur.id);
+                const stoppedNow = (Math.abs(prev ? prev.vx : 0) >= 0.5 && Math.abs(cur.vx) < 0.5)
+                    || (Math.abs(prev ? prev.vy : 0) >= 0.5 && Math.abs(cur.vy) < 0.5);
                 if (
                     !prev ||
-                    Math.abs(cur.x - prev.x) >= 0.3 ||
-                    Math.abs(cur.y - prev.y) >= 0.3 ||
-                    Math.abs(cur.vx - prev.vx) >= 0.35 ||
-                    Math.abs(cur.vy - prev.vy) >= 0.35 ||
+                    stoppedNow ||
+                    Math.abs(cur.x - prev.x) >= 0.15 ||
+                    Math.abs(cur.y - prev.y) >= 0.15 ||
+                    Math.abs(cur.vx - prev.vx) >= 0.25 ||
+                    Math.abs(cur.vy - prev.vy) >= 0.25 ||
                     cur.hitsTaken !== prev.hitsTaken ||
                     cur.active !== prev.active ||
                     cur.auraSlowed !== prev.auraSlowed ||

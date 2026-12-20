@@ -49,6 +49,8 @@ export interface RoomPlayerSnapshot {
   bluePlayerActive: boolean;
   shipVisualState: SanitizedPlayerState['shipVisualState'];
   connected: boolean;
+  seq: number;
+  updatedAt: number;
 }
 
 interface InternalRoomPlayer {
@@ -57,6 +59,7 @@ interface InternalRoomPlayer {
   slotIndex: number;
   color: string;
   lastSeq: number;
+  updatedAt: number;
   state: SanitizedPlayerState;
   socket: WebSocket | null;
   connected: boolean;
@@ -144,6 +147,8 @@ function serializePlayerSnapshot(player: InternalRoomPlayer): RoomPlayerSnapshot
     bluePlayerActive: player.state.bluePlayerActive,
     shipVisualState: player.state.shipVisualState,
     connected: player.connected,
+    seq: player.lastSeq,
+    updatedAt: player.updatedAt,
   };
 }
 
@@ -289,7 +294,8 @@ export class RoomManager {
         return;
       }
       const now = Date.now();
-      if (room.lastSnapshotSentAt > 0 && now - room.lastSnapshotSentAt < SNAPSHOT_INTERVAL_MS * 0.85) {
+      // El reenvío instantáneo en player:state maneja la cadencia real; este loop solo actúa como heartbeat
+      if (room.lastSnapshotSentAt > 0 && now - room.lastSnapshotSentAt < 250) {
         return;
       }
       room.lastSnapshotSentAt = now;
@@ -376,6 +382,7 @@ export class RoomManager {
         slotIndex,
         color,
         lastSeq: 0,
+        updatedAt: Date.now(),
         state: createInitialPlayerState(),
         socket,
         connected: true,
@@ -433,6 +440,7 @@ export class RoomManager {
       pickups: Array.from(room.pickups.values()),
       colorCycleDirection: room.colorCycleDirection,
       colorCycleAnchorCount: room.colorCycleAnchorCount,
+      serverTime: Date.now(),
       players: Array.from(room.players.values())
         .filter((p) => p.connected)
         .map(serializePlayerSnapshot),
@@ -483,11 +491,12 @@ export class RoomManager {
               turboActive: Boolean(sanitized.turboActive || player.state.turboActive),
             }
           : sanitized;
+        const nowSnap = Date.now();
         player.lastSeq = Math.max(player.lastSeq, sanitized.seq);
+        player.updatedAt = nowSnap;
         player.state = sanitized;
 
         // Reenvío inmediato al resto de la sala para eliminar latencia y tirones del timer
-        const nowSnap = Date.now();
         const connectedPlayers = Array.from(room.players.values()).filter((p) => p.connected);
         if (connectedPlayers.length > 1) {
           room.lastSnapshotSentAt = nowSnap;
@@ -642,6 +651,7 @@ export class RoomManager {
       case 'enemies:sync': {
         if (player.id !== room.hostId) return;
         const mode = msg.mode === 'delta' ? 'delta' : 'full';
+        const enemyServerTime = Date.now();
         if (mode === 'delta') {
           const delta = mergeEnemyDeltaList(
             room.enemies,
@@ -654,6 +664,7 @@ export class RoomManager {
               room,
               {
                 type: 'enemies:delta',
+                serverTime: enemyServerTime,
                 enemies: delta.updated,
                 removedIds: delta.removedIds,
               },
@@ -666,6 +677,7 @@ export class RoomManager {
             room,
             {
               type: 'enemies:full',
+              serverTime: enemyServerTime,
               enemies: Array.from(room.enemies.values()),
             },
             player.id,

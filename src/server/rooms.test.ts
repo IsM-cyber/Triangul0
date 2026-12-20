@@ -86,6 +86,7 @@ test('Co-op rooms support REST creation, 2-client WebSocket sync, monotonic seq,
     const welcome1 = await q1.next((m) => m.type === 'room:welcome');
     assert.equal(welcome1.seed, 'T0-TEST-SEED');
     assert.equal(welcome1.playerId, 'p_alfa');
+    assert.equal(typeof welcome1.serverTime, 'number');
 
     ws2.send(JSON.stringify({ type: 'room:join', roomCode: created.room.code, name: 'Bravo', playerId: 'p_bravo' }));
     const [welcome2, presence1] = await Promise.all([
@@ -106,8 +107,11 @@ test('Co-op rooms support REST creation, 2-client WebSocket sync, monotonic seq,
         Array.isArray(m.players) &&
         m.players.some((p: unknown) => (p as { id: string; x: number }).id === 'p_alfa' && (p as { x: number }).x === 1050),
     );
-    const alfa = (snap2.players as Array<{ id: string; x: number }>).find((p) => p.id === 'p_alfa');
+    assert.equal(typeof snap2.serverTime, 'number');
+    const alfa = (snap2.players as Array<{ id: string; x: number; seq: number; updatedAt: number }>).find((p) => p.id === 'p_alfa');
     assert.equal(alfa?.x, 1050);
+    assert.equal(alfa?.seq, 5);
+    assert.equal(typeof alfa?.updatedAt, 'number');
 
     // Idempotent brick destruction & base creation
     ws1.send(JSON.stringify({ type: 'brick:destroy', brickKey: '1,1:0:2' }));
@@ -146,6 +150,7 @@ test('Co-op rooms support REST creation, 2-client WebSocket sync, monotonic seq,
     );
 
     const enemyFull = await q2.next((m) => m.type === 'enemies:full');
+    assert.equal(typeof enemyFull.serverTime, 'number');
     const syncedEnemies = enemyFull.enemies as Array<{ id: string }>;
     assert.equal(syncedEnemies.some((e) => e.id === 're:1,1:0'), true);
     assert.equal(syncedEnemies.some((e) => e.id === 'fake:9,9:0'), false);
@@ -162,6 +167,7 @@ test('Co-op rooms support REST creation, 2-client WebSocket sync, monotonic seq,
       }),
     );
     const enemyDelta = await q2.next((m) => m.type === 'enemies:delta');
+    assert.equal(typeof enemyDelta.serverTime, 'number');
     const deltaList = enemyDelta.enemies as Array<{ id: string; x: number }>;
     assert.equal(deltaList.length, 1);
     assert.equal(deltaList[0].x, 765);

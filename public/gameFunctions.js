@@ -4652,13 +4652,44 @@ function updateAcidSpits(deltaTime) {
     }
 }
 
-const ENEMY_SYNC_MAX_SAMPLES = 10;
+const ENEMY_SYNC_MAX_SAMPLES = 14;
 const ENEMY_SYNC_TELEPORT_SQ = 180 * 180;
-const ENEMY_SYNC_EXTRAPOLATE_MS = 85;
+const ENEMY_SYNC_EXTRAPOLATE_MS = 120;
 
-function pushEnemySyncSample(enemy, x, y, vx, vy, nowMs) {
+const _enemySyncTimeline = {
+    emaMs: 34,
+    jitterMs: 16,
+    smoothDelayMs: 94,
+    lastPacketTime: null,
+    lastRenderTime: null,
+    lastEvalNowMs: null,
+};
+
+function resetEnemySyncTimeline() {
+    _enemySyncTimeline.emaMs = 34;
+    _enemySyncTimeline.jitterMs = 16;
+    _enemySyncTimeline.smoothDelayMs = 94;
+    _enemySyncTimeline.lastPacketTime = null;
+    _enemySyncTimeline.lastRenderTime = null;
+    _enemySyncTimeline.lastEvalNowMs = null;
+}
+
+function recordEnemySyncPacket(sampleTimeMs) {
+    if (!Number.isFinite(sampleTimeMs)) return;
+    const prev = _enemySyncTimeline.lastPacketTime;
+    if (prev !== null) {
+        const dt = sampleTimeMs - prev;
+        if (dt > 8 && dt < 320) {
+            _enemySyncTimeline.emaMs = _enemySyncTimeline.emaMs * 0.85 + dt * 0.15;
+            _enemySyncTimeline.jitterMs = _enemySyncTimeline.jitterMs * 0.85 + Math.abs(dt - _enemySyncTimeline.emaMs) * 0.15;
+        }
+    }
+    _enemySyncTimeline.lastPacketTime = prev !== null && sampleTimeMs < prev ? prev : sampleTimeMs;
+}
+
+function pushEnemySyncSample(enemy, x, y, vx, vy, sampleTimeMs) {
     if (!enemy || !Number.isFinite(x) || !Number.isFinite(y)) return;
-    const t = Number.isFinite(nowMs) ? nowMs : performance.now();
+    const t = Number.isFinite(sampleTimeMs) ? sampleTimeMs : performance.now();
     const safeVx = Number.isFinite(vx) ? vx : 0;
     const safeVy = Number.isFinite(vy) ? vy : 0;
 
@@ -4676,43 +4707,45 @@ function pushEnemySyncSample(enemy, x, y, vx, vy, nowMs) {
             enemy.y = y;
             enemy.prevX = x;
             enemy.prevY = y;
-            enemy._syncEmaMs = 34;
-            enemy._syncJitterMs = 8;
-        } else {
-            const dt = t - prev.t;
-            if (dt > 4 && dt < 280) {
-                const ema = Number.isFinite(enemy._syncEmaMs) ? enemy._syncEmaMs : 34;
-                const jitter = Number.isFinite(enemy._syncJitterMs) ? enemy._syncJitterMs : 8;
-                enemy._syncEmaMs = ema * 0.8 + dt * 0.2;
-                enemy._syncJitterMs = jitter * 0.8 + Math.abs(dt - ema) * 0.2;
-            }
-            if (dt < 2) {
-                prev.x = x;
-                prev.y = y;
-                prev.vx = safeVx;
-                prev.vy = safeVy;
-                enemy._syncTargetX = x;
-                enemy._syncTargetY = y;
-                enemy._syncUpdatedAt = t;
-                return;
-            }
+            samples.push({ t, x, y, vx: safeVx, vy: safeVy });
+            enemy._syncTargetX = x;
+            enemy._syncTargetY = y;
+            enemy._syncUpdatedAt = t;
+            return;
         }
+        const safeT = t > prev.t ? t : (prev.t + 1);
+        samples.push({ t: safeT, x, y, vx: safeVx, vy: safeVy });
     } else {
-        enemy._syncEmaMs = 34;
-        enemy._syncJitterMs = 8;
+        samples.push({ t, x, y, vx: safeVx, vy: safeVy });
     }
 
-    samples.push({ t, x, y, vx: safeVx, vy: safeVy });
     if (samples.length > ENEMY_SYNC_MAX_SAMPLES) {
         samples.splice(0, samples.length - ENEMY_SYNC_MAX_SAMPLES);
     }
     enemy._syncTargetX = x;
     enemy._syncTargetY = y;
-    enemy._syncUpdatedAt = t;
+    enemy._syncUpdatedAt = samples[samples.length - 1].t;
 }
 
 function stepSyncedRemoteEnemies() {
     const nowMs = performance.now();
+    const targetDelayMs = Math.max(58, Math.min(195, _enemySyncTimeline.emaMs * 1.45 + _enemySyncTimeline.jitterMs * 1.65));
+    const dtEval = _enemySyncTimeline.lastEvalNowMs !== null ? Math.max(0, Math.min(100, nowMs - _enemySyncTimeline.lastEvalNowMs)) : 16;
+    const maxUp = Math.max(0.5, dtEval * 0.08);
+    const maxDown = Math.max(0.3, dtEval * 0.045);
+    if (targetDelayMs > _enemySyncTimeline.smoothDelayMs) {
+        _enemySyncTimeline.smoothDelayMs = Math.min(targetDelayMs, _enemySyncTimeline.smoothDelayMs + maxUp);
+    } else {
+        _enemySyncTimeline.smoothDelayMs = Math.max(targetDelayMs, _enemySyncTimeline.smoothDelayMs - maxDown);
+    }
+    _enemySyncTimeline.lastEvalNowMs = nowMs;
+
+    let renderTime = nowMs - _enemySyncTimeline.smoothDelayMs;
+    if (_enemySyncTimeline.lastRenderTime !== null && Math.abs(renderTime - _enemySyncTimeline.lastRenderTime) < 1000) {
+        renderTime = Math.max(_enemySyncTimeline.lastRenderTime, renderTime);
+    }
+    _enemySyncTimeline.lastRenderTime = renderTime;
+
     const list = gameState.enemies || [];
     for (let i = 0; i < list.length; i++) {
         const enemy = list[i];
@@ -4722,10 +4755,6 @@ function stepSyncedRemoteEnemies() {
 
         const samples = enemy._syncSamples;
         if (Array.isArray(samples) && samples.length > 0) {
-            const ema = Number.isFinite(enemy._syncEmaMs) ? enemy._syncEmaMs : 34;
-            const jitter = Number.isFinite(enemy._syncJitterMs) ? enemy._syncJitterMs : 8;
-            const renderDelayMs = Math.max(48, Math.min(120, ema * 1.25 + jitter * 1.35));
-            const renderTime = nowMs - renderDelayMs;
             const newest = samples[samples.length - 1];
             const oldest = samples[0];
 
@@ -4733,13 +4762,19 @@ function stepSyncedRemoteEnemies() {
                 enemy.x = oldest.x;
                 enemy.y = oldest.y;
             } else if (renderTime >= newest.t) {
-                const aheadMs = Math.min(ENEMY_SYNC_EXTRAPOLATE_MS, Math.max(0, renderTime - newest.t));
-                const aheadSec = aheadMs / 1000;
-                const damping = 1 - (aheadMs / (ENEMY_SYNC_EXTRAPOLATE_MS * 2.2));
                 const vx = Number.isFinite(newest.vx) ? newest.vx : (Number.isFinite(enemy.speedX) ? enemy.speedX : 0);
                 const vy = Number.isFinite(newest.vy) ? newest.vy : (Number.isFinite(enemy.speedY) ? enemy.speedY : 0);
-                enemy.x = newest.x + vx * aheadSec * damping;
-                enemy.y = newest.y + vy * aheadSec * damping;
+                if (Math.abs(vx) < 0.5 && Math.abs(vy) < 0.5) {
+                    enemy.x = newest.x;
+                    enemy.y = newest.y;
+                } else {
+                    const aheadMs = Math.min(ENEMY_SYNC_EXTRAPOLATE_MS, Math.max(0, renderTime - newest.t));
+                    const aheadSec = aheadMs / 1000;
+                    const normAhead = aheadMs / ENEMY_SYNC_EXTRAPOLATE_MS;
+                    const damping = Math.max(0.15, 1 - normAhead * normAhead * 0.85);
+                    enemy.x = newest.x + vx * aheadSec * damping;
+                    enemy.y = newest.y + vy * aheadSec * damping;
+                }
             } else {
                 let s0 = oldest;
                 let s1 = newest;
@@ -6284,11 +6319,12 @@ function applyRemoteBaseCreated(payload) {
     finalizeTransformedExoBase(payload.x, payload.y, { fromRemote: true });
 }
 
-function syncRemoteEnemiesFromServer(serverEnemies) {
+function syncRemoteEnemiesFromServer(serverEnemies, sampleTimeMs) {
     if (!window.gameState || !Array.isArray(serverEnemies)) return;
     if (!Array.isArray(gameState.enemies)) gameState.enemies = [];
 
-    const nowMs = performance.now();
+    const nowMs = Number.isFinite(sampleTimeMs) ? sampleTimeMs : performance.now();
+    recordEnemySyncPacket(nowMs);
     const existingById = new Map();
     for (let i = 0; i < gameState.enemies.length; i++) {
         const e = gameState.enemies[i];
@@ -6358,11 +6394,12 @@ function syncRemoteEnemiesFromServer(serverEnemies) {
     gameState.fuchsiaEnemiesCount = fuchsiaCount;
 }
 
-function applyRemoteEnemiesDelta(deltaEnemies, removedIds) {
+function applyRemoteEnemiesDelta(deltaEnemies, removedIds, sampleTimeMs) {
     if (!window.gameState) return;
     if (!Array.isArray(gameState.enemies)) gameState.enemies = [];
 
-    const nowMs = performance.now();
+    const nowMs = Number.isFinite(sampleTimeMs) ? sampleTimeMs : performance.now();
+    recordEnemySyncPacket(nowMs);
     const byId = new Map();
     for (let i = 0; i < gameState.enemies.length; i++) {
         const e = gameState.enemies[i];
@@ -6530,6 +6567,7 @@ if (typeof window !== 'undefined') {
     window.applyRemoteBaseCreated = applyRemoteBaseCreated;
     window.syncRemoteEnemiesFromServer = syncRemoteEnemiesFromServer;
     window.applyRemoteEnemiesDelta = applyRemoteEnemiesDelta;
+    window.resetEnemySyncTimeline = resetEnemySyncTimeline;
     window.applyRemoteEnemyDamaged = applyRemoteEnemyDamaged;
     window.applyRemoteEnemyKilled = applyRemoteEnemyKilled;
     window.applyRemoteAcidVolley = applyRemoteAcidVolley;
