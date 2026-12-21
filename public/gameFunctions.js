@@ -279,6 +279,418 @@ function updateHomeBase(deltaTime) {
     }
 }
 
+function getWeaponTemplateForTurret(weaponId) {
+    if (typeof WEAPON_SYSTEM === 'undefined' || !WEAPON_SYSTEM) return null;
+    if (weaponId === 1) return WEAPON_SYSTEM.RIFLE;
+    if (weaponId === 2) return WEAPON_SYSTEM.SHOTGUN;
+    if (weaponId === 3) return WEAPON_SYSTEM.MACHINEGUN;
+    if (weaponId === 4) return WEAPON_SYSTEM.SNIPER;
+    if (weaponId === 5) return WEAPON_SYSTEM.BAZOOKA;
+    if (weaponId === 6) return WEAPON_SYSTEM.MINIGUN;
+    return null;
+}
+
+function fireBaseTurretWeapon(base, mount, turret, weaponSpec, target, nowMs) {
+    if (!base || !mount || !turret || !weaponSpec || !target) return false;
+    const tipDist = (typeof BASE_DEFENSE_LOGIC !== 'undefined' && BASE_DEFENSE_LOGIC.BASE_DEFENSE_SPEC)
+        ? BASE_DEFENSE_LOGIC.BASE_DEFENSE_SPEC.barrelTipPx
+        : 6.2;
+    const aimAngle = target.angle;
+    const tipX = mount.x + Math.cos(aimAngle) * tipDist;
+    const tipY = mount.y + Math.sin(aimAngle) * tipDist;
+
+    turret.recoil = 1.0;
+    turret.flash = 1.0;
+    turret.lastWeaponFired = weaponSpec.id;
+    turret.targetX = target.x;
+    turret.targetY = target.y;
+
+    const distToPlayer = Math.hypot((gameState.playerX || 0) - mount.x, (gameState.playerY || 0) - mount.y);
+    const audioVol = distToPlayer < 560 ? Math.max(0.06, 0.24 * (1 - distToPlayer / 560)) : 0;
+
+    if (weaponSpec.id === 0) {
+        // Weapon 0: Contact electric arc (autonomous, zero player ammo)
+        const arcLen = Math.min(weaponSpec.range, Math.max(8, target.dist - tipDist * 0.4));
+        const endX = tipX + Math.cos(aimAngle) * arcLen;
+        const endY = tipY + Math.sin(aimAngle) * arcLen;
+        if (typeof RAYO !== 'undefined' && window.CANVAS_RENDER && typeof CANVAS_RENDER.spawnParticle === 'function') {
+            const bolt = RAYO.crearBolt(tipX, tipY, endX, endY, { VIDA: 0.16, ESPESOR: 0.55 });
+            CANVAS_RENDER.spawnParticle(bolt);
+            if (typeof RAYO.crearChispas === 'function') {
+                const chispas = RAYO.crearChispas(endX, endY, Math.cos(aimAngle), Math.sin(aimAngle), 4, { VIDA: 0.15 });
+                for (let c = 0; c < chispas.length; c++) CANVAS_RENDER.spawnParticle(chispas[c]);
+            }
+        }
+        if (target.kind === 'enemy' && target.ref && !target.ref.deadClass) {
+            const died = handleEnemyHit(target.ref, weaponSpec.damage, aimAngle);
+            if (died) {
+                const idx = gameState.enemies.indexOf(target.ref);
+                if (idx >= 0) {
+                    gameState.enemies.splice(idx, 1);
+                    gameState.currentEnemyCount = Math.max(0, gameState.currentEnemyCount - 1);
+                }
+            }
+        } else if (target.kind === 'worm' && target.ref && !target.ref.forcedRetreatAt && typeof DUNE_WORM_LOGIC !== 'undefined') {
+            const worm = target.ref;
+            worm.hitsTaken = (worm.hitsTaken || 0) + weaponSpec.damage;
+            if (window.CANVAS_RENDER && typeof CANVAS_RENDER.spawnParticle === 'function') {
+                for (let k = 0; k < 3; k++) {
+                    const ang = Math.random() * Math.PI * 2;
+                    CANVAS_RENDER.spawnParticle({
+                        x: target.x,
+                        y: target.y,
+                        vx: Math.cos(ang) * (40 + Math.random() * 55),
+                        vy: Math.sin(ang) * (40 + Math.random() * 55),
+                        life: 0.2 + Math.random() * 0.12,
+                        size: 2.0,
+                        color: k % 2 === 0 ? '#7af7e4' : '#e6d8be',
+                        drag: 0.86,
+                        shape: 'droplet',
+                    });
+                }
+            }
+            if (worm.hitsTaken >= DUNE_WORM_LOGIC.DUNE_WORM_SPEC.retreatHitsThreshold) {
+                const chain = DUNE_WORM_LOGIC.computeWormSegmentChain(worm, nowMs);
+                worm.forcedRetreatAt = nowMs;
+                worm.forcedRetreatEmergence = chain.state.emergence;
+                gameState.score += DUNE_WORM_LOGIC.DUNE_WORM_SPEC.retreatScoreBonus;
+                if (typeof updateScoreDisplay === 'function') updateScoreDisplay();
+            }
+        }
+        if (audioVol > 0 && window.SOUND_SYSTEM) {
+            SOUND_SYSTEM.play('shot_contact', audioVol * 0.8, 1.05 + Math.random() * 0.12);
+        }
+        return true;
+    }
+
+    const template = getWeaponTemplateForTurret(weaponSpec.id);
+    if (!template || typeof WEAPON_SYSTEM.createProjectile !== 'function') return false;
+
+    const turretWeapon = {
+        ...template,
+        damagePerShot: weaponSpec.damage,
+        speed: weaponSpec.speed,
+        maxDistance: weaponSpec.maxDistance,
+        areaDamage: weaponSpec.areaDamage || template.areaDamage || 0,
+        explosionRadius: weaponSpec.explosionRadius || template.explosionRadius || 0,
+        penetrationLoss: weaponSpec.penetrationLoss || template.penetrationLoss || 0,
+    };
+
+    if (weaponSpec.id === 2) {
+        // Shotgun fan (8 pellets)
+        const count = weaponSpec.projectileCount || 8;
+        const spread = weaponSpec.spreadAngle || (35 * Math.PI) / 180;
+        const startAng = aimAngle - spread * 0.5;
+        const step = count > 1 ? spread / (count - 1) : 0;
+        for (let p = 0; p < count; p++) {
+            const ang = startAng + step * p + (Math.random() - 0.5) * (spread / 8);
+            const proj = WEAPON_SYSTEM.createProjectile(tipX, tipY, ang, turretWeapon, p);
+            if (proj) {
+                proj.fromBaseDefense = true;
+                gameState.projectiles.push(proj);
+            }
+        }
+    } else {
+        const jitter = weaponSpec.spreadAngle > 0 ? (Math.random() - 0.5) * weaponSpec.spreadAngle : 0;
+        const proj = WEAPON_SYSTEM.createProjectile(tipX, tipY, aimAngle + jitter, turretWeapon, 0);
+        if (proj) {
+            proj.fromBaseDefense = true;
+            gameState.projectiles.push(proj);
+        }
+    }
+
+    // Soft textured muzzle flash sparks (no solid primitive shapes)
+    if (window.CANVAS_RENDER && typeof CANVAS_RENDER.spawnParticle === 'function') {
+        const sparkCount = weaponSpec.id === 5 || weaponSpec.id === 4 ? 4 : 2;
+        for (let s = 0; s < sparkCount; s++) {
+            const sang = aimAngle + (Math.random() - 0.5) * 0.65;
+            const sspd = 70 + Math.random() * 55;
+            CANVAS_RENDER.spawnParticle({
+                x: tipX,
+                y: tipY,
+                vx: Math.cos(sang) * sspd,
+                vy: Math.sin(sang) * sspd,
+                life: 0.08 + Math.random() * 0.05,
+                size: 1.5 + Math.random() * 0.8,
+                color: weaponSpec.muzzleColor || '#ffdd88',
+                shape: 'shard',
+                angle: sang,
+                alphaDecay: 0.9,
+            });
+        }
+    }
+
+    if (audioVol > 0 && window.SOUND_SYSTEM) {
+        const soundKey = weaponSpec.id === 6 ? 'shot_minigun'
+            : (weaponSpec.id === 3 ? 'shot_machinegun' : `shot_${weaponSpec.key}`);
+        if (weaponSpec.id !== 3 && weaponSpec.id !== 6) {
+            SOUND_SYSTEM.play(soundKey, audioVol, 0.96 + Math.random() * 0.16);
+        }
+    }
+    return true;
+}
+
+function updateBaseDefenses(deltaTime) {
+    if (!gameState || !gameState.gameActive || !gameState.gameStarted || gameState.isPaused) return;
+    if (typeof BASE_DEFENSE_LOGIC === 'undefined' || !BASE_DEFENSE_LOGIC) return;
+
+    const bases = getAllActiveHomeBases();
+    if (!bases.length) return;
+
+    const dt = Number.isFinite(deltaTime) && deltaTime > 0 ? Math.min(0.1, deltaTime) : 0.016;
+    const now = Date.now();
+    const spec = BASE_DEFENSE_LOGIC.BASE_DEFENSE_SPEC;
+
+    // Precompute active emerged Dune worm chains once per frame only if any base is armed
+    let hasArmedBase = false;
+    for (let b = 0; b < bases.length; b++) {
+        if (bases[b] && Number(bases[b].defenseLevel || 0) > 0) {
+            hasArmedBase = true;
+            break;
+        }
+    }
+    if (!hasArmedBase) return;
+
+    const wormChainEntries = [];
+    if (Array.isArray(gameState.duneWorms) && gameState.duneWorms.length > 0 && typeof DUNE_WORM_LOGIC !== 'undefined') {
+        for (let w = 0; w < gameState.duneWorms.length; w++) {
+            const worm = gameState.duneWorms[w];
+            if (!worm || worm.forcedRetreatAt) continue;
+            const chain = DUNE_WORM_LOGIC.computeWormSegmentChain(worm, now);
+            if (chain && chain.state && chain.state.emergence >= 0.25 && chain.segments.length > 0) {
+                wormChainEntries.push({ worm, state: chain.state, segments: chain.segments });
+            }
+        }
+    }
+
+    const inCoop = Boolean(window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isInRoom && window.MULTIPLAYER_CLIENT.isInRoom());
+    const isCoopHost = Boolean(!inCoop || (window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isHost && window.MULTIPLAYER_CLIENT.isHost()));
+
+    for (let b = 0; b < bases.length; b++) {
+        const base = bases[b];
+        if (!base) continue;
+        const defenseLevel = BASE_DEFENSE_LOGIC.normalizeDefenseLevel(base.defenseLevel);
+        if (defenseLevel <= 0) continue;
+
+        const weapons = BASE_DEFENSE_LOGIC.getBaseDefenseWeapons(defenseLevel);
+        if (!weapons.length) continue;
+
+        const mounts = BASE_DEFENSE_LOGIC.getTurretMountPositions(base.x, base.y);
+        const turrets = BASE_DEFENSE_LOGIC.ensureBaseTurretState(base);
+        const maxRange = BASE_DEFENSE_LOGIC.getMaxWeaponRange(defenseLevel);
+
+        for (let i = 0; i < mounts.length; i++) {
+            const mount = mounts[i];
+            const turret = turrets[i];
+            if (!turret) continue;
+
+            turret.recoil = Math.max(0, (turret.recoil || 0) - dt * spec.recoilDecayPerSec);
+            turret.flash = Math.max(0, (turret.flash || 0) - dt * spec.flashDecayPerSec);
+            turret.spinPhase = (turret.spinPhase || 0) + dt * 2.2;
+
+            const target = BASE_DEFENSE_LOGIC.selectBestTarget(
+                mount.x,
+                mount.y,
+                maxRange,
+                gameState.enemies,
+                wormChainEntries
+            );
+
+            if (!target) {
+                turret.targetX = null;
+                turret.targetY = null;
+                turret.angle = BASE_DEFENSE_LOGIC.stepTurretAngle(
+                    turret.angle,
+                    mount.restAngle,
+                    dt * spec.turnSpeedRadPerSec * 0.35
+                );
+                continue;
+            }
+
+            turret.targetX = target.x;
+            turret.targetY = target.y;
+            turret.angle = BASE_DEFENSE_LOGIC.stepTurretAngle(
+                turret.angle,
+                target.angle,
+                dt * spec.turnSpeedRadPerSec
+            );
+
+            // In co-op rooms, only the host authorizes projectile hits from autonomous base turrets
+            if (inCoop && !isCoopHost) continue;
+            if (!BASE_DEFENSE_LOGIC.isAimAligned(turret.angle, target.angle, 0.42)) continue;
+
+            if (!Array.isArray(turret.nextFireAt)) turret.nextFireAt = [];
+
+            for (let wIdx = 0; wIdx < weapons.length; wIdx++) {
+                const weaponId = weapons[wIdx];
+                const weaponSpec = BASE_DEFENSE_LOGIC.TURRET_WEAPON_SPECS[weaponId];
+                if (!weaponSpec) continue;
+                if (target.edgeDist > weaponSpec.range) continue;
+
+                const readyAt = turret.nextFireAt[wIdx] || 0;
+                if (now < readyAt) continue;
+
+                const staggerMs = Math.random() * Math.min(95, weaponSpec.cooldownMs * 0.14);
+                turret.nextFireAt[wIdx] = now + weaponSpec.cooldownMs + staggerMs;
+                fireBaseTurretWeapon(base, mount, turret, weaponSpec, target, now);
+            }
+        }
+    }
+}
+
+function triggerBaseDeploymentShockwave(anchorX, anchorY, options = {}) {
+    if (!gameState || typeof BASE_DEFENSE_LOGIC === 'undefined' || !BASE_DEFENSE_LOGIC) return null;
+    const cx = Number.isFinite(anchorX) ? anchorX : gameState.playerX;
+    const cy = Number.isFinite(anchorY) ? anchorY : gameState.playerY;
+    const spec = BASE_DEFENSE_LOGIC.BASE_SHOCKWAVE_SPEC || { radius: 300, durationMs: 1020, lethalDamage: 9999 };
+    const radius = spec.radius || 300;
+    const lethalDamage = spec.lethalDamage || 9999;
+    const fromRemote = Boolean(options && options.fromRemote);
+    const now = Date.now();
+
+    // 1. Register visual procedural shockwave ring (purely transient, never saved)
+    if (!Array.isArray(gameState.baseShockwaves)) {
+        gameState.baseShockwaves = [];
+    }
+    const wave = BASE_DEFENSE_LOGIC.createBaseShockwaveState(cx, cy, radius, now);
+    gameState.baseShockwaves.push(wave);
+
+    // 2. Clear destructible obstacles/bricks ONLY — strictly spare black blocks (isBlack) and blue slow zones (isSlow)
+    const rawCandidates = (typeof obstacleGrid !== 'undefined' && obstacleGrid && typeof obstacleGrid.getNearbyObstacles === 'function')
+        ? obstacleGrid.getNearbyObstacles(cx, cy, radius + 60)
+        : (gameState.obstacles || []);
+    const seenObs = new Set();
+    const doomedObs = [];
+    for (let i = 0; i < rawCandidates.length; i++) {
+        const obs = rawCandidates[i];
+        if (!obs || seenObs.has(obs)) continue;
+        seenObs.add(obs);
+        if (!BASE_DEFENSE_LOGIC.shouldShockwaveDestroyObstacle(obs)) continue;
+        if (!BASE_DEFENSE_LOGIC.isRectInShockwave(obs, cx, cy, radius)) continue;
+        doomedObs.push(obs);
+    }
+    for (let i = 0; i < doomedObs.length; i++) {
+        tryDestroyObstacle(doomedObs[i], -1, true);
+    }
+
+    // 3. Clear acid spits & acid pools inside the blast radius
+    if (Array.isArray(gameState.acidSpits) && gameState.acidSpits.length > 0) {
+        for (let i = gameState.acidSpits.length - 1; i >= 0; i--) {
+            const spit = gameState.acidSpits[i];
+            if (!spit) continue;
+            const er = Number.isFinite(spit.radius) ? spit.radius : 5;
+            if (BASE_DEFENSE_LOGIC.isPointInShockwave(spit.x, spit.y, cx, cy, radius, er)) {
+                if (spit.element && spit.element.parentNode) spit.element.remove();
+                gameState.acidSpits.splice(i, 1);
+            }
+        }
+    }
+    if (Array.isArray(gameState.acidPools) && gameState.acidPools.length > 0) {
+        for (let i = gameState.acidPools.length - 1; i >= 0; i--) {
+            const pool = gameState.acidPools[i];
+            if (!pool) continue;
+            const er = Number.isFinite(pool.radius) ? pool.radius : 22;
+            if (BASE_DEFENSE_LOGIC.isPointInShockwave(pool.x, pool.y, cx, cy, radius, er)) {
+                if (pool.element && pool.element.parentNode) pool.element.remove();
+                gameState.acidPools.splice(i, 1);
+            }
+        }
+    }
+
+    let killedEnemies = 0;
+    let retreatedWorms = 0;
+
+    // 4. Grant normal free farm on beasts & retreat emerged Dune worms (skip reward mutations on remote co-op echo)
+    if (!fromRemote) {
+        const doomedEnemies = [];
+        if (Array.isArray(gameState.enemies) && gameState.enemies.length > 0) {
+            for (let i = 0; i < gameState.enemies.length; i++) {
+                const e = gameState.enemies[i];
+                if (!e || e.deadClass || e.active === false) continue;
+                const er = BASE_DEFENSE_LOGIC.getEnemyTargetRadius(e);
+                if (BASE_DEFENSE_LOGIC.isPointInShockwave(e.x, e.y, cx, cy, radius, er)) {
+                    doomedEnemies.push(e);
+                }
+            }
+        }
+        for (let i = 0; i < doomedEnemies.length; i++) {
+            const e = doomedEnemies[i];
+            if (!e || e.deadClass) continue;
+            const angle = Math.atan2(e.y - cy, e.x - cx);
+            const died = handleEnemyHit(e, lethalDamage, angle);
+            if (died) {
+                killedEnemies++;
+                const idx = gameState.enemies.indexOf(e);
+                if (idx >= 0) {
+                    gameState.enemies.splice(idx, 1);
+                    gameState.currentEnemyCount = Math.max(0, gameState.currentEnemyCount - 1);
+                }
+            }
+        }
+
+        if (Array.isArray(gameState.duneWorms) && gameState.duneWorms.length > 0 && typeof DUNE_WORM_LOGIC !== 'undefined') {
+            let scoreAdded = false;
+            for (let w = 0; w < gameState.duneWorms.length; w++) {
+                const worm = gameState.duneWorms[w];
+                if (!worm || worm.forcedRetreatAt) continue;
+                const chain = DUNE_WORM_LOGIC.computeWormSegmentChain(worm, now);
+                if (!chain || !chain.state || chain.state.emergence < 0.25 || !Array.isArray(chain.segments)) continue;
+                let hitSegment = false;
+                for (let s = 0; s < chain.segments.length; s++) {
+                    const seg = chain.segments[s];
+                    if (!seg) continue;
+                    const sr = Number.isFinite(seg.radius) ? seg.radius : 28;
+                    if (BASE_DEFENSE_LOGIC.isPointInShockwave(seg.x, seg.y, cx, cy, radius, sr)) {
+                        hitSegment = true;
+                        break;
+                    }
+                }
+                if (hitSegment) {
+                    worm.forcedRetreatAt = now;
+                    worm.forcedRetreatEmergence = chain.state.emergence;
+                    gameState.score += DUNE_WORM_LOGIC.DUNE_WORM_SPEC.retreatScoreBonus;
+                    retreatedWorms++;
+                    scoreAdded = true;
+                }
+            }
+            if (scoreAdded && typeof updateScoreDisplay === 'function') {
+                updateScoreDisplay();
+            }
+        }
+    }
+
+    // 5. Outward irregular ember droplets (avoid uniform polka-dot circle rings)
+    if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER && typeof CANVAS_RENDER.spawnParticle === 'function') {
+        const sparkColors = ['#e0f2fe', '#7dd3fc', '#bae6fd', '#fca5a5'];
+        for (let i = 0; i < 16; i++) {
+            const ang = Math.random() * Math.PI * 2;
+            const spd = 115 + Math.random() * 210;
+            const dist = 8 + Math.random() * 26;
+            CANVAS_RENDER.spawnParticle({
+                x: cx + Math.cos(ang) * dist,
+                y: cy + Math.sin(ang) * dist,
+                vx: Math.cos(ang) * spd,
+                vy: Math.sin(ang) * spd,
+                life: 0.28 + Math.random() * 0.28,
+                size: 1.0 + Math.random() * 1.4,
+                color: sparkColors[i % sparkColors.length],
+                drag: 0.87,
+                shape: 'droplet',
+                alphaDecay: 0.92,
+            });
+        }
+    }
+
+    return {
+        x: cx,
+        y: cy,
+        radius,
+        destroyedObstacles: doomedObs.length,
+        killedEnemies,
+        retreatedWorms,
+    };
+}
+
 let _lastTurboPct = -1;
 let _lastTurboBgTier = -1;
 
@@ -5255,6 +5667,7 @@ function endGame() {
     gameState.violetSlipState = { vx: 0, vy: 0, phase: 0, active: false };
     gameState.acidSpits = [];
     gameState.acidPools = [];
+    gameState.baseShockwaves = [];
     const basesOnEnd = getAllActiveHomeBases();
     for (let i = 0; i < basesOnEnd.length; i++) {
         basesOnEnd[i].recharging = false;
@@ -5880,13 +6293,17 @@ function finalizeTransformedExoBase(anchorX, anchorY, options = {}) {
     const x = Number.isFinite(anchorX) ? anchorX : gameState.playerX;
     const y = Number.isFinite(anchorY) ? anchorY : gameState.playerY;
 
-    // Garantizar que el punto donde se asienta la nueva base esté despejado de ladrillos/bloques negros
-    destroyAllObstaclesAlongSegment(x, y, x, y, 22, true);
+    // Onda expansiva de 300 px tras Turbo Negro: despeja ladrillos, ácido, bestias (farmeo normal) y gusanos;
+    // respeta estrictamente bloques negros y zonas azules.
+    triggerBaseDeploymentShockwave(x, y, { fromRemote });
 
     const existing = getAllActiveHomeBases();
+    const resolvedDefenseLevel = (options && Number.isFinite(Number(options.defenseLevel)))
+        ? Math.max(0, Math.min(999, Math.floor(Number(options.defenseLevel))))
+        : Math.max(0, Math.floor(Number(gameState.blackTurboCount || 0)));
     let newBase = null;
     if (typeof HOME_BASE_LOGIC !== 'undefined' && typeof HOME_BASE_LOGIC.createTransformedBaseRecord === 'function') {
-        newBase = HOME_BASE_LOGIC.createTransformedBaseRecord(x, y, existing);
+        newBase = HOME_BASE_LOGIC.createTransformedBaseRecord(x, y, existing, resolvedDefenseLevel);
     } else {
         const dup = existing.some((b) => ((b.x - x) ** 2 + (b.y - y) ** 2) < 144);
         if (!dup) {
@@ -5898,6 +6315,7 @@ function finalizeTransformedExoBase(anchorX, anchorY, options = {}) {
                 soundActive: false,
                 lastSparkAt: 0,
                 isExoBase: true,
+                defenseLevel: resolvedDefenseLevel,
                 deployedAt: Date.now()
             };
         }
@@ -5913,6 +6331,7 @@ function finalizeTransformedExoBase(anchorX, anchorY, options = {}) {
         window.MULTIPLAYER_CLIENT.sendBaseCreated({
             x: newBase.x,
             y: newBase.y,
+            defenseLevel: newBase.defenseLevel || 0,
             colorCycleDirection: gameState.colorCycleDirection,
             colorCycleAnchorCount: gameState.colorCycleAnchorCount,
         });
@@ -5943,7 +6362,10 @@ function finalizeTransformedExoBase(anchorX, anchorY, options = {}) {
         }
     }
 
-    emitWorldAnnouncement(fromRemote ? '¡NUEVA BASE ALIADA!' : '¡NUEVA BASE ACTIVA!', newBase.x, newBase.y, '#e0f2fe');
+    const defenseLabel = (newBase.defenseLevel > 0 && typeof BASE_DEFENSE_LOGIC !== 'undefined' && typeof BASE_DEFENSE_LOGIC.getDefenseTierLabel === 'function')
+        ? ` · ${BASE_DEFENSE_LOGIC.getDefenseTierLabel(newBase.defenseLevel)}`
+        : '';
+    emitWorldAnnouncement((fromRemote ? '¡NUEVA BASE ALIADA!' : '¡NUEVA BASE ACTIVA!') + defenseLabel, newBase.x, newBase.y, '#e0f2fe');
     minimapRegionCache = null;
     if (typeof updateMinimapCached === 'function') {
         updateMinimapCached();
@@ -6434,7 +6856,10 @@ function applyRemoteBaseCreated(payload) {
     if (Number.isFinite(Number(payload.colorCycleAnchorCount))) {
         gameState.colorCycleAnchorCount = Math.max(gameState.colorCycleAnchorCount || 1, Number(payload.colorCycleAnchorCount));
     }
-    finalizeTransformedExoBase(payload.x, payload.y, { fromRemote: true });
+    finalizeTransformedExoBase(payload.x, payload.y, {
+        fromRemote: true,
+        defenseLevel: payload.defenseLevel,
+    });
 }
 
 function syncRemoteEnemiesFromServer(serverEnemies, sampleTimeMs) {

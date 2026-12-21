@@ -72,7 +72,7 @@ export interface PersistedWorldState {
   permanentStains: PersistedStain[];
   destroyedBricks: string[];
   homeBase?: { x: number; y: number } | null;
-  extraBases?: Array<{ x: number; y: number }>;
+  extraBases?: Array<{ x: number; y: number; defenseLevel?: number }>;
 }
 
 export interface PersistedRunState {
@@ -758,9 +758,9 @@ function sanitizeWorldState(raw: Record<string, unknown>, existingWorld?: Persis
 function sanitizeExtraBases(
   rawList: unknown,
   primaryBase: { x: number; y: number },
-): Array<{ x: number; y: number }> {
+): Array<{ x: number; y: number; defenseLevel?: number }> {
   if (!Array.isArray(rawList)) return [];
-  const out: Array<{ x: number; y: number }> = [];
+  const out: Array<{ x: number; y: number; defenseLevel?: number }> = [];
   for (const item of rawList) {
     if (out.length >= 32) break;
     if (!item || typeof item !== 'object') continue;
@@ -781,7 +781,13 @@ function sanitizeExtraBases(
         break;
       }
     }
-    if (!dup) out.push({ x, y });
+    if (!dup) {
+      const entry: { x: number; y: number; defenseLevel?: number } = { x, y };
+      if (typeof obj.defenseLevel === 'number' && Number.isFinite(obj.defenseLevel) && obj.defenseLevel > 0) {
+        entry.defenseLevel = toFiniteInt(obj.defenseLevel, 0, 0, 999);
+      }
+      out.push(entry);
+    }
   }
   return out;
 }
@@ -1018,7 +1024,13 @@ export function buildHydratedLoadState(profile: PersistedUserProfile) {
       : [],
     homeBase: latest.world.homeBase ? { ...latest.world.homeBase } : { x: START_SPAWN.x, y: START_SPAWN.y },
     extraBases: Array.isArray(latest.world.extraBases)
-      ? latest.world.extraBases.map((b) => ({ x: b.x, y: b.y }))
+      ? latest.world.extraBases.map((b) => ({
+          x: b.x,
+          y: b.y,
+          ...(typeof b.defenseLevel === 'number' && Number.isFinite(b.defenseLevel) && b.defenseLevel > 0
+            ? { defenseLevel: Math.floor(b.defenseLevel) }
+            : {}),
+        }))
       : [],
     spawn,
     ammoCount: ammo,

@@ -327,7 +327,7 @@
         };
     }
 
-    function createTransformedBaseRecord(x, y, existingBases = []) {
+    function createTransformedBaseRecord(x, y, existingBases = [], defenseLevel = 0) {
         const bx = Number.isFinite(x) ? Math.round(x * 100) / 100 : 900;
         const by = Number.isFinite(y) ? Math.round(y * 100) / 100 : 900;
         if (Array.isArray(existingBases)) {
@@ -341,6 +341,9 @@
                 }
             }
         }
+        const safeDefenseLevel = Number.isFinite(Number(defenseLevel))
+            ? Math.max(0, Math.min(999, Math.floor(Number(defenseLevel))))
+            : 0;
         return {
             x: bx,
             y: by,
@@ -349,6 +352,7 @@
             soundActive: false,
             lastSparkAt: 0,
             isExoBase: true,
+            defenseLevel: safeDefenseLevel,
             deployedAt: Date.now(),
         };
     }

@@ -2539,7 +2539,87 @@
                 ctx.fill();
             }
 
+            // Defensas armadas texturadas entre las 3 balizas rojas (bases con defenseLevel >= 1)
+            this._drawBaseDefenseTurrets(ctx, base, sx, sy, extraPx, now);
+
             ctx.restore();
+        },
+
+        _drawBaseDefenseTurrets(ctx, base, sx, sy, extraPx, now) {
+            if (!base || typeof BASE_DEFENSE_LOGIC === 'undefined' || typeof BASE_DEFENSE_TEXTURES === 'undefined') return;
+            const defenseLevel = BASE_DEFENSE_LOGIC.normalizeDefenseLevel(base.defenseLevel);
+            if (defenseLevel <= 0) return;
+
+            const weapons = BASE_DEFENSE_LOGIC.getBaseDefenseWeapons(defenseLevel);
+            if (!weapons.length) return;
+
+            const sprites = BASE_DEFENSE_TEXTURES.getBaseTurretSprites();
+            if (!sprites || !sprites.pedestal) return;
+
+            const primaryId = weapons[0];
+            const hasSecondary = weapons.length > 1;
+            const barrelSprite = sprites.barrels[primaryId] || sprites.barrels[0];
+            const mounts = BASE_DEFENSE_LOGIC.getTurretMountPositions(sx, sy, extraPx);
+            const turrets = BASE_DEFENSE_LOGIC.ensureBaseTurretState(base);
+
+            const pedSize = 5.6;
+            const barrelSize = primaryId === 4 ? 9.2 : (primaryId === 5 || primaryId === 6 ? 8.3 : 7.4);
+
+            for (let i = 0; i < mounts.length; i++) {
+                const mount = mounts[i];
+                const turret = turrets && turrets[i] ? turrets[i] : { angle: mount.restAngle, recoil: 0, flash: 0 };
+                const angle = Number.isFinite(turret.angle) ? turret.angle : mount.restAngle;
+                const recoilPx = (turret.recoil || 0) * 1.05;
+                const flashAmt = turret.flash || 0;
+
+                ctx.save();
+                ctx.translate(mount.x, mount.y);
+
+                // Pre-baked soft textured shadow beneath turret pedestal (zero ctx.filter overhead)
+                if (sprites.shadowSprite) {
+                    ctx.save();
+                    ctx.globalAlpha = 0.42;
+                    ctx.drawImage(sprites.shadowSprite, -pedSize * 0.68, -pedSize * 0.64 + 0.75, pedSize * 1.36, pedSize * 1.36);
+                    ctx.restore();
+                }
+
+                // Textured brushed titanium/gunmetal turret base socket
+                ctx.drawImage(sprites.pedestal, -pedSize * 0.5, -pedSize * 0.5, pedSize, pedSize);
+
+                // Rotating weapon barrel assembly (per-pixel bump-lit, zero flat shapes)
+                ctx.save();
+                ctx.rotate(angle);
+                if (hasSecondary && sprites.secondaryCoil) {
+                    ctx.drawImage(sprites.secondaryCoil, -2.5 - recoilPx * 0.45, -3.7, 5.8, 7.4);
+                }
+                if (barrelSprite) {
+                    ctx.drawImage(barrelSprite, -barrelSize * 0.36 - recoilPx, -barrelSize * 0.5, barrelSize, barrelSize);
+                }
+
+                // Soft feathered muzzle glow halo when firing
+                if (flashAmt > 0.04 && sprites.muzzleHalo) {
+                    ctx.save();
+                    ctx.globalCompositeOperation = 'lighter';
+                    ctx.globalAlpha = Math.min(0.88, flashAmt * 0.92);
+                    const tipX = barrelSize * 0.48 - recoilPx;
+                    const haloR = 3.8 + flashAmt * 3.1;
+                    ctx.drawImage(sprites.muzzleHalo, tipX - haloR, -haloR, haloR * 2, haloR * 2);
+                    ctx.restore();
+                }
+
+                // Subtle idle breathing pulse at rear power socket for composite/armed turrets
+                const pulse = 0.35 + 0.35 * Math.sin(now * 0.0055 + i * 2.1);
+                if (sprites.muzzleHalo) {
+                    ctx.save();
+                    ctx.globalCompositeOperation = 'lighter';
+                    ctx.globalAlpha = hasSecondary ? (0.30 + pulse * 0.25) : (0.12 + pulse * 0.14);
+                    ctx.drawImage(sprites.muzzleHalo, -2.4, -1.4, 2.8, 2.8);
+                    ctx.restore();
+                }
+
+                ctx.restore();
+                ctx.restore();
+            }
         },
 
         drawHomeBase() {
@@ -2549,6 +2629,96 @@
                 : (gameState.homeBase ? [gameState.homeBase] : []);
             for (let i = 0; i < bases.length; i++) {
                 this._drawSingleHomeBase(bases[i]);
+            }
+        },
+
+        drawBaseShockwaves() {
+            if (!gameState || !Array.isArray(gameState.baseShockwaves) || gameState.baseShockwaves.length === 0) return;
+            if (typeof BASE_DEFENSE_TEXTURES === 'undefined' || !BASE_DEFENSE_TEXTURES) return;
+            const sprites = BASE_DEFENSE_TEXTURES.getBaseTurretSprites();
+            if (!sprites || !sprites.shockwaveRing) return;
+
+            const ctx = this.ctx;
+            const now = this._frameNow || Date.now();
+            const waves = gameState.baseShockwaves;
+
+            for (let i = waves.length - 1; i >= 0; i--) {
+                const sw = waves[i];
+                if (!sw || !Number.isFinite(sw.x) || !Number.isFinite(sw.y)) {
+                    waves.splice(i, 1);
+                    continue;
+                }
+                const durationMs = Number.isFinite(sw.durationMs) && sw.durationMs > 0 ? sw.durationMs : 1020;
+                const elapsed = now - (sw.startedAt || now);
+                if (elapsed >= durationMs) {
+                    waves.splice(i, 1);
+                    continue;
+                }
+                if (elapsed < 0) continue;
+
+                const pos = this.worldToScreen(sw.x, sw.y);
+                const maxR = Number.isFinite(sw.radius) && sw.radius > 0 ? sw.radius : 300;
+                if (pos.sx < -maxR * 1.6 || pos.sx > this.logicalW + maxR * 1.6 || pos.sy < -maxR * 1.6 || pos.sy > this.logicalH + maxR * 1.6) {
+                    continue;
+                }
+
+                const p = Math.max(0, Math.min(1, elapsed / durationMs));
+                const ease = 1 - Math.pow(1 - p, 2.4);
+                const curR = Math.max(10, maxR * ease);
+                const seed = Number.isFinite(sw.seed) ? sw.seed : 0;
+
+                // Soft feathered core flash right after detonation
+                if (p < 0.35 && sprites.muzzleHalo) {
+                    const coreAlpha = Math.pow(1 - p / 0.35, 1.8) * 0.82;
+                    const coreR = 26 + p * 110;
+                    ctx.save();
+                    ctx.globalCompositeOperation = 'lighter';
+                    ctx.globalAlpha = coreAlpha;
+                    ctx.drawImage(sprites.muzzleHalo, pos.sx - coreR, pos.sy - coreR, coreR * 2, coreR * 2);
+                    ctx.restore();
+                }
+
+                // Primary turbulent fBM shockwave crest (crest sits at 0.80 of sprite half-width -> diameter = curR * 2.5)
+                const primaryDiam = curR * 2.5;
+                const primaryAlpha = Math.max(0, (1 - Math.pow(p, 1.9)) * 0.94);
+                ctx.save();
+                ctx.translate(pos.sx, pos.sy);
+                ctx.rotate(seed * 0.01 + p * 0.42);
+                ctx.globalCompositeOperation = 'lighter';
+                ctx.globalAlpha = primaryAlpha;
+                ctx.drawImage(sprites.shockwaveRing, -primaryDiam * 0.5, -primaryDiam * 0.5, primaryDiam, primaryDiam);
+                ctx.restore();
+
+                // Secondary trailing counter-rotated vapor ring for atmospheric depth
+                const lagDiam = curR * 1.88;
+                const lagAlpha = Math.max(0, (1 - Math.pow(p, 1.5)) * 0.48);
+                if (lagAlpha > 0.02) {
+                    ctx.save();
+                    ctx.translate(pos.sx, pos.sy);
+                    ctx.rotate(-seed * 0.008 - p * 0.35 + 1.1);
+                    ctx.globalCompositeOperation = 'lighter';
+                    ctx.globalAlpha = lagAlpha;
+                    ctx.drawImage(sprites.shockwaveRing, -lagDiam * 0.5, -lagDiam * 0.5, lagDiam, lagDiam);
+                    ctx.restore();
+                }
+
+                // Radially drifting textured dust/vapor wisps along the advancing front
+                if (sprites.shockwaveDust) {
+                    const wispCount = 20;
+                    const wispAlphaBase = Math.max(0, (1 - p) * 0.58);
+                    ctx.save();
+                    ctx.globalCompositeOperation = 'lighter';
+                    for (let w = 0; w < wispCount; w++) {
+                        const a = (w / wispCount) * Math.PI * 2 + seed * 0.017 + Math.sin(seed + w * 2.1) * 0.16;
+                        const radialScale = 0.80 + (w % 3) * 0.11;
+                        const wx = pos.sx + Math.cos(a) * curR * radialScale;
+                        const wy = pos.sy + Math.sin(a) * curR * radialScale;
+                        const ws = 28 + (w % 4) * 10 + p * 34;
+                        ctx.globalAlpha = wispAlphaBase * (0.65 + (w % 2) * 0.35);
+                        ctx.drawImage(sprites.shockwaveDust, wx - ws * 0.5, wy - ws * 0.5, ws, ws);
+                    }
+                    ctx.restore();
+                }
             }
         },
 
@@ -2798,6 +2968,22 @@
                         ctx.beginPath();
                         ctx.arc(bp.x, bp.y, beaconR, 0, Math.PI * 2);
                         ctx.fill();
+                    }
+                }
+
+                // Preview de los 3 pedestales de torreta emergiendo junto a las balizas
+                if (beaconReveal > 0.45 && gameState && Number(gameState.blackTurboCount || 0) > 0 && typeof BASE_DEFENSE_LOGIC !== 'undefined' && typeof BASE_DEFENSE_TEXTURES !== 'undefined') {
+                    const sprites = BASE_DEFENSE_TEXTURES.getBaseTurretSprites();
+                    const previewMounts = BASE_DEFENSE_LOGIC.getTurretMountPositions(0, 0, extraPx);
+                    if (sprites && sprites.pedestal) {
+                        const tAlpha = Math.min(1, (beaconReveal - 0.45) / 0.55);
+                        ctx.save();
+                        ctx.globalAlpha = baseReveal * tAlpha;
+                        for (let m = 0; m < previewMounts.length; m++) {
+                            const pm = previewMounts[m];
+                            ctx.drawImage(sprites.pedestal, pm.x - 2.8, pm.y - 2.8, 5.6, 5.6);
+                        }
+                        ctx.restore();
                     }
                 }
 
@@ -4411,6 +4597,7 @@
             this.drawObstacles();
             this.drawDuneWorms();
             this.drawHomeBase();
+            this.drawBaseShockwaves();
             this.drawExitTriangle();
             this.drawDetachedExoShip(deltaTime);
             this.drawTentacles();

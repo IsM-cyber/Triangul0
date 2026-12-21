@@ -436,6 +436,38 @@ export const CATALOG_ITEMS: CatalogItem[] = [
     },
     special: 'Máx. 4 en regiones Manhattan 4–5. Núcleo texturizado rugoso violeta-morado con 7–9 úlceras purulentas y aureola transparente de 72 rayos que rodea obstáculos emulando viscosidad con patrón mucoso toroidal en deriva, filamentos radiales, vacuolas y doble menisco; frena (×0.58), intoxica (1/500ms), absorbe hasta 8 naranjas/fucsias y libera salpicadura pesada viscosa + 420 manchas resbaladizas + cadáver colapsado permanente (24 s tóxico + resto visual).',
   },
+  {
+    id: 'enemy_dune_worm',
+    category: 'enemies',
+    name: 'Gusano de Arena (dune-worm)',
+    subtitle: 'Superposición azul · 16 segmentos acorazados',
+    accentHex: '#2fa8a0',
+    metrics: {
+      radius: 'Radio 22–52 px · Largo 4.5×',
+      hp: '35 impactos (retirada)',
+      speed: 'Emerge en 5 fases (telegraph→retreat)',
+      damage: '75% barra energía (invuln. 1.1 s)',
+      score: '2500 (al forzar retirada)',
+      loot: 'Escupe 10–15 mini-gusanos por oleada',
+    },
+    special: 'Se desbloquea al completar el 3.er Turbo Negro (máx. 2 activos, radio de búsqueda 960 px). Emerge pesado y lento desde superposiciones de zonas azules en tonos azul-verdoso texturados per-pixel fBM (cero colores planos ni líneas sólidas) con 16 anillos quitinosos, mandíbulas pétalo y colmillos porosos. Atacable por armas del jugador y torretas de base.',
+  },
+  {
+    id: 'enemy_mini_worm',
+    category: 'enemies',
+    name: 'Mini-Gusanos / Filamentos (mini-worm)',
+    subtitle: 'Enjambre rápido escupido por gusano grande',
+    accentHex: '#48c6bd',
+    metrics: {
+      radius: '2.0 px (escala filamento)',
+      hp: '1',
+      speed: '4.55 ± 0.47 (×0.9 en agua)',
+      damage: '2 HP por contacto',
+      score: '35',
+      loot: 'Ninguno',
+    },
+    special: 'Escupidos en abanico abierto de 10–15 unidades por vómito del Gusano de Arena (máx. 38 activos). Persecución frenética zigzagueante con fuerte repulsión mutua (r=34 px) para mantenerse legibles y separados sin colapsar en bola. Renderizados con textura moteada azul-verdosa sin líneas sólidas.',
+  },
 
   // Sub-entidades
   {
@@ -676,7 +708,21 @@ export const CATALOG_ITEMS: CatalogItem[] = [
       health: '1.03 HP/s (pulso baliza)',
       solid: 'No (zona de recarga)',
     },
-    special: 'Plataforma blanco-titanio texturizada (bahía triangular rebajada, grano cepillado, conductos radiales y núcleo receptor central) manteniendo intactas las 3 balizas rojas lentas (0.0065 rad/ms) en sus vértices +1px y el indicador direccional en el minimapa (apunta a la base más cercana vía getNearestHomeBase cuando queda fuera de rango, mientras la exonave activa también se señala en el borde con contorno celeste). Al centrarse (r <= 9 px) en la base (1,1) o en cualquier base creada por exonave (`extraBases`, persistida en guardado manual y Game Over), recarga energía con partículas rojas y audio recargaEnergetica de prioridad alta (vol. 1.15).',
+    special: 'Plataforma blanco-titanio texturizada (bahía triangular rebajada, grano cepillado, conductos radiales y núcleo receptor central) manteniendo intactas las 3 balizas rojas lentas (0.0065 rad/ms) en sus vértices +1px y el indicador direccional en el minimapa (apunta a la base más cercana vía getNearestHomeBase cuando queda fuera de rango, mientras la exonave activa también se señala en el borde con contorno celeste). Al centrarse (r <= 9 px) en la base (1,1) o en cualquier base creada por exonave (`extraBases`, persistida con `defenseLevel` en guardado manual y Game Over), recarga energía con partículas rojas y audio recargaEnergetica de prioridad alta (vol. 1.15).',
+  },
+  {
+    id: 'world_base_defense',
+    category: 'world',
+    name: 'Defensas de Base (Torretas 0–6+)',
+    subtitle: '3 posiciones entre balizas · Autónomas',
+    accentHex: '#38bdf8',
+    metrics: {
+      density: '3 torretas por base (defenseLevel ≥ 1)',
+      size: 'Pedestal 5.6 px · Cañón 7.4–9.2 px',
+      health: 'Sin munición del jugador · CD propio',
+      solid: 'No (no bloquea acoplamiento)',
+    },
+    special: 'La base inicial (1,1) nace desarmada (`defenseLevel = 0`). Cada exonave transformada tras completar el Turbo Negro #N dispara una onda expansiva texturada de 300 px que despeja muros destructibles, ácido, bestias (farmeo gratuito normal) y obliga a retirarse a los gusanos de arena emergidos, respetando estrictamente bloques negros y zonas azules. Nace fija con `defenseLevel = N`: N1=Contacto(0), N2=Rifle(1), N3=Escopeta(2), N4=Ametralladora(3), N5=Sniper(4), N6=Bazooka(5), N7=Minigun(6), N8=Minigun(6)+Contacto(0) y así sucesivamente (`floor((N-1)/7)` Miniguns + `(N-1)%7`). Disparan solas a toda bestia, mini-gusano y gusano de arena emergido en rango. Sprites texturados per-pixel fBM (metal cepillado, bobina Tesla auxiliar en N≥8, cero colores planos ni líneas sólidas).',
   },
 ];
 
@@ -1025,7 +1071,10 @@ export const WORLD_RULES_SUMMARY = [
   { label: 'Regiones Activas (IA)', value: '3 × 3 (9)', note: 'Bestias fuera de 3×3 quedan pausadas.' },
   { label: 'Spawn de bestiAzul', value: '10 máx · 520 px sep.', note: 'Distribuidas en 25 regiones cuando Jugador Azul está activo.' },
   { label: 'Spawn Bestia Violeta', value: '4 máx · dist. 4–5', note: 'Núcleo 40 px / Aura deformable 160 px; empuje 1/10 barra.' },
-  { label: 'Bases de Recarga (1,1 + Exonaves)', value: 'r ≤ 9 px · 1.03 HP/s', note: 'Gemelo blanco +1px, 3 balizas lentas, partículas rojas, audio prio 2 (vol. 1.15) y persistencia de bases creadas por exonave.' },
+  { label: 'Bases de Recarga (1,1 + Exonaves)', value: 'r ≤ 9 px · 1.03 HP/s', note: 'Gemelo blanco +1px, 3 balizas lentas, partículas rojas, audio prio 2 (vol. 1.15) y persistencia de bases creadas por exonave con defenseLevel.' },
+  { label: 'Torretas Defensivas de Base', value: '3 nodos · N1..N7 (0–6) · N8 (6+0)', note: 'Entre las 3 balizas rojas, autónomas, sin gastar munición del jugador, con cooldown propio y sprites texturados per-pixel fBM. Atacan bestias y gusanos.' },
+  { label: 'Onda Expansiva de Despliegue', value: '300 px (solo tras Turbo Negro)', note: 'Destruye ladrillos, ácido y bestias (farmeo gratuito normal) y hace retirarse gusanos emergidos. No afecta bloques negros ni zonas azules. Sprite fBM.' },
+  { label: 'Gusanos de Arena (3.er Turbo Negro)', value: '2 máx · 10–15 mini-gusanos', note: 'Emergen desde superposiciones de zonas azules; estética azul-verdosa texturada fBM sin colores planos ni líneas sólidas.' },
   { label: 'Alineación Punta / Fogonazos', value: '600 × 600 · +8 px', note: 'content-box exacto, rotación sin transición y followPlayer en 7 armas.' },
   { label: 'Nave, Casco y Propulsión', value: 'Fuselaje + alas + cabina celeste', note: 'Degradé central de fuselaje, triángulos rectos planos laterales y cabina celeste; flotación ±0.68×0.76 px y audio prio 0 (0.725 → 1.09) con ducking ×0.22.' },
   { label: 'Progresión Cromática y Entropía', value: 'Ciclo #16213e ↔ #e94560', note: '0→32 azul inicial → rojo global; Turbo Negro descomprime y al terminar reinvierte a contractiva (solo regiones nuevas) devolviendo suelo y barra del rojo al azul inicial en 32 regiones.' },

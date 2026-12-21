@@ -584,7 +584,8 @@
                     recharging: false,
                     soundActive: false,
                     lastSparkAt: 0,
-                    isExoBase: true
+                    isExoBase: true,
+                    defenseLevel: Number.isFinite(Number(b.defenseLevel)) ? Math.max(0, Math.floor(Number(b.defenseLevel))) : 0
                 }))
             : [];
         gameState.homeBases = [gameState.homeBase, ...hydratedExtraBases];
@@ -687,6 +688,9 @@
                     }
                     if (typeof updateHomeBase === 'function') {
                         updateHomeBase(deltaTime);
+                    }
+                    if (typeof updateBaseDefenses === 'function') {
+                        updateBaseDefenses(deltaTime);
                     }
                     updateProjectiles();
                     updateEnemies(deltaTime);
@@ -1282,7 +1286,13 @@
             homeBase: gameState.homeBase ? { x: gameState.homeBase.x, y: gameState.homeBase.y } : null,
             extraBases: (typeof getAllActiveHomeBases === 'function' ? getAllActiveHomeBases() : [])
                 .filter((b) => b && b !== gameState.homeBase && Number.isFinite(b.x) && Number.isFinite(b.y))
-                .map((b) => ({ x: b.x, y: b.y })),
+                .map((b) => ({
+                    x: b.x,
+                    y: b.y,
+                    ...(Number.isFinite(Number(b.defenseLevel)) && Number(b.defenseLevel) > 0
+                        ? { defenseLevel: Math.floor(Number(b.defenseLevel)) }
+                        : {}),
+                })),
             spawn: {
                 x: Number(gameState.playerX ?? 900),
                 y: Number(gameState.playerY ?? 900),

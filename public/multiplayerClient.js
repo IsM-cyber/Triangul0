@@ -491,6 +491,7 @@
                                 msg.extraBases.forEach((b) => window.applyRemoteBaseCreated({
                                     x: b.x,
                                     y: b.y,
+                                    defenseLevel: b.defenseLevel,
                                     colorCycleDirection: msg.colorCycleDirection,
                                     colorCycleAnchorCount: msg.colorCycleAnchorCount,
                                 }));
@@ -969,6 +970,7 @@
                 type: 'base:create',
                 x: payload.x,
                 y: payload.y,
+                defenseLevel: Number.isFinite(Number(payload.defenseLevel)) ? Math.max(0, Math.floor(Number(payload.defenseLevel))) : 0,
                 colorCycleDirection: payload.colorCycleDirection,
                 colorCycleAnchorCount: payload.colorCycleAnchorCount,
             });
