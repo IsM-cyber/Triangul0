@@ -565,6 +565,99 @@
         return canvas;
     }
 
+    function buildEnergyShieldSprite() {
+        const size = 256;
+        const canvas = makeCanvas(size, size);
+        if (!canvas) return null;
+        const ctx = canvas.getContext('2d');
+        if (!ctx || typeof ctx.createImageData !== 'function') return null;
+        const img = ctx.createImageData(size, size);
+        const data = img.data;
+        const half = size * 0.5;
+        // Exact rim sits at r = 0.90 so draw diameter = shield.radius * (2 / 0.90) = shield.radius * 2.222
+        const rimR = 0.90;
+
+        for (let py = 0; py < size; py++) {
+            for (let px = 0; px < size; px++) {
+                const lx = (px - half) / half;
+                const ly = (py - half) / half;
+                const r = Math.hypot(lx, ly);
+                if (r > 1.0) continue;
+
+                const ang = Math.atan2(ly, lx);
+                const nMacro = fbm(lx * 3.6 + 5.1, ly * 3.6 + 3.4, 913.7, 4);
+                const nSwirl = fbm(Math.cos(ang) * 5.0 + r * 3.8, Math.sin(ang) * 5.0 - r * 3.2, 1024.3, 3);
+                const nFine = fbm(px * 0.08, py * 0.08, 1142.8, 3);
+
+                // Subtle organic hexagonal/cellular field lattice modulated by noise (never sharp geometric lines)
+                const gx = lx * 9.5 + (nMacro - 0.5) * 0.45;
+                const gy = ly * 9.5 + (nMacro - 0.5) * 0.45;
+                const cellA = Math.abs(Math.sin(gx * Math.PI));
+                const cellB = Math.abs(Math.sin((gx * 0.5 + gy * 0.866) * Math.PI));
+                const cellC = Math.abs(Math.sin((-gx * 0.5 + gy * 0.866) * Math.PI));
+                const latticeEdge = Math.min(cellA, Math.min(cellB, cellC));
+                const hexWeb = Math.exp(-Math.pow(latticeEdge / 0.095, 2)) * (0.28 + nFine * 0.42);
+
+                const localRim = rimR + (nSwirl - 0.5) * 0.032;
+                const dRim = r - localRim;
+                // Luminous turbulent perimeter membrane + soft inward atmospheric Fresnel glow
+                const rimCrest = dRim >= 0
+                    ? Math.exp(-Math.pow(dRim / 0.036, 2))
+                    : Math.exp(-Math.pow(dRim / 0.11, 2));
+                const fresnel = r < localRim ? Math.pow(r / localRim, 2.3) : 0;
+                const bodyMist = r < localRim ? (0.045 + fresnel * 0.18 + hexWeb * (0.14 + fresnel * 0.42)) * (0.72 + nMacro * 0.52) : 0;
+                const rimGlow = rimCrest * (0.62 + nSwirl * 0.48 + nFine * 0.22);
+
+                const alpha = Math.min(1, rimGlow * 0.92 + bodyMist);
+                if (alpha <= 0.012) continue;
+
+                const heat = Math.max(0, Math.min(1, Math.exp(-Math.pow(dRim / 0.025, 2)) * (0.75 + nFine * 0.35)));
+                const tint = nSwirl * 0.3;
+                const cr = 56 + heat * 185 + tint * 55;
+                const cg = 198 + heat * 56 + tint * 18;
+                const cb = 248 + heat * 7;
+
+                const idx = (py * size + px) * 4;
+                data[idx] = clampByte(cr);
+                data[idx + 1] = clampByte(cg);
+                data[idx + 2] = clampByte(cb);
+                data[idx + 3] = clampByte(alpha * 228);
+            }
+        }
+        ctx.putImageData(img, 0, 0);
+        return canvas;
+    }
+
+    function buildShieldRippleSprite() {
+        const size = 96;
+        const canvas = makeCanvas(size, size);
+        if (!canvas) return null;
+        const ctx = canvas.getContext('2d');
+        if (!ctx || typeof ctx.createImageData !== 'function') return null;
+        const img = ctx.createImageData(size, size);
+        const data = img.data;
+        const half = size * 0.5;
+        for (let py = 0; py < size; py++) {
+            for (let px = 0; px < size; px++) {
+                const lx = (px - half) / half;
+                const ly = (py - half) / half;
+                const r = Math.hypot(lx, ly);
+                if (r >= 1) continue;
+                const n = fbm(px * 0.14, py * 0.14, 1277.6, 3);
+                const core = Math.exp(-Math.pow(r / 0.36, 2)) * 0.85;
+                const arc = Math.exp(-Math.pow((r - 0.62) / 0.14, 2)) * 0.65;
+                const alpha = Math.min(1, (core + arc) * (0.62 + n * 0.65) * (1 - r));
+                const idx = (py * size + px) * 4;
+                data[idx] = clampByte(150 + core * 105);
+                data[idx + 1] = clampByte(232 + core * 23);
+                data[idx + 2] = 255;
+                data[idx + 3] = clampByte(alpha * 230);
+            }
+        }
+        ctx.putImageData(img, 0, 0);
+        return canvas;
+    }
+
     let _cache = null;
 
     function getBaseTurretSprites() {
@@ -581,6 +674,8 @@
             shadowSprite: buildShadowSprite(),
             shockwaveRing: buildShockwaveRingSprite(),
             shockwaveDust: buildShockwaveDustSprite(),
+            energyShield: buildEnergyShieldSprite(),
+            shieldRipple: buildShieldRippleSprite(),
         };
         return _cache;
     }
@@ -594,6 +689,8 @@
         buildShadowSprite,
         buildShockwaveRingSprite,
         buildShockwaveDustSprite,
+        buildEnergyShieldSprite,
+        buildShieldRippleSprite,
     };
 
     if (typeof module === 'object' && module.exports) {

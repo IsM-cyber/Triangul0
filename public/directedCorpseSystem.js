@@ -800,6 +800,7 @@ const DIRECTED_CORPSE_SYSTEM = {
             gameState.playerLives <= 0 ||
             corpse.skipDamage ||
             gameState.blackTurboActive ||
+            (typeof isPlayerProtectedByEnergyShield === 'function' && isPlayerProtectedByEnergyShield()) ||
             (gameState.spawnInvulnerableUntil && Date.now() < gameState.spawnInvulnerableUntil)
         ) return;
         
@@ -831,6 +832,7 @@ const DIRECTED_CORPSE_SYSTEM = {
             !gameState.gameActive ||
             gameState.playerLives <= 0 ||
             gameState.blackTurboActive ||
+            (typeof isPlayerProtectedByEnergyShield === 'function' && isPlayerProtectedByEnergyShield()) ||
             (gameState.spawnInvulnerableUntil && Date.now() < gameState.spawnInvulnerableUntil)
         ) return;
         gameState.playerLives -= damage;

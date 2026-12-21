@@ -131,21 +131,27 @@ test('index.html, homeBaseLogic, gameFunctions, and canvasRender wire base defen
     assert.ok(gf.includes('function updateBaseDefenses'));
     assert.ok(gf.includes('function fireBaseTurretWeapon'));
     assert.ok(gf.includes('function triggerBaseDeploymentShockwave'));
+    assert.ok(gf.includes('function updateBaseShockwavesAndShields'));
+    assert.ok(gf.includes('function isPlayerProtectedByEnergyShield'));
     assert.ok(cr.includes('_drawBaseDefenseTurrets'));
     assert.ok(cr.includes('drawBaseShockwaves'));
+    assert.ok(cr.includes('drawBaseEnergyShields'));
     assert.ok(hb.includes('defenseLevel: safeDefenseLevel'));
 });
 
-test('base deployment shockwave spares only black blocks and blue slow zones and uses 300px radius', () => {
+test('base deployment shockwave spares only black blocks and blue slow zones and uses 300px progressive sweep', () => {
     const {
         BASE_SHOCKWAVE_SPEC,
         shouldShockwaveDestroyObstacle,
         isPointInShockwave,
         isRectInShockwave,
         createBaseShockwaveState,
+        getShockwaveProgress,
     } = baseDefenseLogic;
 
     assert.equal(BASE_SHOCKWAVE_SPEC.radius, 300);
+    assert.ok(BASE_SHOCKWAVE_SPEC.maxObstaclesPerTick >= 1 && BASE_SHOCKWAVE_SPEC.maxObstaclesPerTick <= 8);
+    assert.ok(BASE_SHOCKWAVE_SPEC.maxEnemiesPerTick >= 1 && BASE_SHOCKWAVE_SPEC.maxEnemiesPerTick <= 6);
     assert.equal(shouldShockwaveDestroyObstacle(null), false);
     assert.equal(shouldShockwaveDestroyObstacle({ isBlack: true, isDestructible: true }), false);
     assert.equal(shouldShockwaveDestroyObstacle({ isSlow: true, isDestructible: true }), false);
@@ -164,6 +170,44 @@ test('base deployment shockwave spares only black blocks and blue slow zones and
     assert.equal(sw.x, 900);
     assert.equal(sw.y, 900);
     assert.equal(sw.radius, 300);
-    assert.equal(sw.startedAt, 5000);
-    assert.ok(sw.durationMs >= 400);
+    assert.equal(sw.elapsedMs, 0);
+    assert.ok(sw.durationMs >= 900);
+
+    sw.elapsedMs = sw.durationMs * 0.5;
+    const mid = getShockwaveProgress(sw);
+    assert.ok(mid.curR > 150 && mid.curR < 300);
+    sw.elapsedMs = sw.durationMs * 2;
+    const end = getShockwaveProgress(sw);
+    assert.equal(end.p, 1);
+    assert.equal(end.curR, 300);
+});
+
+test('base energy shield protects 200px radius for 20s and pushes enemies cleanly outside', () => {
+    const {
+        BASE_ENERGY_SHIELD_SPEC,
+        createBaseEnergyShieldState,
+        isPointInsideEnergyShield,
+        isPointProtectedByAnyShield,
+        pushPointOutsideEnergyShield,
+    } = baseDefenseLogic;
+
+    assert.equal(BASE_ENERGY_SHIELD_SPEC.radius, 200);
+    assert.equal(BASE_ENERGY_SHIELD_SPEC.durationMs, 20000);
+
+    const shield = createBaseEnergyShieldState(900, 900);
+    assert.equal(shield.radius, 200);
+    assert.equal(shield.durationMs, 20000);
+    assert.equal(isPointInsideEnergyShield(950, 900, shield), true);
+    assert.equal(isPointInsideEnergyShield(1105, 900, shield), false);
+    assert.equal(isPointProtectedByAnyShield(900, 900, [shield]), true);
+
+    const pushed = pushPointOutsideEnergyShield(960, 900, shield, 10);
+    assert.equal(pushed.pushed, true);
+    assert.ok(Math.hypot(pushed.x - 900, pushed.y - 900) >= 210);
+
+    const untouched = pushPointOutsideEnergyShield(1250, 900, shield, 10);
+    assert.equal(untouched.pushed, false);
+
+    shield.elapsedMs = 20001;
+    assert.equal(isPointProtectedByAnyShield(900, 900, [shield]), false);
 });

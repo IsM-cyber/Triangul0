@@ -168,8 +168,16 @@
 
     const BASE_SHOCKWAVE_SPEC = Object.freeze({
         radius: 300,
-        durationMs: 1020,
+        durationMs: 1150,
         lethalDamage: 9999,
+        maxObstaclesPerTick: 5,
+        maxEnemiesPerTick: 3,
+    });
+
+    const BASE_ENERGY_SHIELD_SPEC = Object.freeze({
+        radius: 200,
+        durationMs: 20000,
+        warnMs: 3500,
     });
 
     function normalizeDefenseLevel(rawLevel) {
@@ -458,14 +466,100 @@
             y: Number.isFinite(y) ? y : 900,
             radius: Number.isFinite(radius) && radius > 0 ? radius : BASE_SHOCKWAVE_SPEC.radius,
             startedAt: Number.isFinite(nowMs) ? nowMs : Date.now(),
+            elapsedMs: 0,
+            currentRadius: 0,
             durationMs: BASE_SHOCKWAVE_SPEC.durationMs,
             seed: Math.random() * 1000,
+            pendingObstacles: null,
+            pendingEnemies: null,
+            pendingAcidSpitsCleared: false,
+            fromRemote: false,
+        };
+    }
+
+    function getShockwaveProgress(sw) {
+        if (!sw) return { p: 1, ease: 1, curR: 0 };
+        const durationMs = Number.isFinite(sw.durationMs) && sw.durationMs > 0 ? sw.durationMs : BASE_SHOCKWAVE_SPEC.durationMs;
+        const maxR = Number.isFinite(sw.radius) && sw.radius > 0 ? sw.radius : BASE_SHOCKWAVE_SPEC.radius;
+        const elapsedMs = Number.isFinite(sw.elapsedMs) ? Math.max(0, sw.elapsedMs) : 0;
+        const p = Math.min(1, elapsedMs / durationMs);
+        const ease = 1 - Math.pow(1 - p, 2.2);
+        return { p, ease, curR: Math.max(0, maxR * ease) };
+    }
+
+    function createBaseEnergyShieldState(
+        x,
+        y,
+        radius = BASE_ENERGY_SHIELD_SPEC.radius,
+        durationMs = BASE_ENERGY_SHIELD_SPEC.durationMs
+    ) {
+        return {
+            x: Number.isFinite(x) ? x : 900,
+            y: Number.isFinite(y) ? y : 900,
+            radius: Number.isFinite(radius) && radius > 0 ? radius : BASE_ENERGY_SHIELD_SPEC.radius,
+            elapsedMs: 0,
+            durationMs: Number.isFinite(durationMs) && durationMs > 0 ? durationMs : BASE_ENERGY_SHIELD_SPEC.durationMs,
+            seed: Math.random() * 1000,
+            ripples: [],
+        };
+    }
+
+    function isPointInsideEnergyShield(px, py, shield, entityRadius = 0) {
+        if (!shield || !Number.isFinite(px) || !Number.isFinite(py)) return false;
+        const r = (Number.isFinite(shield.radius) && shield.radius > 0 ? shield.radius : BASE_ENERGY_SHIELD_SPEC.radius)
+            + (Number.isFinite(entityRadius) && entityRadius > 0 ? entityRadius : 0);
+        const dx = px - shield.x;
+        const dy = py - shield.y;
+        return dx * dx + dy * dy < r * r;
+    }
+
+    function isPointProtectedByAnyShield(px, py, shields, entityRadius = 0) {
+        if (!Array.isArray(shields) || shields.length === 0) return false;
+        for (let i = 0; i < shields.length; i++) {
+            const s = shields[i];
+            if (!s || (Number.isFinite(s.elapsedMs) && Number.isFinite(s.durationMs) && s.elapsedMs >= s.durationMs)) continue;
+            if (isPointInsideEnergyShield(px, py, s, entityRadius)) return true;
+        }
+        return false;
+    }
+
+    function pushPointOutsideEnergyShield(px, py, shield, entityRadius = 0) {
+        if (!shield || !Number.isFinite(px) || !Number.isFinite(py)) {
+            return { pushed: false, x: px, y: py, nx: 1, ny: 0 };
+        }
+        const safeR = (Number.isFinite(shield.radius) && shield.radius > 0 ? shield.radius : BASE_ENERGY_SHIELD_SPEC.radius)
+            + (Number.isFinite(entityRadius) && entityRadius > 0 ? entityRadius : 0)
+            + 1.5;
+        let dx = px - shield.x;
+        let dy = py - shield.y;
+        const distSq = dx * dx + dy * dy;
+        if (distSq >= safeR * safeR) {
+            return { pushed: false, x: px, y: py, nx: 1, ny: 0 };
+        }
+        const dist = Math.sqrt(distSq);
+        let nx = 1;
+        let ny = 0;
+        if (dist > 0.001) {
+            nx = dx / dist;
+            ny = dy / dist;
+        } else {
+            const fallbackAng = Math.random() * Math.PI * 2;
+            nx = Math.cos(fallbackAng);
+            ny = Math.sin(fallbackAng);
+        }
+        return {
+            pushed: true,
+            x: shield.x + nx * safeR,
+            y: shield.y + ny * safeR,
+            nx,
+            ny,
         };
     }
 
     return {
         BASE_DEFENSE_SPEC,
         BASE_SHOCKWAVE_SPEC,
+        BASE_ENERGY_SHIELD_SPEC,
         TURRET_WEAPON_SPECS,
         normalizeDefenseLevel,
         getBaseDefenseWeapons,
@@ -484,5 +578,10 @@
         isPointInShockwave,
         isRectInShockwave,
         createBaseShockwaveState,
+        getShockwaveProgress,
+        createBaseEnergyShieldState,
+        isPointInsideEnergyShield,
+        isPointProtectedByAnyShield,
+        pushPointOutsideEnergyShield,
     };
 });

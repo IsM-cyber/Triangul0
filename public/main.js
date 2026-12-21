@@ -692,6 +692,9 @@
                     if (typeof updateBaseDefenses === 'function') {
                         updateBaseDefenses(deltaTime);
                     }
+                    if (typeof updateBaseShockwavesAndShields === 'function') {
+                        updateBaseShockwavesAndShields(deltaTime);
+                    }
                     updateProjectiles();
                     updateEnemies(deltaTime);
                     if (typeof updateAcidSpits === 'function') {

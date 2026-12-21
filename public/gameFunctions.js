@@ -538,143 +538,158 @@ function updateBaseDefenses(deltaTime) {
     }
 }
 
+function isPlayerProtectedByEnergyShield() {
+    if (!gameState || typeof BASE_DEFENSE_LOGIC === 'undefined' || !BASE_DEFENSE_LOGIC) return false;
+    if (!Array.isArray(gameState.baseEnergyShields) || gameState.baseEnergyShields.length === 0) return false;
+    return BASE_DEFENSE_LOGIC.isPointProtectedByAnyShield(gameState.playerX, gameState.playerY, gameState.baseEnergyShields, 0);
+}
+
+function addEnergyShieldRipple(shield, hitX, hitY) {
+    if (!shield || !Number.isFinite(hitX) || !Number.isFinite(hitY)) return;
+    if (!Array.isArray(shield.ripples)) shield.ripples = [];
+    if (shield.ripples.length >= 10) shield.ripples.shift();
+    shield.ripples.push({
+        x: hitX,
+        y: hitY,
+        elapsedMs: 0,
+        durationMs: 420,
+    });
+}
+
+function enforceEnergyShieldsOnEnemies(enemies) {
+    if (!Array.isArray(enemies) || enemies.length === 0) return;
+    if (!Array.isArray(gameState.baseEnergyShields) || gameState.baseEnergyShields.length === 0) return;
+    if (typeof BASE_DEFENSE_LOGIC === 'undefined' || !BASE_DEFENSE_LOGIC) return;
+
+    const shields = gameState.baseEnergyShields;
+    for (let s = 0; s < shields.length; s++) {
+        const shield = shields[s];
+        if (!shield || shield.elapsedMs >= shield.durationMs) continue;
+        for (let i = 0; i < enemies.length; i++) {
+            const e = enemies[i];
+            if (!e || e.deadClass || e.active === false) continue;
+            const er = BASE_DEFENSE_LOGIC.getEnemyTargetRadius(e);
+            const res = BASE_DEFENSE_LOGIC.pushPointOutsideEnergyShield(e.x, e.y, shield, er);
+            if (res.pushed) {
+                e.x = res.x;
+                e.y = res.y;
+                if (Number.isFinite(e.vx)) {
+                    const vn = e.vx * res.nx + (e.vy || 0) * res.ny;
+                    if (vn < 0) {
+                        e.vx -= res.nx * vn * 1.35;
+                        e.vy = (e.vy || 0) - res.ny * vn * 1.35;
+                    }
+                }
+                const nowMs = Date.now();
+                if (!e._lastShieldRippleAt || nowMs - e._lastShieldRippleAt > 240) {
+                    e._lastShieldRippleAt = nowMs;
+                    addEnergyShieldRipple(shield, shield.x + res.nx * shield.radius, shield.y + res.ny * shield.radius);
+                }
+            }
+        }
+    }
+}
+
 function triggerBaseDeploymentShockwave(anchorX, anchorY, options = {}) {
     if (!gameState || typeof BASE_DEFENSE_LOGIC === 'undefined' || !BASE_DEFENSE_LOGIC) return null;
     const cx = Number.isFinite(anchorX) ? anchorX : gameState.playerX;
     const cy = Number.isFinite(anchorY) ? anchorY : gameState.playerY;
-    const spec = BASE_DEFENSE_LOGIC.BASE_SHOCKWAVE_SPEC || { radius: 300, durationMs: 1020, lethalDamage: 9999 };
+    const spec = BASE_DEFENSE_LOGIC.BASE_SHOCKWAVE_SPEC || { radius: 300, durationMs: 1150, lethalDamage: 9999, maxObstaclesPerTick: 5, maxEnemiesPerTick: 3 };
+    const shieldSpec = BASE_DEFENSE_LOGIC.BASE_ENERGY_SHIELD_SPEC || { radius: 200, durationMs: 20000 };
     const radius = spec.radius || 300;
-    const lethalDamage = spec.lethalDamage || 9999;
     const fromRemote = Boolean(options && options.fromRemote);
     const now = Date.now();
 
-    // 1. Register visual procedural shockwave ring (purely transient, never saved)
-    if (!Array.isArray(gameState.baseShockwaves)) {
-        gameState.baseShockwaves = [];
-    }
-    const wave = BASE_DEFENSE_LOGIC.createBaseShockwaveState(cx, cy, radius, now);
-    gameState.baseShockwaves.push(wave);
-
-    // 2. Clear destructible obstacles/bricks ONLY — strictly spare black blocks (isBlack) and blue slow zones (isSlow)
+    // 1. Pre-collect destructible obstacles sorted by distance (NO heavy destruction in frame 0 -> zero freeze!)
     const rawCandidates = (typeof obstacleGrid !== 'undefined' && obstacleGrid && typeof obstacleGrid.getNearbyObstacles === 'function')
         ? obstacleGrid.getNearbyObstacles(cx, cy, radius + 60)
         : (gameState.obstacles || []);
     const seenObs = new Set();
-    const doomedObs = [];
+    const pendingObstacles = [];
     for (let i = 0; i < rawCandidates.length; i++) {
         const obs = rawCandidates[i];
         if (!obs || seenObs.has(obs)) continue;
         seenObs.add(obs);
         if (!BASE_DEFENSE_LOGIC.shouldShockwaveDestroyObstacle(obs)) continue;
         if (!BASE_DEFENSE_LOGIC.isRectInShockwave(obs, cx, cy, radius)) continue;
-        doomedObs.push(obs);
+        const left = Number.isFinite(obs.left) ? obs.left : (obs.x - (obs.width || 0) * 0.5);
+        const right = Number.isFinite(obs.right) ? obs.right : (obs.x + (obs.width || 0) * 0.5);
+        const top = Number.isFinite(obs.top) ? obs.top : (obs.y - (obs.height || 0) * 0.5);
+        const bottom = Number.isFinite(obs.bottom) ? obs.bottom : (obs.y + (obs.height || 0) * 0.5);
+        const clX = Math.max(left, Math.min(cx, right));
+        const clY = Math.max(top, Math.min(cy, bottom));
+        pendingObstacles.push({
+            obs,
+            dist: Math.hypot(clX - cx, clY - cy),
+        });
     }
-    for (let i = 0; i < doomedObs.length; i++) {
-        tryDestroyObstacle(doomedObs[i], -1, true);
-    }
+    pendingObstacles.sort((a, b) => a.dist - b.dist);
 
-    // 3. Clear acid spits & acid pools inside the blast radius
-    if (Array.isArray(gameState.acidSpits) && gameState.acidSpits.length > 0) {
-        for (let i = gameState.acidSpits.length - 1; i >= 0; i--) {
-            const spit = gameState.acidSpits[i];
-            if (!spit) continue;
-            const er = Number.isFinite(spit.radius) ? spit.radius : 5;
-            if (BASE_DEFENSE_LOGIC.isPointInShockwave(spit.x, spit.y, cx, cy, radius, er)) {
-                if (spit.element && spit.element.parentNode) spit.element.remove();
-                gameState.acidSpits.splice(i, 1);
+    // 2. Pre-collect enemies inside blast radius sorted by distance (killed progressively as wave front reaches them!)
+    const pendingEnemies = [];
+    if (!fromRemote && Array.isArray(gameState.enemies) && gameState.enemies.length > 0) {
+        for (let i = 0; i < gameState.enemies.length; i++) {
+            const e = gameState.enemies[i];
+            if (!e || e.deadClass || e.active === false) continue;
+            const er = BASE_DEFENSE_LOGIC.getEnemyTargetRadius(e);
+            if (BASE_DEFENSE_LOGIC.isPointInShockwave(e.x, e.y, cx, cy, radius, er)) {
+                pendingEnemies.push({
+                    enemy: e,
+                    dist: Math.max(0, Math.hypot(e.x - cx, e.y - cy) - er),
+                });
             }
         }
-    }
-    if (Array.isArray(gameState.acidPools) && gameState.acidPools.length > 0) {
-        for (let i = gameState.acidPools.length - 1; i >= 0; i--) {
-            const pool = gameState.acidPools[i];
-            if (!pool) continue;
-            const er = Number.isFinite(pool.radius) ? pool.radius : 22;
-            if (BASE_DEFENSE_LOGIC.isPointInShockwave(pool.x, pool.y, cx, cy, radius, er)) {
-                if (pool.element && pool.element.parentNode) pool.element.remove();
-                gameState.acidPools.splice(i, 1);
-            }
-        }
+        pendingEnemies.sort((a, b) => a.dist - b.dist);
     }
 
-    let killedEnemies = 0;
-    let retreatedWorms = 0;
+    // 3. Register progressive shockwave state (elapsedMs advances via clamped dt so slow PCs always see it!)
+    if (!Array.isArray(gameState.baseShockwaves)) {
+        gameState.baseShockwaves = [];
+    }
+    const wave = BASE_DEFENSE_LOGIC.createBaseShockwaveState(cx, cy, radius, now);
+    wave.pendingObstacles = pendingObstacles;
+    wave.pendingEnemies = pendingEnemies;
+    wave.fromRemote = fromRemote;
+    gameState.baseShockwaves.push(wave);
 
-    // 4. Grant normal free farm on beasts & retreat emerged Dune worms (skip reward mutations on remote co-op echo)
-    if (!fromRemote) {
-        const doomedEnemies = [];
-        if (Array.isArray(gameState.enemies) && gameState.enemies.length > 0) {
-            for (let i = 0; i < gameState.enemies.length; i++) {
-                const e = gameState.enemies[i];
-                if (!e || e.deadClass || e.active === false) continue;
-                const er = BASE_DEFENSE_LOGIC.getEnemyTargetRadius(e);
-                if (BASE_DEFENSE_LOGIC.isPointInShockwave(e.x, e.y, cx, cy, radius, er)) {
-                    doomedEnemies.push(e);
-                }
-            }
-        }
-        for (let i = 0; i < doomedEnemies.length; i++) {
-            const e = doomedEnemies[i];
-            if (!e || e.deadClass) continue;
-            const angle = Math.atan2(e.y - cy, e.x - cx);
-            const died = handleEnemyHit(e, lethalDamage, angle);
-            if (died) {
-                killedEnemies++;
-                const idx = gameState.enemies.indexOf(e);
-                if (idx >= 0) {
-                    gameState.enemies.splice(idx, 1);
-                    gameState.currentEnemyCount = Math.max(0, gameState.currentEnemyCount - 1);
-                }
-            }
-        }
-
-        if (Array.isArray(gameState.duneWorms) && gameState.duneWorms.length > 0 && typeof DUNE_WORM_LOGIC !== 'undefined') {
-            let scoreAdded = false;
-            for (let w = 0; w < gameState.duneWorms.length; w++) {
-                const worm = gameState.duneWorms[w];
-                if (!worm || worm.forcedRetreatAt) continue;
-                const chain = DUNE_WORM_LOGIC.computeWormSegmentChain(worm, now);
-                if (!chain || !chain.state || chain.state.emergence < 0.25 || !Array.isArray(chain.segments)) continue;
-                let hitSegment = false;
-                for (let s = 0; s < chain.segments.length; s++) {
-                    const seg = chain.segments[s];
-                    if (!seg) continue;
-                    const sr = Number.isFinite(seg.radius) ? seg.radius : 28;
-                    if (BASE_DEFENSE_LOGIC.isPointInShockwave(seg.x, seg.y, cx, cy, radius, sr)) {
-                        hitSegment = true;
-                        break;
-                    }
-                }
-                if (hitSegment) {
-                    worm.forcedRetreatAt = now;
-                    worm.forcedRetreatEmergence = chain.state.emergence;
-                    gameState.score += DUNE_WORM_LOGIC.DUNE_WORM_SPEC.retreatScoreBonus;
-                    retreatedWorms++;
-                    scoreAdded = true;
-                }
-            }
-            if (scoreAdded && typeof updateScoreDisplay === 'function') {
-                updateScoreDisplay();
-            }
+    // 4. Activate immediate 200 px / 20 s protective energy shield around the new base
+    if (!Array.isArray(gameState.baseEnergyShields)) {
+        gameState.baseEnergyShields = [];
+    }
+    // Avoid duplicate stacked shield at the exact same anchor
+    let existingShield = null;
+    for (let s = 0; s < gameState.baseEnergyShields.length; s++) {
+        const sh = gameState.baseEnergyShields[s];
+        if (sh && ((sh.x - cx) ** 2 + (sh.y - cy) ** 2) < 144) {
+            existingShield = sh;
+            break;
         }
     }
+    if (existingShield) {
+        existingShield.elapsedMs = 0;
+        existingShield.durationMs = shieldSpec.durationMs || 20000;
+        existingShield.radius = shieldSpec.radius || 200;
+    } else {
+        gameState.baseEnergyShields.push(
+            BASE_DEFENSE_LOGIC.createBaseEnergyShieldState(cx, cy, shieldSpec.radius || 200, shieldSpec.durationMs || 20000)
+        );
+    }
 
-    // 5. Outward irregular ember droplets (avoid uniform polka-dot circle rings)
+    // 5. Lightweight ignition flick (very cheap even on old hardware)
     if (typeof USE_CANVAS_RENDER !== 'undefined' && USE_CANVAS_RENDER && window.CANVAS_RENDER && typeof CANVAS_RENDER.spawnParticle === 'function') {
-        const sparkColors = ['#e0f2fe', '#7dd3fc', '#bae6fd', '#fca5a5'];
-        for (let i = 0; i < 16; i++) {
-            const ang = Math.random() * Math.PI * 2;
-            const spd = 115 + Math.random() * 210;
-            const dist = 8 + Math.random() * 26;
+        const sparkColors = ['#e0f2fe', '#7dd3fc', '#bae6fd'];
+        for (let i = 0; i < 8; i++) {
+            const ang = (i / 8) * Math.PI * 2 + Math.random() * 0.4;
+            const spd = 95 + Math.random() * 140;
             CANVAS_RENDER.spawnParticle({
-                x: cx + Math.cos(ang) * dist,
-                y: cy + Math.sin(ang) * dist,
+                x: cx + Math.cos(ang) * 8,
+                y: cy + Math.sin(ang) * 8,
                 vx: Math.cos(ang) * spd,
                 vy: Math.sin(ang) * spd,
-                life: 0.28 + Math.random() * 0.28,
-                size: 1.0 + Math.random() * 1.4,
+                life: 0.25 + Math.random() * 0.18,
+                size: 1.0 + Math.random() * 1.1,
                 color: sparkColors[i % sparkColors.length],
-                drag: 0.87,
+                drag: 0.86,
                 shape: 'droplet',
                 alphaDecay: 0.92,
             });
@@ -685,10 +700,173 @@ function triggerBaseDeploymentShockwave(anchorX, anchorY, options = {}) {
         x: cx,
         y: cy,
         radius,
-        destroyedObstacles: doomedObs.length,
-        killedEnemies,
-        retreatedWorms,
+        queuedObstacles: pendingObstacles.length,
+        queuedEnemies: pendingEnemies.length,
+        shieldRadius: shieldSpec.radius || 200,
+        shieldDurationMs: shieldSpec.durationMs || 20000,
     };
+}
+
+function updateBaseShockwavesAndShields(deltaTime) {
+    if (!gameState || typeof BASE_DEFENSE_LOGIC === 'undefined' || !BASE_DEFENSE_LOGIC) return;
+    // Clamp dt to 50ms so even a heavy frame hitch on an old PC NEVER skips the shockwave animation
+    const dt = Number.isFinite(deltaTime) && deltaTime > 0 ? Math.min(0.05, deltaTime) : 0.016;
+    const dtMs = dt * 1000;
+    const spec = BASE_DEFENSE_LOGIC.BASE_SHOCKWAVE_SPEC || { radius: 300, durationMs: 1150, lethalDamage: 9999, maxObstaclesPerTick: 5, maxEnemiesPerTick: 3 };
+    const lethalDamage = spec.lethalDamage || 9999;
+    const maxObsPerTick = spec.maxObstaclesPerTick || 5;
+    const maxEnemiesPerTick = spec.maxEnemiesPerTick || 3;
+    const now = Date.now();
+
+    // --- 1. Progressive shockwave sweep ---
+    if (Array.isArray(gameState.baseShockwaves) && gameState.baseShockwaves.length > 0) {
+        const waves = gameState.baseShockwaves;
+        for (let w = waves.length - 1; w >= 0; w--) {
+            const sw = waves[w];
+            if (!sw || !Number.isFinite(sw.x) || !Number.isFinite(sw.y)) {
+                waves.splice(w, 1);
+                continue;
+            }
+            sw.elapsedMs = (Number.isFinite(sw.elapsedMs) ? sw.elapsedMs : 0) + dtMs;
+            const prog = BASE_DEFENSE_LOGIC.getShockwaveProgress(sw);
+            const curR = prog.curR;
+            sw.currentRadius = curR;
+
+            // Destroy destructible obstacles touched by the expanding front (capped per frame -> zero lag!)
+            if (Array.isArray(sw.pendingObstacles) && sw.pendingObstacles.length > 0) {
+                let destroyedThisTick = 0;
+                while (
+                    sw.pendingObstacles.length > 0 &&
+                    sw.pendingObstacles[0].dist <= curR + 10 &&
+                    destroyedThisTick < maxObsPerTick
+                ) {
+                    const entry = sw.pendingObstacles.shift();
+                    if (entry && entry.obs && BASE_DEFENSE_LOGIC.shouldShockwaveDestroyObstacle(entry.obs)) {
+                        tryDestroyObstacle(entry.obs, -1, true);
+                        destroyedThisTick++;
+                    }
+                }
+            }
+
+            // Clear acid spits & pools touched by the expanding front (cheap)
+            if (Array.isArray(gameState.acidSpits) && gameState.acidSpits.length > 0) {
+                for (let i = gameState.acidSpits.length - 1; i >= 0; i--) {
+                    const spit = gameState.acidSpits[i];
+                    if (!spit) continue;
+                    if (BASE_DEFENSE_LOGIC.isPointInShockwave(spit.x, spit.y, sw.x, sw.y, curR, spit.radius || 5)) {
+                        if (spit.element && spit.element.parentNode) spit.element.remove();
+                        gameState.acidSpits.splice(i, 1);
+                    }
+                }
+            }
+            if (Array.isArray(gameState.acidPools) && gameState.acidPools.length > 0) {
+                for (let i = gameState.acidPools.length - 1; i >= 0; i--) {
+                    const pool = gameState.acidPools[i];
+                    if (!pool) continue;
+                    if (BASE_DEFENSE_LOGIC.isPointInShockwave(pool.x, pool.y, sw.x, sw.y, curR, pool.radius || 22)) {
+                        if (pool.element && pool.element.parentNode) pool.element.remove();
+                        gameState.acidPools.splice(i, 1);
+                    }
+                }
+            }
+
+            // Kill queued enemies touched by the expanding front (capped per frame -> free farm with zero freeze!)
+            if (!sw.fromRemote && Array.isArray(sw.pendingEnemies) && sw.pendingEnemies.length > 0) {
+                let killedThisTick = 0;
+                while (
+                    sw.pendingEnemies.length > 0 &&
+                    sw.pendingEnemies[0].dist <= curR + 8 &&
+                    killedThisTick < maxEnemiesPerTick
+                ) {
+                    const entry = sw.pendingEnemies.shift();
+                    const e = entry && entry.enemy;
+                    if (!e || e.deadClass || e.active === false) continue;
+                    const idxCheck = gameState.enemies.indexOf(e);
+                    if (idxCheck < 0) continue;
+                    const angle = Math.atan2(e.y - sw.y, e.x - sw.x);
+                    const died = handleEnemyHit(e, lethalDamage, angle);
+                    if (died) {
+                        const idx = gameState.enemies.indexOf(e);
+                        if (idx >= 0) {
+                            gameState.enemies.splice(idx, 1);
+                            gameState.currentEnemyCount = Math.max(0, gameState.currentEnemyCount - 1);
+                        }
+                    }
+                    killedThisTick++;
+                }
+            }
+
+            // Retreat emerged Dune worms touched by the advancing front
+            if (!sw.fromRemote && Array.isArray(gameState.duneWorms) && gameState.duneWorms.length > 0 && typeof DUNE_WORM_LOGIC !== 'undefined') {
+                let scoreAdded = false;
+                for (let dw = 0; dw < gameState.duneWorms.length; dw++) {
+                    const worm = gameState.duneWorms[dw];
+                    if (!worm || worm.forcedRetreatAt) continue;
+                    const chain = DUNE_WORM_LOGIC.computeWormSegmentChain(worm, now);
+                    if (!chain || !chain.state || chain.state.emergence < 0.25 || !Array.isArray(chain.segments)) continue;
+                    let hitSegment = false;
+                    for (let s = 0; s < chain.segments.length; s++) {
+                        const seg = chain.segments[s];
+                        if (!seg) continue;
+                        if (BASE_DEFENSE_LOGIC.isPointInShockwave(seg.x, seg.y, sw.x, sw.y, curR, seg.radius || 28)) {
+                            hitSegment = true;
+                            break;
+                        }
+                    }
+                    if (hitSegment) {
+                        worm.forcedRetreatAt = now;
+                        worm.forcedRetreatEmergence = chain.state.emergence;
+                        gameState.score += DUNE_WORM_LOGIC.DUNE_WORM_SPEC.retreatScoreBonus;
+                        scoreAdded = true;
+                    }
+                }
+                if (scoreAdded && typeof updateScoreDisplay === 'function') {
+                    updateScoreDisplay();
+                }
+            }
+
+            const obsDone = !Array.isArray(sw.pendingObstacles) || sw.pendingObstacles.length === 0;
+            const enemiesDone = !Array.isArray(sw.pendingEnemies) || sw.pendingEnemies.length === 0;
+            if (sw.elapsedMs >= sw.durationMs && obsDone && enemiesDone) {
+                waves.splice(w, 1);
+            }
+        }
+    }
+
+    // --- 2. Active 200 px / 20 s energy shields ---
+    if (Array.isArray(gameState.baseEnergyShields) && gameState.baseEnergyShields.length > 0) {
+        const shields = gameState.baseEnergyShields;
+        for (let i = shields.length - 1; i >= 0; i--) {
+            const shield = shields[i];
+            if (!shield || !Number.isFinite(shield.x) || !Number.isFinite(shield.y)) {
+                shields.splice(i, 1);
+                continue;
+            }
+            shield.elapsedMs = (Number.isFinite(shield.elapsedMs) ? shield.elapsedMs : 0) + dtMs;
+            if (Array.isArray(shield.ripples)) {
+                for (let r = shield.ripples.length - 1; r >= 0; r--) {
+                    shield.ripples[r].elapsedMs += dtMs;
+                    if (shield.ripples[r].elapsedMs >= shield.ripples[r].durationMs) {
+                        shield.ripples.splice(r, 1);
+                    }
+                }
+            }
+            if (shield.elapsedMs >= shield.durationMs) {
+                shields.splice(i, 1);
+                continue;
+            }
+            // Continuously scrub any acid pool that somehow appeared inside the shield perimeter
+            if (Array.isArray(gameState.acidPools) && gameState.acidPools.length > 0) {
+                for (let p = gameState.acidPools.length - 1; p >= 0; p--) {
+                    const pool = gameState.acidPools[p];
+                    if (pool && BASE_DEFENSE_LOGIC.isPointInsideEnergyShield(pool.x, pool.y, shield, pool.radius || 22)) {
+                        if (pool.element && pool.element.parentNode) pool.element.remove();
+                        gameState.acidPools.splice(p, 1);
+                    }
+                }
+            }
+        }
+    }
 }
 
 let _lastTurboPct = -1;
@@ -1771,18 +1949,25 @@ function createEnemy(type = 'orange', x = null, y = null, options = {}) {
         const region = getRegionFromWorldCoords(gameState.playerX, gameState.playerY);
         let attempts = 0;
         const maxAttempts = 60;
-        // Ensure enemy doesn't spawn on top of player
+        // Ensure enemy doesn't spawn on top of player or inside an active energy shield
+        const activeShields = Array.isArray(gameState.baseEnergyShields) ? gameState.baseEnergyShields : [];
         do {
             enemyX = region.x * REGION_WIDTH + rng() * (REGION_WIDTH - 40) + 20;
             enemyY = region.y * REGION_HEIGHT + rng() * (REGION_HEIGHT - 40) + 20;
             attempts++;
             const distanceToPlayer = Math.sqrt((enemyX - gameState.playerX)**2 + (enemyY - gameState.playerY)**2);
-            if (distanceToPlayer >= 160) break;
+            const insideShield = (typeof BASE_DEFENSE_LOGIC !== 'undefined' && activeShields.length > 0)
+                ? BASE_DEFENSE_LOGIC.isPointProtectedByAnyShield(enemyX, enemyY, activeShields, radius + 14)
+                : false;
+            if (distanceToPlayer >= 160 && !insideShield) break;
         } while (attempts < maxAttempts);
-        if (Math.hypot(enemyX - gameState.playerX, enemyY - gameState.playerY) < 160) {
+        if (Math.hypot(enemyX - gameState.playerX, enemyY - gameState.playerY) < 160 ||
+            ((typeof BASE_DEFENSE_LOGIC !== 'undefined' && activeShields.length > 0) &&
+             BASE_DEFENSE_LOGIC.isPointProtectedByAnyShield(enemyX, enemyY, activeShields, radius + 14))) {
             const angle = rng() * Math.PI * 2;
-            enemyX = gameState.playerX + Math.cos(angle) * 240;
-            enemyY = gameState.playerY + Math.sin(angle) * 240;
+            const spawnDist = activeShields.length > 0 ? 290 : 240;
+            enemyX = gameState.playerX + Math.cos(angle) * spawnDist;
+            enemyY = gameState.playerY + Math.sin(angle) * spawnDist;
         }
     }
     
@@ -4796,9 +4981,11 @@ function updateVioletAuraAndEffects(activeEnemies) {
         }
     }
 
-    gameState.isInVioletAura = playerInsideAny;
+    const shieldProtected = isPlayerProtectedByEnergyShield();
+    gameState.isInVioletAura = shieldProtected ? false : playerInsideAny;
 
     const invulnerable = Boolean(
+        shieldProtected ||
         gameState.blackTurboActive ||
         (gameState.spawnInvulnerableUntil && now < gameState.spawnInvulnerableUntil)
     );
@@ -4976,6 +5163,11 @@ function showAcidDamageIndicator(x, y, damage) {
 
 function spawnAcidPool(x, y, corrosionRadius) {
     if (!Array.isArray(gameState.acidPools)) gameState.acidPools = [];
+    if (typeof BASE_DEFENSE_LOGIC !== 'undefined' && Array.isArray(gameState.baseEnergyShields) && gameState.baseEnergyShields.length > 0) {
+        if (BASE_DEFENSE_LOGIC.isPointProtectedByAnyShield(x, y, gameState.baseEnergyShields, 14)) {
+            return;
+        }
+    }
     const acidCfg = (typeof BLUE_BEAST_LOGIC !== 'undefined' && BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC)
         ? BLUE_BEAST_LOGIC.BLUE_BEAST_SPEC.acid
         : { poolDurationMs: 3200, poolRadius: 22, wallCorrosionRadius: 20 };
@@ -5009,6 +5201,7 @@ function updateAcidSpits(deltaTime) {
     const now = Date.now();
     const frameScale = Math.min(Math.max((deltaTime || 0.016) * 60, 0.2), 2.5);
     const invulnerable = Boolean(
+        isPlayerProtectedByEnergyShield() ||
         gameState.blackTurboActive ||
         (gameState.spawnInvulnerableUntil && now < gameState.spawnInvulnerableUntil)
     );
@@ -5026,6 +5219,25 @@ function updateAcidSpits(deltaTime) {
             spit.x += stepX;
             spit.y += stepY;
             spit.traveled += Math.hypot(stepX, stepY);
+
+            // Disperse acid spit upon touching any active protective energy shield (nothing penetrates!)
+            if (typeof BASE_DEFENSE_LOGIC !== 'undefined' && Array.isArray(gameState.baseEnergyShields) && gameState.baseEnergyShields.length > 0) {
+                let blockedByShield = false;
+                for (let s = 0; s < gameState.baseEnergyShields.length; s++) {
+                    const shield = gameState.baseEnergyShields[s];
+                    if (shield && shield.elapsedMs < shield.durationMs && BASE_DEFENSE_LOGIC.isPointInsideEnergyShield(spit.x, spit.y, shield, spit.radius || 5)) {
+                        const dxS = spit.x - shield.x;
+                        const dyS = spit.y - shield.y;
+                        const lenS = Math.hypot(dxS, dyS) || 1;
+                        addEnergyShieldRipple(shield, shield.x + (dxS / lenS) * shield.radius, shield.y + (dyS / lenS) * shield.radius);
+                        if (spit.element && spit.element.parentNode) spit.element.remove();
+                        gameState.acidSpits.splice(i, 1);
+                        blockedByShield = true;
+                        break;
+                    }
+                }
+                if (blockedByShield) continue;
+            }
 
             let hitObstacle = null;
             let bestT = 2;
@@ -5337,6 +5549,7 @@ function updateEnemies(deltaTime) {
 
         detectObstacleCollisions();
         detectBorderCollisions();
+        enforceEnergyShieldsOnEnemies(activeEnemies);
 
         for (let i = 0; i < activeEnemies.length; i++) {
             const e = activeEnemies[i];
@@ -5368,7 +5581,7 @@ function updateEnemies(deltaTime) {
             TENTACLE_SYSTEM.updateTentacles(enemy, deltaTime);
         }
 
-        if (gameState.blackTurboActive || (gameState.spawnInvulnerableUntil && Date.now() < gameState.spawnInvulnerableUntil)) {
+        if (isPlayerProtectedByEnergyShield() || gameState.blackTurboActive || (gameState.spawnInvulnerableUntil && Date.now() < gameState.spawnInvulnerableUntil)) {
             continue;
         }
 
@@ -5668,6 +5881,7 @@ function endGame() {
     gameState.acidSpits = [];
     gameState.acidPools = [];
     gameState.baseShockwaves = [];
+    gameState.baseEnergyShields = [];
     const basesOnEnd = getAllActiveHomeBases();
     for (let i = 0; i < basesOnEnd.length; i++) {
         basesOnEnd[i].recharging = false;
@@ -7593,8 +7807,34 @@ function updateDuneWorms(_deltaTime) {
             }
         }
 
+        // Force Dune sandworms away if any segment reaches an active energy shield
+        if (!worm.forcedRetreatAt && st.emergence >= 0.25 && Array.isArray(gameState.baseEnergyShields) && gameState.baseEnergyShields.length > 0 && typeof BASE_DEFENSE_LOGIC !== 'undefined') {
+            let hitShield = null;
+            let hitPt = null;
+            for (let sIdx = chain.segments.length - 1; sIdx >= 0 && !hitShield; sIdx--) {
+                const seg = chain.segments[sIdx];
+                if (!seg) continue;
+                for (let shIdx = 0; shIdx < gameState.baseEnergyShields.length; shIdx++) {
+                    const shield = gameState.baseEnergyShields[shIdx];
+                    if (shield && shield.elapsedMs < shield.durationMs && BASE_DEFENSE_LOGIC.isPointInsideEnergyShield(seg.x, seg.y, shield, seg.radius || 28)) {
+                        hitShield = shield;
+                        const dxW = seg.x - shield.x;
+                        const dyW = seg.y - shield.y;
+                        const lenW = Math.hypot(dxW, dyW) || 1;
+                        hitPt = { x: shield.x + (dxW / lenW) * shield.radius, y: shield.y + (dyW / lenW) * shield.radius };
+                        break;
+                    }
+                }
+            }
+            if (hitShield) {
+                worm.forcedRetreatAt = now;
+                worm.forcedRetreatEmergence = st.emergence;
+                if (hitPt) addEnergyShieldRipple(hitShield, hitPt.x, hitPt.y);
+            }
+        }
+
         // Massive anterior-half body / maw impact deals 3/4 of the player's energy bar
-        if (!worm.hasHitPlayer && !invulnerable && st.emergence >= 0.4 && chain.segments.length > 0) {
+        if (!worm.hasHitPlayer && !invulnerable && !isPlayerProtectedByEnergyShield() && st.emergence >= 0.4 && chain.segments.length > 0) {
             const checkStart = Math.max(0, Math.floor(chain.segments.length * 0.45));
             for (let sIdx = chain.segments.length - 1; sIdx >= checkStart; sIdx--) {
                 const seg = chain.segments[sIdx];

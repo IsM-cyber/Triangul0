@@ -2639,22 +2639,16 @@
             if (!sprites || !sprites.shockwaveRing) return;
 
             const ctx = this.ctx;
-            const now = this._frameNow || Date.now();
             const waves = gameState.baseShockwaves;
 
-            for (let i = waves.length - 1; i >= 0; i--) {
+            for (let i = 0; i < waves.length; i++) {
                 const sw = waves[i];
-                if (!sw || !Number.isFinite(sw.x) || !Number.isFinite(sw.y)) {
-                    waves.splice(i, 1);
-                    continue;
-                }
-                const durationMs = Number.isFinite(sw.durationMs) && sw.durationMs > 0 ? sw.durationMs : 1020;
-                const elapsed = now - (sw.startedAt || now);
-                if (elapsed >= durationMs) {
-                    waves.splice(i, 1);
-                    continue;
-                }
-                if (elapsed < 0) continue;
+                if (!sw || !Number.isFinite(sw.x) || !Number.isFinite(sw.y)) continue;
+
+                const prog = (typeof BASE_DEFENSE_LOGIC !== 'undefined' && typeof BASE_DEFENSE_LOGIC.getShockwaveProgress === 'function')
+                    ? BASE_DEFENSE_LOGIC.getShockwaveProgress(sw)
+                    : { p: 0.5, ease: 0.5, curR: (sw.radius || 300) * 0.5 };
+                if (prog.p >= 1) continue;
 
                 const pos = this.worldToScreen(sw.x, sw.y);
                 const maxR = Number.isFinite(sw.radius) && sw.radius > 0 ? sw.radius : 300;
@@ -2662,15 +2656,14 @@
                     continue;
                 }
 
-                const p = Math.max(0, Math.min(1, elapsed / durationMs));
-                const ease = 1 - Math.pow(1 - p, 2.4);
-                const curR = Math.max(10, maxR * ease);
+                const p = prog.p;
+                const curR = Math.max(12, prog.curR);
                 const seed = Number.isFinite(sw.seed) ? sw.seed : 0;
 
-                // Soft feathered core flash right after detonation
-                if (p < 0.35 && sprites.muzzleHalo) {
-                    const coreAlpha = Math.pow(1 - p / 0.35, 1.8) * 0.82;
-                    const coreR = 26 + p * 110;
+                // Soft core ignition halo early in expansion
+                if (p < 0.30 && sprites.muzzleHalo) {
+                    const coreAlpha = Math.pow(1 - p / 0.30, 1.8) * 0.85;
+                    const coreR = 24 + p * 120;
                     ctx.save();
                     ctx.globalCompositeOperation = 'lighter';
                     ctx.globalAlpha = coreAlpha;
@@ -2678,44 +2671,107 @@
                     ctx.restore();
                 }
 
-                // Primary turbulent fBM shockwave crest (crest sits at 0.80 of sprite half-width -> diameter = curR * 2.5)
+                // Single fast blitted primary turbulent fBM shockwave crest (diameter = curR * 2.5 aligns crest at 0.80)
                 const primaryDiam = curR * 2.5;
-                const primaryAlpha = Math.max(0, (1 - Math.pow(p, 1.9)) * 0.94);
+                const primaryAlpha = Math.max(0, (1 - Math.pow(p, 1.85)) * 0.96);
                 ctx.save();
                 ctx.translate(pos.sx, pos.sy);
-                ctx.rotate(seed * 0.01 + p * 0.42);
+                ctx.rotate(seed * 0.01 + p * 0.38);
                 ctx.globalCompositeOperation = 'lighter';
                 ctx.globalAlpha = primaryAlpha;
                 ctx.drawImage(sprites.shockwaveRing, -primaryDiam * 0.5, -primaryDiam * 0.5, primaryDiam, primaryDiam);
                 ctx.restore();
 
-                // Secondary trailing counter-rotated vapor ring for atmospheric depth
+                // Lightweight trailing vapor echo
                 const lagDiam = curR * 1.88;
-                const lagAlpha = Math.max(0, (1 - Math.pow(p, 1.5)) * 0.48);
-                if (lagAlpha > 0.02) {
+                const lagAlpha = Math.max(0, (1 - Math.pow(p, 1.45)) * 0.44);
+                if (lagAlpha > 0.03) {
                     ctx.save();
                     ctx.translate(pos.sx, pos.sy);
-                    ctx.rotate(-seed * 0.008 - p * 0.35 + 1.1);
+                    ctx.rotate(-seed * 0.008 - p * 0.28 + 1.1);
                     ctx.globalCompositeOperation = 'lighter';
                     ctx.globalAlpha = lagAlpha;
                     ctx.drawImage(sprites.shockwaveRing, -lagDiam * 0.5, -lagDiam * 0.5, lagDiam, lagDiam);
                     ctx.restore();
                 }
 
-                // Radially drifting textured dust/vapor wisps along the advancing front
+                // Keep wisp count lean (10) so old GPUs stay silky smooth
                 if (sprites.shockwaveDust) {
-                    const wispCount = 20;
-                    const wispAlphaBase = Math.max(0, (1 - p) * 0.58);
+                    const wispCount = 10;
+                    const wispAlphaBase = Math.max(0, (1 - p) * 0.52);
                     ctx.save();
                     ctx.globalCompositeOperation = 'lighter';
                     for (let w = 0; w < wispCount; w++) {
                         const a = (w / wispCount) * Math.PI * 2 + seed * 0.017 + Math.sin(seed + w * 2.1) * 0.16;
-                        const radialScale = 0.80 + (w % 3) * 0.11;
+                        const radialScale = 0.82 + (w % 3) * 0.09;
                         const wx = pos.sx + Math.cos(a) * curR * radialScale;
                         const wy = pos.sy + Math.sin(a) * curR * radialScale;
-                        const ws = 28 + (w % 4) * 10 + p * 34;
-                        ctx.globalAlpha = wispAlphaBase * (0.65 + (w % 2) * 0.35);
+                        const ws = 34 + (w % 3) * 14 + p * 36;
+                        ctx.globalAlpha = wispAlphaBase * (0.7 + (w % 2) * 0.3);
                         ctx.drawImage(sprites.shockwaveDust, wx - ws * 0.5, wy - ws * 0.5, ws, ws);
+                    }
+                    ctx.restore();
+                }
+            }
+        },
+
+        drawBaseEnergyShields() {
+            if (!gameState || !Array.isArray(gameState.baseEnergyShields) || gameState.baseEnergyShields.length === 0) return;
+            if (typeof BASE_DEFENSE_TEXTURES === 'undefined' || !BASE_DEFENSE_TEXTURES) return;
+            const sprites = BASE_DEFENSE_TEXTURES.getBaseTurretSprites();
+            if (!sprites || !sprites.energyShield) return;
+
+            const ctx = this.ctx;
+            const shields = gameState.baseEnergyShields;
+            const now = this._frameNow || Date.now();
+            const warnMs = (typeof BASE_DEFENSE_LOGIC !== 'undefined' && BASE_DEFENSE_LOGIC.BASE_ENERGY_SHIELD_SPEC)
+                ? BASE_DEFENSE_LOGIC.BASE_ENERGY_SHIELD_SPEC.warnMs
+                : 3500;
+
+            for (let i = 0; i < shields.length; i++) {
+                const sh = shields[i];
+                if (!sh || !Number.isFinite(sh.x) || !Number.isFinite(sh.y)) continue;
+                const dur = Number.isFinite(sh.durationMs) && sh.durationMs > 0 ? sh.durationMs : 20000;
+                const elapsed = Number.isFinite(sh.elapsedMs) ? sh.elapsedMs : 0;
+                const remaining = dur - elapsed;
+                if (remaining <= 0) continue;
+
+                const r = Number.isFinite(sh.radius) && sh.radius > 0 ? sh.radius : 200;
+                const pos = this.worldToScreen(sh.x, sh.y);
+                if (pos.sx < -r * 1.35 || pos.sx > this.logicalW + r * 1.35 || pos.sy < -r * 1.35 || pos.sy > this.logicalH + r * 1.35) {
+                    continue;
+                }
+
+                // Soft rise-in during first 450ms, gentle breath, warning pulse in final 3.5s
+                const fadeIn = Math.min(1, elapsed / 450);
+                const breath = 0.88 + 0.12 * Math.sin(now * 0.0032 + (sh.seed || 0));
+                const warnFlicker = remaining < warnMs
+                    ? (0.45 + 0.55 * Math.abs(Math.sin(now * 0.012))) * Math.min(1, remaining / 900)
+                    : 1;
+                const alpha = fadeIn * breath * warnFlicker * 0.78;
+                // Rim sits at 0.90 of sprite half-width -> diameter = r * (2 / 0.90) = r * 2.222
+                const diam = r * 2.222;
+
+                ctx.save();
+                ctx.translate(pos.sx, pos.sy);
+                ctx.rotate((sh.seed || 0) * 0.01 + elapsed * 0.00018);
+                ctx.globalCompositeOperation = 'lighter';
+                ctx.globalAlpha = alpha;
+                ctx.drawImage(sprites.energyShield, -diam * 0.5, -diam * 0.5, diam, diam);
+                ctx.restore();
+
+                // Localized impact ripples where enemies/acid/worms were bounced back
+                if (sprites.shieldRipple && Array.isArray(sh.ripples) && sh.ripples.length > 0) {
+                    ctx.save();
+                    ctx.globalCompositeOperation = 'lighter';
+                    for (let k = 0; k < sh.ripples.length; k++) {
+                        const rp = sh.ripples[k];
+                        const rpDur = rp.durationMs || 420;
+                        const rpP = Math.max(0, Math.min(1, (rp.elapsedMs || 0) / rpDur));
+                        const rPos = this.worldToScreen(rp.x, rp.y);
+                        const rs = 26 + rpP * 44;
+                        ctx.globalAlpha = (1 - rpP) * 0.88;
+                        ctx.drawImage(sprites.shieldRipple, rPos.sx - rs * 0.5, rPos.sy - rs * 0.5, rs, rs);
                     }
                     ctx.restore();
                 }
@@ -4597,6 +4653,7 @@
             this.drawObstacles();
             this.drawDuneWorms();
             this.drawHomeBase();
+            this.drawBaseEnergyShields();
             this.drawBaseShockwaves();
             this.drawExitTriangle();
             this.drawDetachedExoShip(deltaTime);
