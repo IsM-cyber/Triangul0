@@ -326,3 +326,124 @@ test('Co-op rooms support REST creation, 2-client WebSocket sync, monotonic seq,
   }
 });
 
+test('buildExoShipSquadPositions lays out compact squad formations with identical angle and safe spacing', async () => {
+  const { buildExoShipSquadPositions } = await import('../shared/roomRules.ts');
+  const anchorX = 1200;
+  const anchorY = 800;
+  const angle = Math.PI / 4;
+
+  for (const count of [1, 2, 3, 4]) {
+    const ships = buildExoShipSquadPositions(anchorX, anchorY, angle, count, 46);
+    assert.equal(ships.length, count, `expected ${count} ships`);
+    for (const s of ships) {
+      assert.equal(s.angle, Math.round(angle * 10000) / 10000, 'all ships share exact launch angle');
+      assert.ok(Number.isFinite(s.x) && Number.isFinite(s.y));
+    }
+    for (let i = 0; i < ships.length; i += 1) {
+      for (let j = i + 1; j < ships.length; j += 1) {
+        const dist = Math.hypot(ships[i].x - ships[j].x, ships[i].y - ships[j].y);
+        assert.ok(dist >= 42, `ships ${i} and ${j} for N=${count} must be >= 42px apart (got ${dist.toFixed(1)})`);
+      }
+    }
+  }
+});
+
+test('Co-op exo-ship squad spawns N=players from any trigger without duplication, consumes one-by-one until exhausted, and syncs late joiners', async () => {
+  const roomManager = new RoomManager();
+  const app = createApiApp(roomManager);
+  const server = http.createServer(app);
+  attachRoomWebSocketServer(server, roomManager);
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseHttp = `http://127.0.0.1:${address.port}`;
+  const baseWs = `ws://127.0.0.1:${address.port}/ws/room`;
+
+  const ws1 = new WebSocket(baseWs);
+  const ws2 = new WebSocket(baseWs);
+  const ws3 = new WebSocket(baseWs);
+
+  try {
+    const createRes = await fetch(`${baseHttp}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seed: 'T0-EXO-SQUAD' }),
+    });
+    const created = (await createRes.json()) as { room: { code: string } };
+
+    await Promise.all([
+      new Promise<void>((r) => (ws1.readyState === WebSocket.OPEN ? r() : ws1.once('open', () => r()))),
+      new Promise<void>((r) => (ws2.readyState === WebSocket.OPEN ? r() : ws2.once('open', () => r()))),
+    ]);
+
+    const q1 = createMessageQueue(ws1);
+    const q2 = createMessageQueue(ws2);
+
+    ws1.send(JSON.stringify({ type: 'room:join', roomCode: created.room.code, name: 'Host', playerId: 'p_exo_1' }));
+    await q1.next((m) => m.type === 'room:welcome');
+    ws2.send(JSON.stringify({ type: 'room:join', roomCode: created.room.code, name: 'Guest', playerId: 'p_exo_2' }));
+    await Promise.all([
+      q2.next((m) => m.type === 'room:welcome'),
+      q1.next((m) => m.type === 'room:presence' && m.action === 'joined'),
+    ]);
+
+    // Guest triggers first; Host sends duplicate immediately -> server must spawn EXACTLY 2 ships (once!)
+    ws2.send(JSON.stringify({ type: 'exo:spawn', x: 1500, y: 1100, angle: 0.6 }));
+    ws1.send(JSON.stringify({ type: 'exo:spawn', x: 2500, y: 2100, angle: -1.2 }));
+
+    const [spawn1, spawn2] = await Promise.all([
+      q1.next((m) => m.type === 'exo:spawned'),
+      q2.next((m) => m.type === 'exo:spawned'),
+    ]);
+    assert.equal(spawn1.triggeredBy, 'p_exo_2');
+    assert.equal(spawn2.triggeredBy, 'p_exo_2');
+    const squad = spawn1.exitTriangles as Array<{ id: string; x: number; y: number; angle: number }>;
+    assert.equal(squad.length, 2, 'room with 2 players must spawn 2 exo-ships');
+    assert.equal(squad[0].angle, squad[1].angle, 'both exo-ships share exact launch angle');
+    assert.deepEqual(spawn1.exitTriangles, spawn2.exitTriangles, 'host and guest receive identical IDs & coords');
+
+    // Verify duplicate spawn was ignored (no second exo:spawned arrives)
+    await assert.rejects(
+      () => q1.next((m) => m.type === 'exo:spawned', 180),
+      /Timeout/,
+    );
+
+    // Both players race to claim ship #0 -> only ONE claim succeeds, ship #1 stays active
+    ws1.send(JSON.stringify({ type: 'exo:claim', id: squad[0].id }));
+    ws2.send(JSON.stringify({ type: 'exo:claim', id: squad[0].id }));
+    const [claim1, claim2] = await Promise.all([
+      q1.next((m) => m.type === 'exo:claimed' && m.id === squad[0].id),
+      q2.next((m) => m.type === 'exo:claimed' && m.id === squad[0].id),
+    ]);
+    assert.equal(claim1.claimerId, claim2.claimerId);
+    assert.equal(claim1.remainingCount, 1);
+    assert.equal((claim1.exitTriangles as unknown[]).length, 1);
+
+    // Late joiner receives the 1 remaining active exo-ship in room:welcome
+    await new Promise<void>((r) => (ws3.readyState === WebSocket.OPEN ? r() : ws3.once('open', () => r())));
+    const q3 = createMessageQueue(ws3);
+    ws3.send(JSON.stringify({ type: 'room:join', roomCode: created.room.code, name: 'Late', playerId: 'p_exo_3' }));
+    const welcome3 = await q3.next((m) => m.type === 'room:welcome');
+    const welcomeShips = welcome3.exitTriangles as Array<{ id: string }>;
+    assert.equal(welcomeShips.length, 1);
+    assert.equal(welcomeShips[0].id, squad[1].id);
+
+    // Last remaining ship is claimed -> room exhausted (remainingCount === 0)
+    ws2.send(JSON.stringify({ type: 'exo:claim', id: squad[1].id }));
+    const finalClaim = await q1.next((m) => m.type === 'exo:claimed' && m.id === squad[1].id);
+    assert.equal(finalClaim.remainingCount, 0);
+
+    // Once exhausted, a new exo:spawn succeeds and now spawns 3 ships for 3 connected players
+    ws1.send(JSON.stringify({ type: 'exo:spawn', x: 900, y: 900, angle: -0.5 }));
+    const secondWave = await q3.next((m) => m.type === 'exo:spawned');
+    assert.equal((secondWave.exitTriangles as unknown[]).length, 3);
+  } finally {
+    ws1.close();
+    ws2.close();
+    ws3.close();
+    roomManager.disposeAll();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+

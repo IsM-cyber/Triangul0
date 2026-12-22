@@ -503,6 +503,9 @@
                                 msg.pickups.forEach((pk) => window.applyRemotePickupSpawned(pk));
                             }
                         }
+                        if (Array.isArray(msg.exitTriangles) && msg.exitTriangles.length > 0 && typeof window.applySyncedExitTriangles === 'function') {
+                            window.applySyncedExitTriangles(msg.exitTriangles, { isWelcome: true });
+                        }
                     }
 
                     notify();
@@ -665,6 +668,25 @@
                     if (typeof window.applyRemotePickupCollected === 'function') {
                         window.applyRemotePickupCollected(msg);
                     }
+                    return;
+                }
+
+                if (msg.type === 'exo:spawned') {
+                    if (Array.isArray(msg.exitTriangles) && typeof window.applySyncedExitTriangles === 'function') {
+                        window.applySyncedExitTriangles(msg.exitTriangles, {
+                            isSpawnEvent: true,
+                            triggeredBy: msg.triggeredBy,
+                            playerCount: msg.playerCount,
+                        });
+                    }
+                    return;
+                }
+
+                if (msg.type === 'exo:claimed') {
+                    if (typeof window.handleRemoteExitTriangleClaimed === 'function') {
+                        window.handleRemoteExitTriangleClaimed(msg);
+                    }
+                    return;
                 }
             };
 
@@ -1170,6 +1192,24 @@
             sendRaw({
                 type: 'pickup:collect',
                 pickupId,
+            });
+        },
+
+        sendExoSpawn(payload) {
+            if (!this.isConnected() || !payload) return false;
+            return sendRaw({
+                type: 'exo:spawn',
+                x: payload.x,
+                y: payload.y,
+                angle: payload.angle,
+            });
+        },
+
+        sendExoClaim(id) {
+            if (!this.isConnected() || !id) return false;
+            return sendRaw({
+                type: 'exo:claim',
+                id,
             });
         },
 

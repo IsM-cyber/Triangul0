@@ -1176,10 +1176,15 @@ let minimapPlayerEl = null;      // div del indicador del jugador (se mueve a ma
             }
         }
 
-        // Exit Triangle (siempre visible en el minimapa, dentro o fijado al borde si está lejos)
-        if (gameState.exitTriangle && Number.isFinite(gameState.exitTriangle.x) && Number.isFinite(gameState.exitTriangle.y)) {
-            const ex = MINIMAP_CENTER + (gameState.exitTriangle.x - px) * MINIMAP_SCALE;
-            const ey = MINIMAP_CENTER + (gameState.exitTriangle.y - py) * MINIMAP_SCALE;
+        // Exit Triangles (escuadrón de exonaves siempre visibles en el minimapa, dentro o fijadas al borde si están lejos)
+        const activeExoMinimap = (Array.isArray(gameState.exitTriangles) && gameState.exitTriangles.length > 0)
+            ? gameState.exitTriangles
+            : (gameState.exitTriangle ? [gameState.exitTriangle] : []);
+        for (let ei = 0; ei < activeExoMinimap.length; ei++) {
+            const exoItem = activeExoMinimap[ei];
+            if (!exoItem || !Number.isFinite(exoItem.x) || !Number.isFinite(exoItem.y)) continue;
+            const ex = MINIMAP_CENTER + (exoItem.x - px) * MINIMAP_SCALE;
+            const ey = MINIMAP_CENTER + (exoItem.y - py) * MINIMAP_SCALE;
             if (ex >= 4 && ex <= MINIMAP_SIZE - 4 && ey >= 4 && ey <= MINIMAP_SIZE - 4) {
                 ctx.save();
                 ctx.translate(ex, ey);
@@ -6304,72 +6309,109 @@ function resolveAccessibleExoPosition(targetPoint) {
     return desired;
 }
 
-function ensureActiveExitTriangleAccessible() {
-    if (typeof gameState === 'undefined' || !gameState || !gameState.exitTriangle) return;
-    if (ensureActiveExitTriangleAccessible._running) return;
-    ensureActiveExitTriangleAccessible._running = true;
-    try {
-        const et = gameState.exitTriangle;
-        const exoLogic = typeof SHIP_EFFECTS_LOGIC !== 'undefined' ? SHIP_EFFECTS_LOGIC : null;
-        if (!exoLogic || typeof exoLogic.isPointClearForExoShip !== 'function') return;
+function getActiveExitTriangles() {
+    if (typeof gameState === 'undefined' || !gameState) return [];
+    if (Array.isArray(gameState.exitTriangles) && gameState.exitTriangles.length > 0) {
+        return gameState.exitTriangles;
+    }
+    if (gameState.exitTriangle && Number.isFinite(gameState.exitTriangle.x) && Number.isFinite(gameState.exitTriangle.y)) {
+        return [gameState.exitTriangle];
+    }
+    return [];
+}
 
-        ensureNeighborRegionsLoadedForExo(et.x, et.y);
+function syncNearestExitTrianglePointer() {
+    if (typeof gameState === 'undefined' || !gameState) return null;
+    const list = Array.isArray(gameState.exitTriangles) ? gameState.exitTriangles : [];
+    if (list.length === 0) {
+        gameState.exitTriangle = null;
+        return null;
+    }
+    const px = Number.isFinite(gameState.playerX) ? gameState.playerX : 0;
+    const py = Number.isFinite(gameState.playerY) ? gameState.playerY : 0;
+    let nearest = list[0];
+    let nearestDistSq = (nearest.x - px) ** 2 + (nearest.y - py) ** 2;
+    for (let i = 1; i < list.length; i++) {
+        const cur = list[i];
+        if (!cur || !Number.isFinite(cur.x) || !Number.isFinite(cur.y)) continue;
+        const dSq = (cur.x - px) ** 2 + (cur.y - py) ** 2;
+        if (dSq < nearestDistSq) {
+            nearest = cur;
+            nearestDistSq = dSq;
+        }
+    }
+    gameState.exitTriangle = nearest;
+    return nearest;
+}
 
-        const obstacles = Array.isArray(gameState.obstacles) ? gameState.obstacles : [];
-        const spec = exoLogic.EXO_SPAWN_SPEC || {};
-        const minClear = Number.isFinite(spec.minBlackClearancePx) ? spec.minBlackClearancePx : 14;
-        const pad = typeof PLAYER_COLLISION_RADIUS === 'number' ? PLAYER_COLLISION_RADIUS : 8;
-        const clearOfBlack = exoLogic.isPointClearForExoShip(et.x, et.y, obstacles, minClear, {
-            includeBlack: true,
-            includeDestructible: false,
-        });
-        const reachable = typeof exoLogic.isExoPointReachableFromPlayer !== 'function' || exoLogic.isExoPointReachableFromPlayer({
-            playerX: gameState.playerX,
-            playerY: gameState.playerY,
-            targetX: et.x,
-            targetY: et.y,
-            obstacles,
-            bounds: getLoadedRegionWorldBounds(),
-            clearance: minClear,
-            playerRadius: pad,
-            stepPx: 20,
-            maxNodes: Number.isFinite(spec.maxSearchNodes) ? spec.maxSearchNodes : 15000,
-        });
-        if (clearOfBlack && reachable) return;
-
-        const relocated = resolveAccessibleExoPosition({ x: et.x, y: et.y });
-        if (!relocated) {
-            cleanupExitTriangle();
-            return;
-        }
-
-        et.x = relocated.x;
-        et.y = relocated.y;
-        if (et.element && et.element.style) {
-            et.element.style.left = `${et.x - 12}px`;
-            et.element.style.top = `${et.y - 12}px`;
-        }
-        if (typeof minimapLastUpdate === 'number') {
-            minimapLastUpdate = 0;
-        }
-        if (typeof updateMinimapCached === 'function') {
-            updateMinimapCached();
-        }
-    } finally {
-        ensureActiveExitTriangleAccessible._running = false;
+function stopExoRadarSound() {
+    const soundObj = (typeof window !== 'undefined' && window._exoRadarSound) ? window._exoRadarSound : null;
+    if (soundObj && soundObj.source && typeof window !== 'undefined' && window.SOUND_SYSTEM) {
+        try { SOUND_SYSTEM.stopSource(soundObj.source); } catch (_) {}
+    }
+    if (typeof window !== 'undefined') {
+        window._exoRadarSound = null;
     }
 }
 
-function cleanupExitTriangle() {
-    if (typeof gameState === 'undefined' || !gameState || !gameState.exitTriangle) return;
-    const et = gameState.exitTriangle;
-    if (et.sound && et.sound.source && window.SOUND_SYSTEM) {
-        SOUND_SYSTEM.stopSource(et.sound.source);
+function ensureExoRadarSound() {
+    if (typeof window === 'undefined' || !window.SOUND_SYSTEM) return null;
+    if (!window._exoRadarSound || !window._exoRadarSound.source) {
+        try {
+            window._exoRadarSound = SOUND_SYSTEM.play('spawn_start', 1.0, 1.5, true, false);
+        } catch (_) {
+            window._exoRadarSound = null;
+        }
     }
-    if (et.element) {
-        try { et.element.remove(); } catch (_) {}
+    return window._exoRadarSound;
+}
+
+function createExitTriangleEntity(raw) {
+    const launchAngle = Number.isFinite(raw.angle) ? raw.angle : 0;
+    const entity = {
+        id: raw.id || `exo_local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        x: raw.x,
+        y: raw.y,
+        width: 24,
+        height: 24,
+        isExit: true,
+        type: 'exitTriangle',
+        color: '#000000',
+        radius: 12,
+        angle: launchAngle,
+        element: null,
+        sound: null,
+    };
+
+    if (typeof document !== 'undefined' && typeof worldContainer !== 'undefined' && worldContainer && typeof worldContainer.appendChild === 'function') {
+        const element = document.createElement('div');
+        element.className = 'exit-triangle-spawned';
+        const cssRotDeg = ((launchAngle + Math.PI * 0.5) * (180 / Math.PI)).toFixed(2);
+        element.style.cssText = `
+            position: absolute;
+            width: 0;
+            height: 0;
+            border-left: 12px solid transparent;
+            border-right: 12px solid transparent;
+            border-bottom: 24px solid black;
+            left: ${entity.x - 12}px;
+            top: ${entity.y - 12}px;
+            transform: rotate(${cssRotDeg}deg);
+            z-index: 5000;
+            filter: drop-shadow(0 0 20px rgba(0,0,0,0.8));
+            animation: triangle-pulse 2s infinite alternate;
+        `;
+        if (typeof CANVAS_RENDER !== 'undefined' && CANVAS_RENDER && CANVAS_RENDER.canvas) {
+            element.style.display = 'none';
+        }
+        worldContainer.appendChild(element);
+        entity.element = element;
     }
-    gameState.exitTriangle = null;
+
+    return entity;
+}
+
+function refreshExoMinimap() {
     if (typeof minimapLastUpdate === 'number') {
         minimapLastUpdate = 0;
     }
@@ -6378,10 +6420,247 @@ function cleanupExitTriangle() {
     }
 }
 
+function removeExitTriangleById(shipId) {
+    if (typeof gameState === 'undefined' || !gameState) return false;
+    const list = Array.isArray(gameState.exitTriangles) ? gameState.exitTriangles : [];
+    const idx = list.findIndex((s) => s && s.id === shipId);
+    let removed = null;
+    if (idx !== -1) {
+        removed = list.splice(idx, 1)[0];
+    } else if (gameState.exitTriangle && (!shipId || gameState.exitTriangle.id === shipId)) {
+        removed = gameState.exitTriangle;
+    }
+    if (!removed) return false;
+    if (removed.sound && removed.sound.source && typeof window !== 'undefined' && window.SOUND_SYSTEM) {
+        try { SOUND_SYSTEM.stopSource(removed.sound.source); } catch (_) {}
+    }
+    if (removed.element) {
+        try { removed.element.remove(); } catch (_) {}
+    }
+    syncNearestExitTrianglePointer();
+    if (getActiveExitTriangles().length === 0) {
+        stopExoRadarSound();
+    }
+    refreshExoMinimap();
+    return true;
+}
+
+function applySyncedExitTriangles(rawList, options = null) {
+    if (typeof gameState === 'undefined' || !gameState) return;
+    const incoming = Array.isArray(rawList)
+        ? rawList.filter((item) => item && Number.isFinite(Number(item.x)) && Number.isFinite(Number(item.y)))
+        : [];
+    const existingList = Array.isArray(gameState.exitTriangles) ? gameState.exitTriangles : [];
+    const existingById = new Map();
+    for (let i = 0; i < existingList.length; i++) {
+        if (existingList[i] && existingList[i].id) {
+            existingById.set(existingList[i].id, existingList[i]);
+        }
+    }
+
+    const nextIds = new Set();
+    const nextList = [];
+    for (let i = 0; i < incoming.length; i++) {
+        const raw = incoming[i];
+        const id = raw.id || `exo_sync_${i}`;
+        nextIds.add(id);
+        const reused = existingById.get(id);
+        if (reused) {
+            reused.x = Number(raw.x);
+            reused.y = Number(raw.y);
+            reused.angle = Number.isFinite(Number(raw.angle)) ? Number(raw.angle) : reused.angle;
+            if (reused.element && reused.element.style) {
+                reused.element.style.left = `${reused.x - 12}px`;
+                reused.element.style.top = `${reused.y - 12}px`;
+            }
+            nextList.push(reused);
+        } else {
+            nextList.push(createExitTriangleEntity({
+                id,
+                x: Number(raw.x),
+                y: Number(raw.y),
+                angle: Number.isFinite(Number(raw.angle)) ? Number(raw.angle) : 0,
+            }));
+        }
+    }
+
+    // Remove stale DOM elements not present in authoritative list
+    for (const [oldId, oldEntity] of existingById.entries()) {
+        if (!nextIds.has(oldId)) {
+            if (oldEntity.element) {
+                try { oldEntity.element.remove(); } catch (_) {}
+            }
+        }
+    }
+    if (gameState.exitTriangle && gameState.exitTriangle.element && !nextList.includes(gameState.exitTriangle)) {
+        try { gameState.exitTriangle.element.remove(); } catch (_) {}
+    }
+
+    gameState.exitTriangles = nextList;
+    syncNearestExitTrianglePointer();
+
+    if (nextList.length > 0) {
+        const radarSound = ensureExoRadarSound();
+        for (let i = 0; i < nextList.length; i++) {
+            nextList[i].sound = radarSound;
+        }
+        if (options && options.isSpawnEvent && nextList.length > 1) {
+            emitWorldAnnouncement(`ESCUADRÓN EXO ×${nextList.length}`, nextList[0].x, nextList[0].y - 34, '#7dd3fc');
+        }
+    } else {
+        stopExoRadarSound();
+    }
+    refreshExoMinimap();
+}
+
+function handleRemoteExitTriangleClaimed(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    const shipId = msg.id;
+    const localPlayerId = (typeof window !== 'undefined' && window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.getLocalPlayerId === 'function')
+        ? window.MULTIPLAYER_CLIENT.getLocalPlayerId()
+        : (typeof gameState !== 'undefined' && gameState ? gameState.localPlayerId : null);
+
+    if (Array.isArray(msg.exitTriangles)) {
+        applySyncedExitTriangles(msg.exitTriangles);
+    } else if (shipId) {
+        removeExitTriangleById(shipId);
+    }
+
+    const isPendingForThis = typeof window !== 'undefined' && window._pendingExoClaimId && window._pendingExoClaimId === shipId;
+    if (isPendingForThis) {
+        window._pendingExoClaimId = null;
+        if (window._pendingExoClaimTimer) {
+            clearTimeout(window._pendingExoClaimTimer);
+            window._pendingExoClaimTimer = null;
+        }
+    }
+
+    if (msg.claimerId && localPlayerId && msg.claimerId === localPlayerId) {
+        if (typeof gameState !== 'undefined' && gameState && !gameState.blackTurboActive && typeof startBlackTurbo === 'function') {
+            startBlackTurbo(Number.isFinite(Number(msg.angle)) ? Number(msg.angle) : undefined);
+        }
+    }
+}
+
+function ensureActiveExitTriangleAccessible() {
+    if (typeof gameState === 'undefined' || !gameState) return;
+    const list = getActiveExitTriangles();
+    if (list.length === 0) return;
+    if (ensureActiveExitTriangleAccessible._running) return;
+    ensureActiveExitTriangleAccessible._running = true;
+    try {
+        const exoLogic = typeof SHIP_EFFECTS_LOGIC !== 'undefined' ? SHIP_EFFECTS_LOGIC : null;
+        if (!exoLogic || typeof exoLogic.isPointClearForExoShip !== 'function') return;
+
+        const isCoopConnected = Boolean(
+            typeof window !== 'undefined' &&
+            window.MULTIPLAYER_CLIENT &&
+            typeof window.MULTIPLAYER_CLIENT.isConnected === 'function' &&
+            window.MULTIPLAYER_CLIENT.isConnected()
+        );
+        const obstacles = Array.isArray(gameState.obstacles) ? gameState.obstacles : [];
+        const spec = exoLogic.EXO_SPAWN_SPEC || {};
+        const minClear = Number.isFinite(spec.minBlackClearancePx) ? spec.minBlackClearancePx : 14;
+        const pad = typeof PLAYER_COLLISION_RADIUS === 'number' ? PLAYER_COLLISION_RADIUS : 8;
+        let changed = false;
+
+        for (let i = list.length - 1; i >= 0; i--) {
+            const et = list[i];
+            if (!et || !Number.isFinite(et.x) || !Number.isFinite(et.y)) continue;
+
+            ensureNeighborRegionsLoadedForExo(et.x, et.y);
+
+            const clearOfBlack = exoLogic.isPointClearForExoShip(et.x, et.y, obstacles, minClear, {
+                includeBlack: true,
+                includeDestructible: false,
+            });
+            const reachable = typeof exoLogic.isExoPointReachableFromPlayer !== 'function' || exoLogic.isExoPointReachableFromPlayer({
+                playerX: gameState.playerX,
+                playerY: gameState.playerY,
+                targetX: et.x,
+                targetY: et.y,
+                obstacles,
+                bounds: getLoadedRegionWorldBounds(),
+                clearance: minClear,
+                playerRadius: pad,
+                stepPx: 20,
+                maxNodes: Number.isFinite(spec.maxSearchNodes) ? spec.maxSearchNodes : 15000,
+            });
+            if (clearOfBlack && reachable) continue;
+
+            const relocated = resolveAccessibleExoPosition({ x: et.x, y: et.y });
+            if (!relocated) {
+                if (!isCoopConnected) {
+                    if (list.length <= 1) {
+                        cleanupExitTriangle();
+                    } else {
+                        removeExitTriangleById(et.id);
+                    }
+                    changed = true;
+                }
+                continue;
+            }
+
+            // En co-op mantenemos sincronía de formación y solo reubicamos si choca contra un bloque negro directo
+            if (isCoopConnected && clearOfBlack) continue;
+
+            et.x = relocated.x;
+            et.y = relocated.y;
+            if (et.element && et.element.style) {
+                et.element.style.left = `${et.x - 12}px`;
+                et.element.style.top = `${et.y - 12}px`;
+            }
+            changed = true;
+        }
+
+        if (changed) {
+            syncNearestExitTrianglePointer();
+            refreshExoMinimap();
+        }
+    } finally {
+        ensureActiveExitTriangleAccessible._running = false;
+    }
+}
+
+function cleanupExitTriangle() {
+    if (typeof gameState === 'undefined' || !gameState) return;
+    if (typeof window !== 'undefined') {
+        window._pendingExoClaimId = null;
+        if (window._pendingExoClaimTimer) {
+            clearTimeout(window._pendingExoClaimTimer);
+            window._pendingExoClaimTimer = null;
+        }
+    }
+    const list = Array.isArray(gameState.exitTriangles) ? gameState.exitTriangles : [];
+    for (let i = 0; i < list.length; i++) {
+        const et = list[i];
+        if (!et) continue;
+        if (et.sound && et.sound.source && typeof window !== 'undefined' && window.SOUND_SYSTEM) {
+            try { SOUND_SYSTEM.stopSource(et.sound.source); } catch (_) {}
+        }
+        if (et.element) {
+            try { et.element.remove(); } catch (_) {}
+        }
+    }
+    if (gameState.exitTriangle) {
+        const legacy = gameState.exitTriangle;
+        if (legacy.sound && legacy.sound.source && typeof window !== 'undefined' && window.SOUND_SYSTEM) {
+            try { SOUND_SYSTEM.stopSource(legacy.sound.source); } catch (_) {}
+        }
+        if (legacy.element) {
+            try { legacy.element.remove(); } catch (_) {}
+        }
+    }
+    gameState.exitTriangles = [];
+    gameState.exitTriangle = null;
+    stopExoRadarSound();
+    refreshExoMinimap();
+}
+
 function triggerBubbleEvent(targetPoint) {
     if (!gameState.gameStarted || !gameState.gameActive) return;
     if (gameState.blackTurboActive) return;
-    if (gameState.exitTriangle) return;
+    if (getActiveExitTriangles().length > 0 || gameState.exitTriangle) return;
 
     // Verificación estricta de accesibilidad: solo coloca la exonave en una celda
     // libre de bloques negros y alcanzable desde la nave del jugador.
@@ -6417,55 +6696,46 @@ function triggerBubbleEvent(targetPoint) {
             ? SHIP_EFFECTS_LOGIC.pickExoShipLaunchAngle()
             : (Math.random() * Math.PI * 2 - Math.PI));
 
-    const exitTriangle = {
+    // Co-op sincronizado: delegar spawn al servidor autoritativo (N exonaves = jugadores en sala, sin duplicación)
+    if (
+        typeof window !== 'undefined' &&
+        window.MULTIPLAYER_CLIENT &&
+        typeof window.MULTIPLAYER_CLIENT.isConnected === 'function' &&
+        window.MULTIPLAYER_CLIENT.isConnected() &&
+        typeof window.MULTIPLAYER_CLIENT.sendExoSpawn === 'function'
+    ) {
+        window.MULTIPLAYER_CLIENT.sendExoSpawn({
+            x: finalTarget.x,
+            y: finalTarget.y,
+            angle: launchAngle,
+        });
+        return;
+    }
+
+    const exitTriangle = createExitTriangleEntity({
+        id: `exo_solo_${Date.now()}`,
         x: finalTarget.x,
         y: finalTarget.y,
-        width: 24,
-        height: 24,
-        isExit: true,
-        type: 'exitTriangle',
-        color: '#000000',
-        radius: 12,
-        angle: launchAngle
-    };
-    
-    const element = document.createElement('div');
-    element.className = 'exit-triangle-spawned';
-    const cssRotDeg = ((launchAngle + Math.PI * 0.5) * (180 / Math.PI)).toFixed(2);
-    element.style.cssText = `
-        position: absolute;
-        width: 0;
-        height: 0;
-        border-left: 12px solid transparent;
-        border-right: 12px solid transparent;
-        border-bottom: 24px solid black;
-        left: ${exitTriangle.x - 12}px;
-        top: ${exitTriangle.y - 12}px;
-        transform: rotate(${cssRotDeg}deg);
-        z-index: 5000;
-        filter: drop-shadow(0 0 20px rgba(0,0,0,0.8));
-        animation: triangle-pulse 2s infinite alternate;
-    `;
-    if (typeof CANVAS_RENDER !== 'undefined' && CANVAS_RENDER && CANVAS_RENDER.canvas) {
-        element.style.display = 'none';
-    }
-    worldContainer.appendChild(element);
-    exitTriangle.element = element;
-    
+        angle: launchAngle,
+    });
+    gameState.exitTriangles = [exitTriangle];
     gameState.exitTriangle = exitTriangle;
 
-    if (typeof minimapLastUpdate === 'number') {
-        minimapLastUpdate = 0;
-    }
-    if (typeof updateMinimapCached === 'function') {
-        updateMinimapCached();
-    }
-    
+    refreshExoMinimap();
+
     // T4: Sonido tipo radar (loop + volumen variable)
-    if (window.SOUND_SYSTEM) {
-        // Aumentamos volumen inicial y pitch para que sea más "intenso"
-        gameState.exitTriangle.sound = SOUND_SYSTEM.play('spawn_start', 1.0, 1.5, true, false);
+    const radarSound = ensureExoRadarSound();
+    if (radarSound) {
+        exitTriangle.sound = radarSound;
     }
+}
+
+if (typeof window !== 'undefined') {
+    window.getActiveExitTriangles = getActiveExitTriangles;
+    window.syncNearestExitTrianglePointer = syncNearestExitTrianglePointer;
+    window.applySyncedExitTriangles = applySyncedExitTriangles;
+    window.removeExitTriangleById = removeExitTriangleById;
+    window.handleRemoteExitTriangleClaimed = handleRemoteExitTriangleClaimed;
 }
 
 function emitWorldAnnouncement(text, worldX, worldY, color = '#7dd3fc') {

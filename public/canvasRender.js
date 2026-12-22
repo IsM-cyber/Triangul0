@@ -2779,103 +2779,113 @@
         },
 
         drawExitTriangle() {
-            const et = typeof gameState !== 'undefined' && gameState ? gameState.exitTriangle : null;
-            if (!et || !Number.isFinite(et.x) || !Number.isFinite(et.y)) return;
-            if (et.element && et.element.style && et.element.style.display !== 'none') {
-                et.element.style.display = 'none';
-            }
-
-            const pos = this.worldToScreen(et.x, et.y);
-            if (pos.sx < -44 || pos.sx > this.logicalW + 44 || pos.sy < -44 || pos.sy > this.logicalH + 44) return;
+            if (typeof gameState === 'undefined' || !gameState) return;
+            const list = (Array.isArray(gameState.exitTriangles) && gameState.exitTriangles.length > 0)
+                ? gameState.exitTriangles
+                : (gameState.exitTriangle ? [gameState.exitTriangle] : []);
+            if (list.length === 0) return;
 
             const ctx = this.ctx;
             const now = this._frameNow || Date.now();
-            const hoverY = Math.sin(now * 0.0028) * 1.15;
-            const sx = pos.sx;
-            const sy = pos.sy + hoverY;
-            const pulse = 0.5 + 0.5 * Math.sin(now * 0.0052);
             const shipLogic = typeof SHIP_EFFECTS_LOGIC !== 'undefined' ? SHIP_EFFECTS_LOGIC : null;
             const spec = shipLogic && shipLogic.EXO_BOOSTER_SPEC ? shipLogic.EXO_BOOSTER_SPEC : null;
             const worldSize = spec ? spec.worldSize : 32;
             const halfSize = worldSize * 0.5;
             const nx = spec ? spec.nozzleOffsetX : 4.7;
             const nBot = spec ? spec.nozzleBottomY : 13.6;
-
-            ctx.save();
-            ctx.translate(sx, sy);
-            const rotRad = (shipLogic && typeof shipLogic.resolveExoShipCanvasRotationRad === 'function')
-                ? shipLogic.resolveExoShipCanvasRotationRad(et.angle)
-                : (Number.isFinite(et.angle) ? (et.angle + Math.PI * 0.5) : 0);
-            if (rotRad) {
-                ctx.rotate(rotRad);
-            }
-
-            // Sombra proyectada de la exonave en flotación
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.44)';
-            ctx.beginPath();
-            ctx.moveTo(0, -11.5);
-            ctx.lineTo(14.0, 11.2);
-            ctx.lineTo(-14.0, 11.2);
-            ctx.closePath();
-            ctx.fill();
-
-            // Halo frío sutil alrededor del módulo modular y sus propulsores traseros
-            if (typeof ctx.createRadialGradient === 'function') {
-                const aura = ctx.createRadialGradient(0, 3, 2, 0, 3, 21);
-                aura.addColorStop(0, `rgba(92, 116, 198, ${(0.22 + pulse * 0.14).toFixed(3)})`);
-                aura.addColorStop(0.6, `rgba(28, 36, 72, ${(0.12 + pulse * 0.08).toFixed(3)})`);
-                aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
-                ctx.fillStyle = aura;
-                ctx.beginPath();
-                ctx.arc(0, 3, 21, 0, Math.PI * 2);
-                ctx.fill();
-            }
-
-            // Conos de ralentí pre-ignición en los dos propulsores extra traseros
             const idlePalette = { outer: '#312e81', mid: '#6366f1', core: '#c7d2fe', glowRgb: '99,102,241' };
-            const idleStrength = 0.24 + pulse * 0.16;
-            this._drawThrusterPlume(ctx, -nx, nBot - 0.5, Math.PI / 2, idleStrength, idlePalette, 0.55, 0.78);
-            this._drawThrusterPlume(ctx, nx, nBot - 0.5, Math.PI / 2, idleStrength, idlePalette, 0.55, 0.78);
-
-            // Sprite 4x supersampleado de la exonave con cuna triangular vacía
             const openSprite = this._getExoShipSprite(false);
-            if (openSprite && typeof ctx.drawImage === 'function') {
-                ctx.drawImage(openSprite, -halfSize, -halfSize, worldSize, worldSize);
-            } else {
-                // Fallback vectorial si no hay canvas offscreen (tests headless)
-                ctx.fillStyle = '#0f1320';
-                ctx.beginPath();
-                ctx.moveTo(0, -12.4);
-                ctx.lineTo(13.4, 9.6);
-                ctx.lineTo(-13.4, 9.6);
-                ctx.closePath();
-                ctx.fill();
-            }
-
-            // Chevrons guía pulsantes dentro de la cuna central indicando el encastre de la nave
-            ctx.strokeStyle = `rgba(147, 197, 253, ${(0.32 + pulse * 0.46).toFixed(3)})`;
-            ctx.lineWidth = 1.05;
-            ctx.beginPath();
-            ctx.moveTo(-2.8, 3.0);
-            ctx.lineTo(0, 0.2);
-            ctx.lineTo(2.8, 3.0);
-            ctx.moveTo(-2.1, -0.8);
-            ctx.lineTo(0, -2.9);
-            ctx.lineTo(2.1, -0.8);
-            ctx.stroke();
-
-            // LEDs de seguro en los 3 puntos de acople
             const lockPts = [
                 { x: 0, y: -8.4 },
                 { x: -7.0, y: 5.2 },
                 { x: 7.0, y: 5.2 },
             ];
-            ctx.fillStyle = `rgba(185, 228, 255, ${(0.5 + pulse * 0.45).toFixed(3)})`;
-            for (let i = 0; i < lockPts.length; i++) {
-                ctx.fillRect(lockPts[i].x - 0.65, lockPts[i].y - 0.65, 1.3, 1.3);
-            }
 
-            ctx.restore();
+            for (let si = 0; si < list.length; si++) {
+                const et = list[si];
+                if (!et || !Number.isFinite(et.x) || !Number.isFinite(et.y)) continue;
+                if (et.element && et.element.style && et.element.style.display !== 'none') {
+                    et.element.style.display = 'none';
+                }
+
+                const pos = this.worldToScreen(et.x, et.y);
+                if (pos.sx < -44 || pos.sx > this.logicalW + 44 || pos.sy < -44 || pos.sy > this.logicalH + 44) continue;
+
+                const phase = si * 1.15;
+                const hoverY = Math.sin(now * 0.0028 + phase) * 1.15;
+                const sx = pos.sx;
+                const sy = pos.sy + hoverY;
+                const pulse = 0.5 + 0.5 * Math.sin(now * 0.0052 + phase);
+
+                ctx.save();
+                ctx.translate(sx, sy);
+                const rotRad = (shipLogic && typeof shipLogic.resolveExoShipCanvasRotationRad === 'function')
+                    ? shipLogic.resolveExoShipCanvasRotationRad(et.angle)
+                    : (Number.isFinite(et.angle) ? (et.angle + Math.PI * 0.5) : 0);
+                if (rotRad) {
+                    ctx.rotate(rotRad);
+                }
+
+                // Sombra proyectada de la exonave en flotación
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.44)';
+                ctx.beginPath();
+                ctx.moveTo(0, -11.5);
+                ctx.lineTo(14.0, 11.2);
+                ctx.lineTo(-14.0, 11.2);
+                ctx.closePath();
+                ctx.fill();
+
+                // Halo frío sutil alrededor del módulo modular y sus propulsores traseros
+                if (typeof ctx.createRadialGradient === 'function') {
+                    const aura = ctx.createRadialGradient(0, 3, 2, 0, 3, 21);
+                    aura.addColorStop(0, `rgba(92, 116, 198, ${(0.22 + pulse * 0.14).toFixed(3)})`);
+                    aura.addColorStop(0.6, `rgba(28, 36, 72, ${(0.12 + pulse * 0.08).toFixed(3)})`);
+                    aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                    ctx.fillStyle = aura;
+                    ctx.beginPath();
+                    ctx.arc(0, 3, 21, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // Conos de ralentí pre-ignición en los dos propulsores extra traseros
+                const idleStrength = 0.24 + pulse * 0.16;
+                this._drawThrusterPlume(ctx, -nx, nBot - 0.5, Math.PI / 2, idleStrength, idlePalette, 0.55, 0.78);
+                this._drawThrusterPlume(ctx, nx, nBot - 0.5, Math.PI / 2, idleStrength, idlePalette, 0.55, 0.78);
+
+                // Sprite 4x supersampleado de la exonave con cuna triangular vacía
+                if (openSprite && typeof ctx.drawImage === 'function') {
+                    ctx.drawImage(openSprite, -halfSize, -halfSize, worldSize, worldSize);
+                } else {
+                    // Fallback vectorial si no hay canvas offscreen (tests headless)
+                    ctx.fillStyle = '#0f1320';
+                    ctx.beginPath();
+                    ctx.moveTo(0, -12.4);
+                    ctx.lineTo(13.4, 9.6);
+                    ctx.lineTo(-13.4, 9.6);
+                    ctx.closePath();
+                    ctx.fill();
+                }
+
+                // Chevrons guía pulsantes dentro de la cuna central indicando el encastre de la nave
+                ctx.strokeStyle = `rgba(147, 197, 253, ${(0.32 + pulse * 0.46).toFixed(3)})`;
+                ctx.lineWidth = 1.05;
+                ctx.beginPath();
+                ctx.moveTo(-2.8, 3.0);
+                ctx.lineTo(0, 0.2);
+                ctx.lineTo(2.8, 3.0);
+                ctx.moveTo(-2.1, -0.8);
+                ctx.lineTo(0, -2.9);
+                ctx.lineTo(2.1, -0.8);
+                ctx.stroke();
+
+                // LEDs de seguro en los 3 puntos de acople
+                ctx.fillStyle = `rgba(185, 228, 255, ${(0.5 + pulse * 0.45).toFixed(3)})`;
+                for (let i = 0; i < lockPts.length; i++) {
+                    ctx.fillRect(lockPts[i].x - 0.65, lockPts[i].y - 0.65, 1.3, 1.3);
+                }
+
+                ctx.restore();
+            }
         },
 
         drawDetachedExoShip(deltaTime = 0) {

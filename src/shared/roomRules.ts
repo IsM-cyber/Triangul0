@@ -600,3 +600,83 @@ export function sanitizePickupSpawn(raw: unknown): SyncedAmmoPickup | null {
   };
 }
 
+export interface SyncedExitTriangle {
+  id: string;
+  x: number;
+  y: number;
+  angle: number;
+}
+
+export interface ExoShipSpawnInput {
+  x: number;
+  y: number;
+  angle: number;
+}
+
+function normalizeAngleRad(angle: number): number {
+  let a = angle;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+export function sanitizeExoSpawnInput(raw: unknown): ExoShipSpawnInput | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const input = raw as Record<string, unknown>;
+  const x = Number(input.x);
+  const y = Number(input.y);
+  const angle = Number(input.angle);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(angle)) {
+    return null;
+  }
+  return {
+    x: Math.round(clampFinite(x, -1e7, 1e7, 0) * 10) / 10,
+    y: Math.round(clampFinite(y, -1e7, 1e7, 0) * 10) / 10,
+    angle: Math.round(normalizeAngleRad(angle) * 10000) / 10000,
+  };
+}
+
+export function buildExoShipSquadPositions(
+  anchorX: number,
+  anchorY: number,
+  angle: number,
+  playerCount: number,
+  spacingPx = 46,
+): Array<{ x: number; y: number; angle: number }> {
+  const count = Math.max(1, Math.min(MAX_ROOM_PLAYERS, Math.floor(Number.isFinite(playerCount) ? playerCount : 1)));
+  const cleanAngle = Math.round(normalizeAngleRad(Number.isFinite(angle) ? angle : 0) * 10000) / 10000;
+  const spacing = Math.max(42, Math.min(120, Number.isFinite(spacingPx) ? spacingPx : 46));
+  const fx = Math.cos(cleanAngle);
+  const fy = Math.sin(cleanAngle);
+  const rx = -fy;
+  const ry = fx;
+
+  let localOffsets: Array<{ fwd: number; side: number }>;
+  if (count === 1) {
+    localOffsets = [{ fwd: 0, side: 0 }];
+  } else if (count === 2) {
+    localOffsets = [
+      { fwd: 0, side: -0.52 * spacing },
+      { fwd: 0, side: 0.52 * spacing },
+    ];
+  } else if (count === 3) {
+    localOffsets = [
+      { fwd: 0, side: 0 },
+      { fwd: -0.88 * spacing, side: -0.62 * spacing },
+      { fwd: -0.88 * spacing, side: 0.62 * spacing },
+    ];
+  } else {
+    localOffsets = [
+      { fwd: 0, side: 0 },
+      { fwd: -0.78 * spacing, side: -0.66 * spacing },
+      { fwd: -0.78 * spacing, side: 0.66 * spacing },
+      { fwd: -1.52 * spacing, side: 0 },
+    ];
+  }
+
+  return localOffsets.slice(0, count).map((offset) => ({
+    x: Math.round((anchorX + fx * offset.fwd + rx * offset.side) * 10) / 10,
+    y: Math.round((anchorY + fy * offset.fwd + ry * offset.side) * 10) / 10,
+    angle: cleanAngle,
+  }));
+}

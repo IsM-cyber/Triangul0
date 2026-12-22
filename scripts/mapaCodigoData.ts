@@ -219,8 +219,8 @@ export const LIFECYCLE_FLOWS: LifecycleFlow[] = [
         stepNumber: 5,
         title: 'Detección de aislamiento, Turbo Negro y Nueva Base',
         filePath: 'public/gameFunctions.js',
-        trigger: 'detectIsolation() → triggerBubbleEvent() → ensureActiveExitTriangleAccessible() → startBlackTurbo()',
-        detail: 'El BFS con chequeo de segmentos (<600 nodos) y findAccessibleExoSpawnPoint (20 px) garantizan que la Exonave nazca en suelo alcanzable y libre de bloques negros; al encastrar activa Turbo Negro según turbo_on (~86.1 s), libera la nave azul y transforma la exonave en Base Permanente.',
+        trigger: 'detectIsolation() → triggerBubbleEvent() → exo:spawn/exo:spawned → exo:claim/exo:claimed → startBlackTurbo()',
+        detail: 'El BFS con chequeo de segmentos (<600 nodos) y findAccessibleExoSpawnPoint (20 px) garantizan que cada Exonave nazca en suelo alcanzable y libre de bloques negros. En Co-op cualquier jugador dispara el evento sin duplicación: el servidor genera N exonaves en formación compacta (mismo ángulo de destino) según jugadores conectados y consume cada nave individualmente al abordarla hasta agotarse.',
       },
     ],
   },
@@ -270,9 +270,9 @@ export const CODE_FILES: CodeFileEntry[] = [
     blocks: [
       {
         lines: 'L1–L170',
-        title: 'Reglas puras Co-op y PRNG por semilla',
-        symbols: ['MAX_ROOM_PLAYERS', 'generateRoomCode', 'createSeededRng', 'sanitizePlayerStateInput', 'mergeDestroyedBrickKey', 'mergeSharedExtraBase'],
-        description: 'Permite compartir exactamente el mismo mapa central por semilla y validar cada mensaje en cliente y servidor.',
+        title: 'Reglas puras Co-op, PRNG por semilla y escuadrón de exonaves',
+        symbols: ['MAX_ROOM_PLAYERS', 'generateRoomCode', 'createSeededRng', 'sanitizePlayerStateInput', 'mergeDestroyedBrickKey', 'mergeSharedExtraBase', 'sanitizeExoSpawnInput', 'buildExoShipSquadPositions'],
+        description: 'Permite compartir exactamente el mismo mapa central por semilla, validar cada mensaje en cliente/servidor y calcular formaciones compactas de N exonaves (1..4) con mismo ángulo y separación ≥42 px.',
       },
     ],
   },
@@ -290,7 +290,7 @@ export const CODE_FILES: CodeFileEntry[] = [
         lines: 'L1–L410',
         title: 'RoomManager + attachRoomWebSocketServer',
         symbols: ['RoomManager', 'joinPlayer', 'handleMessage', 'attachRoomWebSocketServer'],
-        description: 'Gestiona hasta 4 jugadores por sala, replica `room:snapshot`, `fx:muzzle`, `brick:destroyed` y `base:created`.',
+        description: 'Gestiona hasta 4 jugadores por sala, replica `room:snapshot`, `fx:muzzle`, `brick:destroyed`, `base:created`, `exo:spawned` (N = jugadores conectados, sin duplicación si ya hay activas) y `exo:claimed` (idempotente, consumo uno a uno hasta agotarse + sync en `room:welcome`).',
       },
     ],
   },
@@ -306,9 +306,9 @@ export const CODE_FILES: CodeFileEntry[] = [
     blocks: [
       {
         lines: 'L1–L330',
-        title: 'Ciclo WS, interpolación y suscripción UI',
-        symbols: ['MULTIPLAYER_CLIENT', 'createRoom', 'joinRoom', 'maybeSendPlayerState', 'getRemotePlayersSnapshot'],
-        description: 'Mantiene sincronía en tiempo real de 2–4 naves sin afectar al modo individual 1P cuando no hay sala activa.',
+        title: 'Ciclo WS, interpolación, exonaves Co-op y suscripción UI',
+        symbols: ['MULTIPLAYER_CLIENT', 'createRoom', 'joinRoom', 'maybeSendPlayerState', 'getRemotePlayersSnapshot', 'sendExoSpawn', 'sendExoClaim'],
+        description: 'Mantiene sincronía en tiempo real de 2–4 naves y del escuadrón de exonaves (`exo:spawned`, `exo:claimed`, hidratación en `room:welcome`) sin afectar al modo individual 1P cuando no hay sala activa.',
       },
     ],
   },
@@ -652,9 +652,9 @@ export const CODE_FILES: CodeFileEntry[] = [
       },
       {
         lines: 'L306–L625',
-        title: '2. Minimapa Canvas cacheado (base más cercana + exonave remota) y regiones',
+        title: '2. Minimapa Canvas cacheado (base más cercana + escuadrón de exonaves) y regiones',
         symbols: ['ensureMinimapCanvas', 'updateMinimapCached', 'getNearestHomeBase', 'updateCurrentRegion'],
-        description: 'Dibuja cada 66 ms regiones exploradas, bloques, ladrillos, bestias, todas las bases de recarga, flecha direccional hacia la base más cercana cuando está fuera del minimapa y marcador celeste en el borde para la exonave aunque supere 900 px.',
+        description: 'Dibuja cada 66 ms regiones exploradas, bloques, ladrillos, bestias, todas las bases de recarga, flecha direccional hacia la base más cercana y marcadores celestes para cada exonave activa del escuadrón (dentro o fijada en el borde).',
       },
       {
         lines: 'L546–L790',
@@ -706,9 +706,9 @@ export const CODE_FILES: CodeFileEntry[] = [
       },
       {
         lines: 'L4600–L5255',
-        title: '11. Game Over, Color Global, Aislamiento BFS y Spawn Blindado de Exonave',
-        symbols: ['shoot', 'endGame', 'toggleMinimap', 'updateWorldColorBasedOnLevel', 'getLoadedRegionWorldBounds', 'ensureNeighborRegionsLoadedForExo', 'detectIsolation', 'resolveAccessibleExoPosition', 'ensureActiveExitTriangleAccessible', 'triggerBubbleEvent'],
-        description: 'Pinta globalmente todas las regiones visibles en ciclo azul↔rojo, precarga regiones vecinas ±1 para detectar bloques gigantes salientes, exige despeje ≥14–16 px + alcanzabilidad BFS para cada exonave (refrescando minimapa) y relocaliza si aparece un obstáculo.',
+        title: '11. Game Over, Color Global, Aislamiento BFS y Escuadrón Sincronizado de Exonaves',
+        symbols: ['shoot', 'endGame', 'toggleMinimap', 'updateWorldColorBasedOnLevel', 'getLoadedRegionWorldBounds', 'ensureNeighborRegionsLoadedForExo', 'detectIsolation', 'resolveAccessibleExoPosition', 'getActiveExitTriangles', 'applySyncedExitTriangles', 'removeExitTriangleById', 'handleRemoteExitTriangleClaimed', 'ensureActiveExitTriangleAccessible', 'triggerBubbleEvent'],
+        description: 'Pinta globalmente todas las regiones visibles en ciclo azul↔rojo, precarga regiones vecinas ±1, exige despeje ≥14–16 px + alcanzabilidad BFS y coordina escuadrones de exonaves en Co-op (`exitTriangles[]`, mismo ángulo, consumo individual hasta agotarse, puntero `exitTriangle` al ejemplar más cercano).',
       },
       {
         lines: 'L5256–L5701',

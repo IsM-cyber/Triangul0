@@ -717,7 +717,7 @@
                                 detectIsolation();
                             }
                         }
-                        if (gameState.exitTriangle && (!window.lastExoAccessCheck || timestamp - window.lastExoAccessCheck > 400)) {
+                        if (((Array.isArray(gameState.exitTriangles) && gameState.exitTriangles.length > 0) || gameState.exitTriangle) && (!window.lastExoAccessCheck || timestamp - window.lastExoAccessCheck > 400)) {
                             window.lastExoAccessCheck = timestamp;
                             if (typeof ensureActiveExitTriangleAccessible === 'function') {
                                 ensureActiveExitTriangleAccessible();
@@ -748,31 +748,63 @@
                             cleanupOldStains();
                         }
 
-                        // T5: Detección de colisión con el triángulo de salida
-                        if (gameState.exitTriangle) {
-                            const dx = gameState.playerX - gameState.exitTriangle.x;
-                            const dy = gameState.playerY - gameState.exitTriangle.y;
-                            const distance = Math.sqrt(dx * dx + dy * dy);
-
-                            // ACTIVACIÓN DEL TURBO NEGRO (30px de radio)
-                            if (distance < 30) {
-                                console.log("¡Colisión con triángulo de escape! Activando Turbo Negro.");
-                                startBlackTurbo(gameState.exitTriangle.angle);
-
-                                // Limpiar triángulo
-                                if (typeof cleanupExitTriangle === 'function') {
-                                    cleanupExitTriangle();
-                                } else {
-                                    if (gameState.exitTriangle.sound) SOUND_SYSTEM.stopSource(gameState.exitTriangle.sound.source);
-                                    if (gameState.exitTriangle.element) gameState.exitTriangle.element.remove();
-                                    gameState.exitTriangle = null;
+                        // T5: Detección de colisión con cualquier exonave activa del escuadrón (se consumen de a una hasta agotarse)
+                        const activeExoList = typeof getActiveExitTriangles === 'function'
+                            ? getActiveExitTriangles()
+                            : (gameState.exitTriangle ? [gameState.exitTriangle] : []);
+                        if (activeExoList.length > 0) {
+                            let nearestShip = null;
+                            let nearestDist = Infinity;
+                            for (let ei = 0; ei < activeExoList.length; ei++) {
+                                const ship = activeExoList[ei];
+                                if (!ship || !Number.isFinite(ship.x) || !Number.isFinite(ship.y)) continue;
+                                const dx = gameState.playerX - ship.x;
+                                const dy = gameState.playerY - ship.y;
+                                const d = Math.sqrt(dx * dx + dy * dy);
+                                if (d < nearestDist) {
+                                    nearestDist = d;
+                                    nearestShip = ship;
                                 }
-                            } else {
-                                // Actualizar volumen del sonido (Radar)
-                                if (gameState.exitTriangle.sound && gameState.exitTriangle.sound.gainNode) {
-                                    const maxDist = 800; // Distancia máxima para oírlo
-                                    const vol = Math.max(0.1, Math.min(1.0, 1 - (distance / maxDist)));
-                                    gameState.exitTriangle.sound.gainNode.gain.value = vol;
+                            }
+
+                            if (nearestShip) {
+                                gameState.exitTriangle = nearestShip;
+                                // ACTIVACIÓN DEL TURBO NEGRO (30px de radio)
+                                if (nearestDist < 30 && !gameState.blackTurboActive) {
+                                    const isCoopConnected = Boolean(
+                                        window.MULTIPLAYER_CLIENT &&
+                                        typeof window.MULTIPLAYER_CLIENT.isConnected === 'function' &&
+                                        window.MULTIPLAYER_CLIENT.isConnected() &&
+                                        typeof window.MULTIPLAYER_CLIENT.sendExoClaim === 'function'
+                                    );
+                                    if (isCoopConnected) {
+                                        if (!window._pendingExoClaimId) {
+                                            window._pendingExoClaimId = nearestShip.id;
+                                            if (window._pendingExoClaimTimer) clearTimeout(window._pendingExoClaimTimer);
+                                            window._pendingExoClaimTimer = setTimeout(() => {
+                                                window._pendingExoClaimId = null;
+                                                window._pendingExoClaimTimer = null;
+                                            }, 2000);
+                                            window.MULTIPLAYER_CLIENT.sendExoClaim(nearestShip.id);
+                                        }
+                                    } else {
+                                        console.log("¡Colisión con triángulo de escape! Activando Turbo Negro.");
+                                        const launchAngle = nearestShip.angle;
+                                        if (typeof removeExitTriangleById === 'function') {
+                                            removeExitTriangleById(nearestShip.id);
+                                        } else if (typeof cleanupExitTriangle === 'function') {
+                                            cleanupExitTriangle();
+                                        }
+                                        startBlackTurbo(launchAngle);
+                                    }
+                                } else {
+                                    // Actualizar volumen del sonido (Radar) según la exonave más cercana
+                                    const radarObj = window._exoRadarSound || nearestShip.sound;
+                                    if (radarObj && radarObj.gainNode) {
+                                        const maxDist = 800;
+                                        const vol = Math.max(0.1, Math.min(1.0, 1 - (nearestDist / maxDist)));
+                                        radarObj.gainNode.gain.value = vol;
+                                    }
                                 }
                             }
                         }

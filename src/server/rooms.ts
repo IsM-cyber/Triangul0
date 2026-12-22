@@ -5,6 +5,7 @@ import { isOriginAllowed, parseAllowedOrigins } from './cors.ts';
 import {
   MAX_ROOM_PLAYERS,
   applyServerEnemyDamage,
+  buildExoShipSquadPositions,
   compactEnemySnapshotForWire,
   createShipWreckRecord,
   generateRoomCode,
@@ -17,6 +18,7 @@ import {
   normalizeEnemyId,
   normalizeRoomCode,
   sanitizeEnemySyncList,
+  sanitizeExoSpawnInput,
   sanitizePickupSpawn,
   sanitizePlayerName,
   sanitizePlayerStateInput,
@@ -25,6 +27,7 @@ import {
   type SharedExtraBase,
   type SyncedAmmoPickup,
   type SyncedEnemySnapshot,
+  type SyncedExitTriangle,
 } from '../shared/roomRules.ts';
 
 export interface CentralRegionTemplatePayload {
@@ -79,6 +82,8 @@ interface RoomRecord {
   enemies: Map<string, SyncedEnemySnapshot>;
   killedEnemyIds: Set<string>;
   pickups: Map<string, SyncedAmmoPickup>;
+  exitTriangles: SyncedExitTriangle[];
+  exoBatchSeq: number;
   colorCycleDirection: 'to-red' | 'to-blue';
   colorCycleAnchorCount: number;
   players: Map<string, InternalRoomPlayer>;
@@ -216,6 +221,8 @@ export class RoomManager {
       enemies: new Map(),
       killedEnemyIds: new Set(),
       pickups: new Map(),
+      exitTriangles: [],
+      exoBatchSeq: 0,
       colorCycleDirection: options.colorCycleDirection === 'to-blue' ? 'to-blue' : 'to-red',
       colorCycleAnchorCount:
         Number.isFinite(options.colorCycleAnchorCount) && Number(options.colorCycleAnchorCount) >= 1
@@ -439,6 +446,7 @@ export class RoomManager {
       enemies: Array.from(room.enemies.values()).map(compactEnemySnapshotForWire),
       killedEnemyIds: Array.from(room.killedEnemyIds),
       pickups: Array.from(room.pickups.values()),
+      exitTriangles: room.exitTriangles,
       colorCycleDirection: room.colorCycleDirection,
       colorCycleAnchorCount: room.colorCycleAnchorCount,
       serverTime: Date.now(),
@@ -818,6 +826,56 @@ export class RoomManager {
           pickupId,
           collectorId: player.id,
           ammo: existing.ammo,
+        });
+        break;
+      }
+
+      case 'exo:spawn': {
+        // Cualquier jugador conectado puede disparar el evento, sin duplicación si ya hay exonaves activas
+        if (room.exitTriangles.length > 0) return;
+        const spawnInput = sanitizeExoSpawnInput(msg);
+        if (!spawnInput) return;
+        const connectedCount = Array.from(room.players.values()).filter((p) => p.connected).length;
+        const squadSize = Math.max(1, Math.min(MAX_ROOM_PLAYERS, connectedCount));
+        room.exoBatchSeq += 1;
+        const batchId = `${room.exoBatchSeq}_${Date.now()}`;
+        const positions = buildExoShipSquadPositions(
+          spawnInput.x,
+          spawnInput.y,
+          spawnInput.angle,
+          squadSize,
+          46,
+        );
+        room.exitTriangles = positions.map((pos, idx) => ({
+          id: `exo_${batchId}_${idx}`,
+          x: pos.x,
+          y: pos.y,
+          angle: pos.angle,
+        }));
+        this.broadcastToRoom(room, {
+          type: 'exo:spawned',
+          roomCode: room.code,
+          triggeredBy: player.id,
+          playerCount: squadSize,
+          exitTriangles: room.exitTriangles,
+        });
+        break;
+      }
+
+      case 'exo:claim': {
+        const shipId = normalizeEnemyId(msg.id);
+        if (!shipId) return;
+        const idx = room.exitTriangles.findIndex((s) => s.id === shipId);
+        if (idx === -1) return;
+        const [claimed] = room.exitTriangles.splice(idx, 1);
+        this.broadcastToRoom(room, {
+          type: 'exo:claimed',
+          roomCode: room.code,
+          id: claimed.id,
+          claimerId: player.id,
+          angle: claimed.angle,
+          remainingCount: room.exitTriangles.length,
+          exitTriangles: room.exitTriangles,
         });
         break;
       }

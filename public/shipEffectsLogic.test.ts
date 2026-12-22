@@ -1361,6 +1361,7 @@ test('detectIsolation, triggerBubbleEvent, and ensureActiveExitTriangleAccessibl
   );
 
   // Verify direct triggerBubbleEvent refuses to spawn ON a huge black block even when targeted right at its center
+  gameState.exitTriangles = [];
   gameState.exitTriangle = null;
   fnTrigger({ x: 960, y: 900 });
   const etDirect = gameState.exitTriangle as { x: number; y: number } | null;
