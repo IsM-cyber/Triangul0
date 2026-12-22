@@ -211,3 +211,58 @@ test('base energy shield protects 200px radius for 20s and pushes enemies cleanl
     shield.elapsedMs = 20001;
     assert.equal(isPointProtectedByAnyShield(900, 900, [shield]), false);
 });
+
+test('base defenses, shockwaves, and special event waves cannot trigger startSpecialEvent', () => {
+    const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+    const gf = fs.readFileSync(path.join(root, 'public/gameFunctions.js'), 'utf8');
+    const ws = fs.readFileSync(path.join(root, 'public/weaponSystem.js'), 'utf8');
+    const main = fs.readFileSync(path.join(root, 'public/main.js'), 'utf8');
+
+    assert.ok(gf.includes('function handleEnemyHit(enemy, amount, impactAngle, options = null)'));
+    assert.ok(gf.includes('const allowSpecialEvent = !(options && options.triggerSpecialEvent === false);'));
+    assert.ok(gf.includes('function finalizeEnemyDeathEffects(enemy, impactAngle, runHostSpawns = true, allowSpecialEvent = true)'));
+    assert.ok(gf.includes('fromBaseDefense: true,\n                triggerSpecialEvent: false'));
+    assert.ok(gf.includes('fromShockwave: true,\n                        triggerSpecialEvent: false'));
+    assert.ok(gf.includes('fromSpecialEventWave: true,\n                            triggerSpecialEvent: false'));
+    assert.ok(gf.includes('triggerSpecialEvent: !projectile.fromBaseDefense'));
+    assert.ok(gf.includes('function resetSpecialEventState()'));
+    assert.ok(ws.includes('applyBazookaAreaDamage(x, y, radius, areaDamage, options = null)'));
+    assert.ok(ws.includes('handleEnemyHit(enemy, areaDamage, impactAngle, options)'));
+    assert.ok(main.includes('resetSpecialEventState()'));
+});
+
+test('obstacle scaling, brick wall creation, and obstacleGrid clamp extreme scaleFactor=138.9 cleanly', () => {
+    const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+    const brickCode = fs.readFileSync(path.join(root, 'public/brickSystem.js'), 'utf8');
+    const gridCode = fs.readFileSync(path.join(root, 'public/obstacleGrid.js'), 'utf8');
+    const gf = fs.readFileSync(path.join(root, 'public/gameFunctions.js'), 'utf8');
+    const rs = fs.readFileSync(path.join(root, 'public/regionSystem.js'), 'utf8');
+
+    // Verify source guards
+    assert.ok(rs.includes('Math.min(3.5, Math.max(0.4,'));
+    assert.ok(gf.includes('const maxObstacleDim = REGION_WIDTH * 0.52;'));
+
+    // Execute BRICK_SYSTEM.createBricksFromWall under extreme scaleFactor
+    const brickFactory = new Function('REGION_WIDTH', `${brickCode}; return BRICK_SYSTEM;`);
+    const brickSystem = brickFactory(600);
+    const bricks = brickSystem.createBricksFromWall(
+        { wallType: 'principal', orientation: 'horizontal', length: 120, relX: 0.5, relY: 0.5 },
+        1,
+        1,
+        138.9,
+    );
+    assert.ok(bricks.length >= 1 && bricks.length <= 64);
+    const totalLen = bricks.reduce((acc: number, b: { width: number }) => acc + b.width, 0);
+    assert.ok(totalLen <= 560, `Expected clamped wall length <= 560, got ${totalLen}`);
+    assert.ok(bricks[0].width <= 30, `Expected clamped brick width <= 30, got ${bricks[0].width}`);
+
+    // Execute obstacleGrid.addObstacle with giant dimensions & non-finite values
+    const gridFactory = new Function(`${gridCode}; return obstacleGrid;`);
+    const grid = gridFactory();
+    grid.addObstacle({ x: NaN, y: 100, width: 50, height: 50 });
+    assert.equal(grid.grid.size, 0);
+    grid.addObstacle({ x: 900, y: 900, width: 15000, height: 15000 });
+    // Capped to <= (24+1)^2 = 625 cells instead of (15000/60)^2 = 62,500 cells
+    assert.ok(grid.grid.size <= 625, `Expected capped grid cells <= 625, got ${grid.grid.size}`);
+});
+

@@ -120,7 +120,8 @@ function getScaleFactorForRegion(regionX, regionY) {
 }
 
 function createRegionContent(regionX, regionY) {
-    const scaleFactor = getScaleFactorForRegion(regionX, regionY);
+    const rawScaleFactor = getScaleFactorForRegion(regionX, regionY);
+    const scaleFactor = Math.min(3.5, Math.max(0.4, Number.isFinite(Number(rawScaleFactor)) ? Number(rawScaleFactor) : 1.0));
     
     if (gameState.centralRegionTemplate.obstacles.length === 0) {
         createCentralRegionTemplate();

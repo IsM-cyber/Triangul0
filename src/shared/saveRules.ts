@@ -943,8 +943,8 @@ export function buildSaveSnapshot(
 
 /**
  * Auto-save triggered on Game Over (player death):
- * - Preserves explored world regions, scales, and permanent corpse/rubble stains
- * - Clears ammo, resets score/lives to 99, and resets spawn back to starting origin (900, 900)
+ * - Preserves explored world regions, scales, extra bases, and permanent corpse/rubble stains
+ * - Clears ammo, resets score/lives to 99, and respawns at the last extra base (or (900, 900) if none exist)
  */
 export function buildGameOverWorldSave(
   rawPayload: unknown,
@@ -955,12 +955,14 @@ export function buildGameOverWorldSave(
     : {};
 
   const world = sanitizeWorldState(raw, existingWorld);
+  const extraBases = Array.isArray(world.extraBases) ? world.extraBases : [];
   const derivedLevel = Math.min(32, Math.max(0, world.exploredRegions.length - 1));
   const savedRun = createEmptyRunState();
   savedRun.hasSavedRun =
     world.exploredRegions.length > 1 ||
     world.permanentStains.length > 0 ||
-    world.destroyedBricks.length > 0;
+    world.destroyedBricks.length > 0 ||
+    extraBases.length > 0;
   savedRun.savedAt = new Date().toISOString();
   savedRun.currentLevel = derivedLevel;
   savedRun.previousLevel = derivedLevel;
@@ -968,6 +970,22 @@ export function buildGameOverWorldSave(
     derivedLevel,
     toFiniteInt(raw.maxLevelReached, derivedLevel, 0, 32),
   );
+
+  // Pick the latest valid exo-ship base so players never respawn far away from the squad/frontline
+  if (extraBases.length > 0) {
+    for (let i = extraBases.length - 1; i >= 0; i--) {
+      const base = extraBases[i];
+      if (base && Number.isFinite(base.x) && Number.isFinite(base.y)) {
+        savedRun.spawn = {
+          x: base.x,
+          y: base.y,
+          regionX: Math.floor(base.x / 600),
+          regionY: Math.floor(base.y / 600),
+        };
+        break;
+      }
+    }
+  }
 
   return { world, savedRun };
 }

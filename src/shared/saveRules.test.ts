@@ -2355,3 +2355,30 @@ test('ship-wreck permanent stains persist across save, load, and game over', () 
   assert.equal(afterDeath.world.permanentStains.length, 1);
   assert.equal(afterDeath.world.permanentStains[0].type, 'ship-wreck');
 });
+
+test('buildGameOverWorldSave respawns at the latest valid extra base when extra bases exist', () => {
+  const existing = createInitialProfile('fortress_pilot', 'SEED-RESPAWN');
+  const { world, savedRun } = buildGameOverWorldSave(
+    {
+      exploredRegions: ['1,1', '46,1'],
+      extraBases: [
+        { x: 12000, y: 900, defenseLevel: 1 },
+        { x: 27840, y: 1260, defenseLevel: 2 },
+      ],
+      score: 12000,
+    },
+    existing.world,
+  );
+
+  assert.equal(world.extraBases?.length, 2);
+  assert.equal(savedRun.hasSavedRun, true);
+  assert.equal(savedRun.score, 0);
+  assert.deepEqual(savedRun.ammoCount, EMPTY_AMMO);
+  assert.deepEqual(savedRun.spawn, {
+    x: 27840,
+    y: 1260,
+    regionX: Math.floor(27840 / 600),
+    regionY: Math.floor(1260 / 600),
+  });
+});
+

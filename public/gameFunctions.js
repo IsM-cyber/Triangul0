@@ -322,7 +322,10 @@ function fireBaseTurretWeapon(base, mount, turret, weaponSpec, target, nowMs) {
             }
         }
         if (target.kind === 'enemy' && target.ref && !target.ref.deadClass) {
-            const died = handleEnemyHit(target.ref, weaponSpec.damage, aimAngle);
+            const died = handleEnemyHit(target.ref, weaponSpec.damage, aimAngle, {
+                fromBaseDefense: true,
+                triggerSpecialEvent: false
+            });
             if (died) {
                 const idx = gameState.enemies.indexOf(target.ref);
                 if (idx >= 0) {
@@ -784,7 +787,10 @@ function updateBaseShockwavesAndShields(deltaTime) {
                     const idxCheck = gameState.enemies.indexOf(e);
                     if (idxCheck < 0) continue;
                     const angle = Math.atan2(e.y - sw.y, e.x - sw.x);
-                    const died = handleEnemyHit(e, lethalDamage, angle);
+                    const died = handleEnemyHit(e, lethalDamage, angle, {
+                        fromShockwave: true,
+                        triggerSpecialEvent: false
+                    });
                     if (died) {
                         const idx = gameState.enemies.indexOf(e);
                         if (idx >= 0) {
@@ -1806,9 +1812,10 @@ function createScaledObstacleFromTemplate(template, regionX, regionY, scaleFacto
     // y el canvas los dibuja directo. NO creamos su div en el DOM: esto elimina de verdad
     // esos nodos (memoria) y evita que acompañen al world-container al mover la cámara.
     const useCanvas = USE_CANVAS_RENDER && window.CANVAS_RENDER;
-    
-    const scaledWidth = template.width * scaleFactor;
-    const scaledHeight = template.height * scaleFactor;
+    const safeScale = Math.min(3.5, Math.max(0.4, Number.isFinite(Number(scaleFactor)) ? Number(scaleFactor) : 1.0));
+    const maxObstacleDim = REGION_WIDTH * 0.52;
+    const scaledWidth = Math.min(maxObstacleDim, Math.max(4, (Number(template.width) || 10) * safeScale));
+    const scaledHeight = Math.min(maxObstacleDim, Math.max(4, (Number(template.height) || 10) * safeScale));
     
     const worldX = regionX * REGION_WIDTH + template.relX * REGION_WIDTH;
     const worldY = regionY * REGION_HEIGHT + template.relY * REGION_HEIGHT;
@@ -2420,6 +2427,12 @@ let specialEventWavePending = false;
 // una onda nueva ya arranco en la partida reiniciada, esas banderas son suyas.
 let specialEventWaveToken = 0;
 
+function resetSpecialEventState() {
+    specialEventWaveActive = false;
+    specialEventWavePending = false;
+    specialEventWaveToken++;
+}
+
 // Distancia desde el centro del frente hasta el rectangulo del obstaculo. Se usa
 // la caja real y no center + halfSize (como hace la bazooka) para que un muro
 // largo que asoma dentro del frente cuente como alcanzado.
@@ -2490,7 +2503,10 @@ function applySpecialEventWaveDamage(x, y) {
                         const impactAngle = Math.atan2(enemy.y - y, enemy.x - x);
                         WEAPON_SYSTEM.createAreaDamageEffect(enemy.x, enemy.y);
 
-                        if (handleEnemyHit(enemy, SPECIAL_EVENT_WAVE_DAMAGE, impactAngle)) {
+                        if (handleEnemyHit(enemy, SPECIAL_EVENT_WAVE_DAMAGE, impactAngle, {
+                            fromSpecialEventWave: true,
+                            triggerSpecialEvent: false
+                        })) {
                             gameState.enemies.splice(i, 1);
                             gameState.currentEnemyCount--;
                         }
@@ -4172,7 +4188,7 @@ function spawnAmmoPickup(x, y, ammo, color, options = {}) {
     return pickup;
 }
 
-function finalizeEnemyDeathEffects(enemy, impactAngle, runHostSpawns = true) {
+function finalizeEnemyDeathEffects(enemy, impactAngle, runHostSpawns = true, allowSpecialEvent = true) {
     if (!enemy) return;
     if (enemy.id) {
         if (_finalizedRemoteKillIds.has(enemy.id)) return;
@@ -4180,7 +4196,9 @@ function finalizeEnemyDeathEffects(enemy, impactAngle, runHostSpawns = true) {
     }
 
     if (enemy.type === 'orange') {
-        gameState.hits++;
+        if (allowSpecialEvent) {
+            gameState.hits++;
+        }
         createOrganicOrangeExplosion(enemy.x, enemy.y, enemy.radius);
         if (typeof DIRECTED_CORPSE_SYSTEM !== 'undefined' && DIRECTED_CORPSE_SYSTEM && typeof DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse === 'function') {
             DIRECTED_CORPSE_SYSTEM.transformEnemyToCorpse(enemy, Number.isFinite(impactAngle) ? impactAngle : 0, {
@@ -4202,7 +4220,7 @@ function finalizeEnemyDeathEffects(enemy, impactAngle, runHostSpawns = true) {
             for (let k = 0; k < enemiesToCreate; k++) {
                 createEnemy('orange');
             }
-            if (!gameState.blackTurboActive && gameState.hits % 25 === 0 && gameState.hits > 0) {
+            if (allowSpecialEvent && !gameState.blackTurboActive && gameState.hits % 25 === 0 && gameState.hits > 0) {
                 startSpecialEvent();
             }
             if (shouldCreateGreenEnemy()) {
@@ -4223,7 +4241,7 @@ function finalizeEnemyDeathEffects(enemy, impactAngle, runHostSpawns = true) {
             for (let k = 0; k < 2; k++) {
                 createEnemy('fuchsia');
             }
-            if (!gameState.blackTurboActive && gameState.hits % 25 === 0 && gameState.hits > 0) {
+            if (allowSpecialEvent && !gameState.blackTurboActive && gameState.hits % 25 === 0 && gameState.hits > 0) {
                 startSpecialEvent();
             }
             if (shouldCreateGreenEnemy()) {
@@ -4249,7 +4267,7 @@ function finalizeEnemyDeathEffects(enemy, impactAngle, runHostSpawns = true) {
             if (shouldCreateGreenEnemy()) {
                 createGreenEnemy();
             }
-            if (!gameState.blackTurboActive && gameState.hits % 25 === 0 && gameState.hits > 0) {
+            if (allowSpecialEvent && !gameState.blackTurboActive && gameState.hits % 25 === 0 && gameState.hits > 0) {
                 startSpecialEvent();
             }
             spawnAmmoPickup(enemy.x, enemy.y, { bazooka: WEAPON_SYSTEM.BAZOOKA.cooldownShots, minigun: WEAPON_SYSTEM.MINIGUN.cooldownShots }, '#00ff00');
@@ -4350,8 +4368,9 @@ function finalizeEnemyDeathEffects(enemy, impactAngle, runHostSpawns = true) {
     }
 }
 
-function handleEnemyHit(enemy, amount, impactAngle) {
+function handleEnemyHit(enemy, amount, impactAngle, options = null) {
     if (!enemy || enemy.deadClass) return false;
+    const allowSpecialEvent = !(options && options.triggerSpecialEvent === false);
     // SONIDO: Rugido de dolor al recibir impacto
     if (window.SOUND_SYSTEM) {
         SOUND_SYSTEM.play('beast_pain', 0.4, 0.9 + Math.random() * 0.3);
@@ -4375,7 +4394,7 @@ function handleEnemyHit(enemy, amount, impactAngle) {
         const predictedKilled = enemy.hitsTaken >= requiredHits;
         if (predictedKilled) {
             enemy.deadClass = true;
-            finalizeEnemyDeathEffects(enemy, impactAngle, false);
+            finalizeEnemyDeathEffects(enemy, impactAngle, false, allowSpecialEvent);
             window.MULTIPLAYER_CLIENT.markEnemyKilledLocally(enemy.id);
         }
         window.MULTIPLAYER_CLIENT.sendEnemyHit(enemy.id, amount, impactAngle, enemy, false, predictedKilled);
@@ -4386,42 +4405,42 @@ function handleEnemyHit(enemy, amount, impactAngle) {
     if (enemy.type === 'orange') {
         enemy.hitsTaken += amount;
         died = true;
-        finalizeEnemyDeathEffects(enemy, impactAngle, true);
+        finalizeEnemyDeathEffects(enemy, impactAngle, true, allowSpecialEvent);
     } else if (enemy.type === 'fuchsia') {
         enemy.hitsTaken += amount;
-        gameState.hits += amount;
+        if (allowSpecialEvent) gameState.hits += amount;
         if (enemy.hitsTaken >= 25) {
             died = true;
-            finalizeEnemyDeathEffects(enemy, impactAngle, true);
+            finalizeEnemyDeathEffects(enemy, impactAngle, true, allowSpecialEvent);
         }
     } else if (enemy.type === 'green') {
         enemy.hitsTaken += amount;
-        gameState.hits += amount;
+        if (allowSpecialEvent) gameState.hits += amount;
         if (enemy.hitsTaken >= 100) {
             died = true;
-            finalizeEnemyDeathEffects(enemy, impactAngle, true);
+            finalizeEnemyDeathEffects(enemy, impactAngle, true, allowSpecialEvent);
         }
     } else if (enemy.type === 'blue') {
         enemy.hitsTaken += amount;
-        gameState.hits += amount;
+        if (allowSpecialEvent) gameState.hits += amount;
         if (enemy.hitsTaken >= 65) {
             died = true;
-            finalizeEnemyDeathEffects(enemy, impactAngle, true);
+            finalizeEnemyDeathEffects(enemy, impactAngle, true, allowSpecialEvent);
         }
     } else if (enemy.type === 'violet') {
         enemy.hitsTaken += amount;
-        gameState.hits += amount;
+        if (allowSpecialEvent) gameState.hits += amount;
         const requiredHits = (typeof VIOLET_BEAST_LOGIC !== 'undefined' && VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC)
             ? VIOLET_BEAST_LOGIC.VIOLET_BEAST_SPEC.hitsRequired
             : 50;
         if (enemy.hitsTaken >= requiredHits) {
             died = true;
-            finalizeEnemyDeathEffects(enemy, impactAngle, true);
+            finalizeEnemyDeathEffects(enemy, impactAngle, true, allowSpecialEvent);
         }
     } else if (enemy.type === 'mini-worm') {
         enemy.hitsTaken += amount;
         died = true;
-        finalizeEnemyDeathEffects(enemy, impactAngle, true);
+        finalizeEnemyDeathEffects(enemy, impactAngle, true, allowSpecialEvent);
     } else {
         enemy.hitsTaken += amount;
     }
@@ -4486,7 +4505,11 @@ function updateProjectiles() {
                     projectile.x, 
                     projectile.y, 
                     projectile.explosionRadius || 60, 
-                    projectile.areaDamage || 11
+                    projectile.areaDamage || 11,
+                    {
+                        triggerSpecialEvent: !projectile.fromBaseDefense,
+                        fromBaseDefense: Boolean(projectile.fromBaseDefense)
+                    }
                 );
             }
             WEAPON_SYSTEM.removeProjectile(projectile);
@@ -4513,7 +4536,11 @@ function updateProjectiles() {
                         projectile.x, 
                         projectile.y, 
                         projectile.explosionRadius || 60, 
-                        projectile.areaDamage || 11
+                        projectile.areaDamage || 11,
+                        {
+                            triggerSpecialEvent: !projectile.fromBaseDefense,
+                            fromBaseDefense: Boolean(projectile.fromBaseDefense)
+                        }
                     );
                 }
                 WEAPON_SYSTEM.removeProjectile(projectile);
@@ -4523,7 +4550,16 @@ function updateProjectiles() {
         }
         
         if (projectile.weaponType === "bazooka" && projectile.distanceTraveled >= projectile.maxDistance) {
-            WEAPON_SYSTEM.applyBazookaAreaDamage(projectile.x, projectile.y, projectile.explosionRadius, projectile.areaDamage);
+            WEAPON_SYSTEM.applyBazookaAreaDamage(
+                projectile.x,
+                projectile.y,
+                projectile.explosionRadius,
+                projectile.areaDamage,
+                {
+                    triggerSpecialEvent: !projectile.fromBaseDefense,
+                    fromBaseDefense: Boolean(projectile.fromBaseDefense)
+                }
+            );
             WEAPON_SYSTEM.removeProjectile(projectile);
             gameState.projectiles.splice(i, 1);
             continue;
@@ -4565,7 +4601,10 @@ function updateProjectiles() {
             
             if (impactado) {
                 const impactAngle = Math.atan2(projectile.speedY, projectile.speedX);
-                const enemyDied = handleEnemyHit(enemy, projectile.damage, impactAngle);
+                const enemyDied = handleEnemyHit(enemy, projectile.damage, impactAngle, {
+                    fromBaseDefense: Boolean(projectile.fromBaseDefense),
+                    triggerSpecialEvent: !projectile.fromBaseDefense
+                });
                 if (enemyDied) {
                     gameState.enemies.splice(j, 1);
                     gameState.currentEnemyCount--;

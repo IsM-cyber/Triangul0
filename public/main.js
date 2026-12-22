@@ -267,8 +267,8 @@
             decompressionMode: Boolean(hydratedSave && hydratedSave.decompressionMode),
             decompressionOrigin: (hydratedSave && hydratedSave.decompressionOrigin) || null,
             contractionOrigin: (hydratedSave && hydratedSave.contractionOrigin) || null,
-            contractionBaseScale: hydratedSave && Number.isFinite(hydratedSave.contractionBaseScale)
-                ? Number(hydratedSave.contractionBaseScale)
+            contractionBaseScale: hydratedSave && Number.isFinite(Number(hydratedSave.contractionBaseScale))
+                ? Math.min(10, Math.max(0.4, Number(hydratedSave.contractionBaseScale)))
                 : 1.0,
             contractionRadiusOffset: hydratedSave && Number.isFinite(hydratedSave.contractionRadiusOffset)
                 ? Number(hydratedSave.contractionRadiusOffset)
@@ -352,6 +352,13 @@
         }
         COOLDOWN_SYSTEM.init();
         RUBBLE_SYSTEM.reset();
+        if (typeof resetSpecialEventState === 'function') {
+            resetSpecialEventState();
+        }
+        window._pendingExoClaimId = null;
+        if (typeof minimapRegionCache !== 'undefined') {
+            minimapRegionCache = null;
+        }
 
         // SONIDO: Limpiar sonidos activos y voces acumuladas al iniciar/reiniciar
         clearActiveInputs();
@@ -440,9 +447,15 @@
         }
 
         regionState.loadedRegions.clear();
-        regionState.regionScales = hydratedSave && hydratedSave.regionScales
-            ? new Map(Object.entries(hydratedSave.regionScales))
-            : new Map();
+        regionState.regionScales = new Map();
+        if (hydratedSave && hydratedSave.regionScales && typeof hydratedSave.regionScales === 'object') {
+            Object.entries(hydratedSave.regionScales).forEach(([regionKey, rawVal]) => {
+                const parsed = Number(rawVal);
+                if (Number.isFinite(parsed)) {
+                    regionState.regionScales.set(regionKey, Math.min(1000, Math.max(0.4, parsed)));
+                }
+            });
+        }
         regionState.lastUpdate = 0;
 
         obstacleGrid.clear();
@@ -1424,7 +1437,19 @@
             }
         }
 
-        const hb = baseWorld.homeBase || { x: 900, y: 900 };
+        let spawnBase = (baseWorld.homeBase && Number.isFinite(Number(baseWorld.homeBase.x)) && Number.isFinite(Number(baseWorld.homeBase.y)))
+            ? baseWorld.homeBase
+            : { x: 900, y: 900 };
+        if (Array.isArray(baseWorld.extraBases) && baseWorld.extraBases.length > 0) {
+            for (let i = baseWorld.extraBases.length - 1; i >= 0; i--) {
+                const eb = baseWorld.extraBases[i];
+                if (eb && Number.isFinite(Number(eb.x)) && Number.isFinite(Number(eb.y))) {
+                    spawnBase = eb;
+                    break;
+                }
+            }
+        }
+        const hb = spawnBase;
         const hbRegionX = Math.floor(Number(hb.x) / REGION_WIDTH);
         const hbRegionY = Math.floor(Number(hb.y) / REGION_HEIGHT);
         const isHost = Boolean(window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isHost && window.MULTIPLAYER_CLIENT.isHost());

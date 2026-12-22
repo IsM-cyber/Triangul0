@@ -46,25 +46,28 @@ const BRICK_SYSTEM = {
     
     createBricksFromWall(wallDef, regionX, regionY, scaleFactor) {
         const bricks = [];
+        const safeScale = Math.min(3.5, Math.max(0.4, Number.isFinite(Number(scaleFactor)) ? Number(scaleFactor) : 1.0));
+        const regionW = (typeof REGION_WIDTH === 'number' && Number.isFinite(REGION_WIDTH) && REGION_WIDTH > 0) ? REGION_WIDTH : 600;
         const isPrincipal = wallDef.wallType === 'principal';
         const isHorizontal = wallDef.orientation === 'horizontal';
         
         let brickWidth, brickHeight;
         if (isHorizontal) {
-            brickWidth = this.BRICK_HORIZONTAL_WIDTH * scaleFactor;
-            brickHeight = (isPrincipal ? this.PRINCIPAL_THICKNESS : this.MENOR_THICKNESS) * scaleFactor;
+            brickWidth = this.BRICK_HORIZONTAL_WIDTH * safeScale;
+            brickHeight = (isPrincipal ? this.PRINCIPAL_THICKNESS : this.MENOR_THICKNESS) * safeScale;
         } else {
-            brickWidth = (isPrincipal ? this.PRINCIPAL_THICKNESS : this.MENOR_THICKNESS) * scaleFactor;
-            brickHeight = this.BRICK_VERTICAL_HEIGHT * scaleFactor;
+            brickWidth = (isPrincipal ? this.PRINCIPAL_THICKNESS : this.MENOR_THICKNESS) * safeScale;
+            brickHeight = this.BRICK_VERTICAL_HEIGHT * safeScale;
         }
         
-        const wallCenterX = regionX * REGION_WIDTH + wallDef.relX * REGION_WIDTH;
-        const wallCenterY = regionY * REGION_HEIGHT + wallDef.relY * REGION_HEIGHT;
+        const wallCenterX = regionX * regionW + wallDef.relX * regionW;
+        const wallCenterY = regionY * regionW + wallDef.relY * regionW;
         
-        const scaledLength = wallDef.length * scaleFactor;
-        const brickCount = isHorizontal ? 
+        const maxWallLength = regionW * 0.85;
+        const scaledLength = Math.min(maxWallLength, Math.max(8, (Number(wallDef.length) || 40) * safeScale));
+        const brickCount = Math.max(1, Math.min(64, isHorizontal ? 
             Math.ceil(scaledLength / brickWidth) : 
-            Math.ceil(scaledLength / brickHeight);
+            Math.ceil(scaledLength / brickHeight)));
         
         const actualLength = isHorizontal ? brickCount * brickWidth : brickCount * brickHeight;
         

@@ -362,7 +362,7 @@ export const CODE_FILES: CodeFileEntry[] = [
         lines: 'L251–L354',
         title: 'Sesión actual, Guardado (manual/gameover) y Reset',
         symbols: ['GET /api/session', 'POST /api/save', 'POST /api/reset-world'],
-        description: 'Devuelve sesión activa, aplica buildSaveSnapshot o buildGameOverWorldSave según el modo y persiste el mundo en store.ts.',
+        description: 'Devuelve sesión activa, aplica buildSaveSnapshot o buildGameOverWorldSave (reapareciendo en la última base extra si existe) según el modo y persiste el mundo en store.ts.',
       },
     ],
   },
@@ -694,8 +694,8 @@ export const CODE_FILES: CodeFileEntry[] = [
       },
       {
         lines: 'L3261–L3620',
-        title: '9. Loot, Daño a Bestias (`handleEnemyHit` con `forceDestroy`) y Proyectiles',
-        symbols: ['spawnAmmoPickup', 'handleEnemyHit', 'updateProjectiles'],
+        title: '9. Loot, Daño a Bestias (`handleEnemyHit` solo jugador dispara Evento Especial) y Proyectiles',
+        symbols: ['spawnAmmoPickup', 'handleEnemyHit', 'updateProjectiles', 'resetSpecialEventState'],
         description: 'Maneja muerte (incl. aniquilación segura con `forceDestroy` en Turbo Negro para bestia Verde sin suicidar jugador) y avance/daño de proyectiles.',
       },
       {

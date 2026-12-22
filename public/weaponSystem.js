@@ -1216,7 +1216,10 @@
     
             if (projectile.distanceTraveled >= projectile.maxDistance) {
                 if (projectile.weaponType === "bazooka") {
-                    this.applyBazookaAreaDamage(projectile.x, projectile.y, projectile.explosionRadius, projectile.areaDamage);
+                    this.applyBazookaAreaDamage(projectile.x, projectile.y, projectile.explosionRadius, projectile.areaDamage, {
+                        triggerSpecialEvent: !projectile.fromBaseDefense,
+                        fromBaseDefense: Boolean(projectile.fromBaseDefense)
+                    });
                 }
                 return true;
             }
@@ -1427,7 +1430,7 @@
             }
         },
     
-        applyBazookaAreaDamage(x, y, radius, areaDamage) {
+        applyBazookaAreaDamage(x, y, radius, areaDamage, options = null) {
             this.createBazookaExplosion(x, y, radius);
     
             const maxExplosionBox = radius + 60;
@@ -1484,7 +1487,7 @@
                 if (distance < radius + hitR) {
                     const impactAngle = Math.atan2(enemy.y - y, enemy.x - x);
                     this.createAreaDamageEffect(enemy.x, enemy.y);
-                    if (handleEnemyHit(enemy, areaDamage, impactAngle)) {
+                    if (handleEnemyHit(enemy, areaDamage, impactAngle, options)) {
                         gameState.enemies.splice(i, 1);
                         gameState.currentEnemyCount--;
                     }

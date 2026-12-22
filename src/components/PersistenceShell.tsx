@@ -135,6 +135,22 @@ function buildRoomLaunchHydration(
   const welcomeWrecks = Array.isArray(welcome.shipWrecks) ? welcome.shipWrecks : [];
   const permanentStains = [...baseStains, ...welcomeWrecks];
 
+  let spawnX = 900;
+  let spawnY = 900;
+  const fallbackHome = base?.homeBase as { x?: number; y?: number } | undefined;
+  if (fallbackHome && Number.isFinite(Number(fallbackHome.x)) && Number.isFinite(Number(fallbackHome.y))) {
+    spawnX = Number(fallbackHome.x);
+    spawnY = Number(fallbackHome.y);
+  }
+  for (let i = extraBases.length - 1; i >= 0; i--) {
+    const eb = extraBases[i] as { x?: number; y?: number } | undefined;
+    if (eb && Number.isFinite(Number(eb.x)) && Number.isFinite(Number(eb.y))) {
+      spawnX = Number(eb.x);
+      spawnY = Number(eb.y);
+      break;
+    }
+  }
+
   return {
     ...(base || {}),
     schemaVersion: 2,
@@ -161,7 +177,12 @@ function buildRoomLaunchHydration(
       typeof welcome.colorCycleAnchorCount === 'number'
         ? welcome.colorCycleAnchorCount
         : base?.colorCycleAnchorCount || 1,
-    spawn: { x: 900, y: 900, regionX: 1, regionY: 1 },
+    spawn: {
+      x: spawnX,
+      y: spawnY,
+      regionX: Math.floor(spawnX / 600),
+      regionY: Math.floor(spawnY / 600),
+    },
   };
 }
 
