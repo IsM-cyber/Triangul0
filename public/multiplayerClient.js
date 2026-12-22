@@ -73,6 +73,7 @@
         reconnectTimer: null,
         manualDisconnect: false,
         pendingJoinParams: null,
+        exoBatchAnchors: [],
     };
 
     function mapServerTimeToLocal(serverTime, localNow, updateOffset = true) {
@@ -506,6 +507,10 @@
                         if (Array.isArray(msg.exitTriangles) && msg.exitTriangles.length > 0 && typeof window.applySyncedExitTriangles === 'function') {
                             window.applySyncedExitTriangles(msg.exitTriangles, { isWelcome: true });
                         }
+                        state.exoBatchAnchors = Array.isArray(msg.exoBatchAnchors) ? msg.exoBatchAnchors.slice() : [];
+                        if (state.exoBatchAnchors.length > 0 && typeof window.applySyncedExoAnchors === 'function') {
+                            window.applySyncedExoAnchors(state.exoBatchAnchors);
+                        }
                     }
 
                     notify();
@@ -685,6 +690,20 @@
                 if (msg.type === 'exo:claimed') {
                     if (typeof window.handleRemoteExitTriangleClaimed === 'function') {
                         window.handleRemoteExitTriangleClaimed(msg);
+                    }
+                    return;
+                }
+
+                if (msg.type === 'exo:anchored') {
+                    if (msg.batchId) {
+                        state.exoBatchAnchors = state.exoBatchAnchors.filter((a) => a && a.batchId !== msg.batchId);
+                        state.exoBatchAnchors.push(msg);
+                        if (state.exoBatchAnchors.length > 6) {
+                            state.exoBatchAnchors.shift();
+                        }
+                    }
+                    if (typeof window.handleRemoteExoAnchored === 'function') {
+                        window.handleRemoteExoAnchored(msg);
                     }
                     return;
                 }
@@ -875,12 +894,15 @@
             state.forceFullEnemySync = true;
             state.lastEnemiesSentAt = 0;
             state.pendingJoinParams = null;
+            state.exoBatchAnchors = [];
             if (typeof window.resetEnemySyncTimeline === 'function') {
                 window.resetEnemySyncTimeline();
             }
             if (window.gameState) {
                 window.gameState.roomCode = null;
                 window.gameState.remotePlayers = [];
+                window.gameState.activeExoBatchId = null;
+                window.gameState.blackTurboTarget = null;
             }
             notify();
         },
@@ -1216,6 +1238,17 @@
             return sendRaw({
                 type: 'exo:claim',
                 id,
+            });
+        },
+
+        sendExoAnchor(payload) {
+            if (!this.isConnected() || !payload || !payload.batchId) return false;
+            return sendRaw({
+                type: 'exo:anchor',
+                batchId: payload.batchId,
+                x: payload.x,
+                y: payload.y,
+                angle: payload.angle,
             });
         },
 

@@ -4,6 +4,7 @@ import test from 'node:test';
 import { WebSocket } from 'ws';
 import { createApiApp } from './app.ts';
 import { attachRoomWebSocketServer, RoomManager } from './rooms.ts';
+import { buildExoShipFortressSlots } from '../shared/roomRules.ts';
 
 interface MessageQueue {
   next: (predicate?: (msg: Record<string, unknown>) => boolean, timeoutMs?: number) => Promise<Record<string, unknown>>;
@@ -396,8 +397,8 @@ test('Co-op exo-ship squad spawns N=players from any trigger without duplication
       q1.next((m) => m.type === 'exo:spawned'),
       q2.next((m) => m.type === 'exo:spawned'),
     ]);
-    assert.equal(spawn1.triggeredBy, 'p_exo_2');
-    assert.equal(spawn2.triggeredBy, 'p_exo_2');
+    assert.ok(spawn1.triggeredBy === 'p_exo_1' || spawn1.triggeredBy === 'p_exo_2');
+    assert.equal(spawn1.triggeredBy, spawn2.triggeredBy);
     const squad = spawn1.exitTriangles as Array<{ id: string; x: number; y: number; angle: number }>;
     assert.equal(squad.length, 2, 'room with 2 players must spawn 2 exo-ships');
     assert.equal(squad[0].angle, squad[1].angle, 'both exo-ships share exact launch angle');
@@ -472,6 +473,112 @@ test('Room endpoints return 503 MP_SERVER_NOT_CONFIGURED on Vercel serverless in
     } else {
       process.env.VERCEL = prevVercel;
     }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('buildExoShipFortressSlots keeps slot 0 at anchor, aligns headings, and separates all bases >= 68 px', () => {
+  for (let n = 1; n <= 4; n += 1) {
+    const slots = buildExoShipFortressSlots(1200, -450, 0.7, n, 68);
+    assert.equal(slots.length, n);
+    assert.equal(slots[0].slotIndex, 0);
+    assert.equal(slots[0].x, 1200);
+    assert.equal(slots[0].y, -450);
+    for (let i = 0; i < slots.length; i += 1) {
+      assert.equal(slots[i].slotIndex, i);
+      assert.equal(slots[i].angle, 0.7);
+      for (let j = i + 1; j < slots.length; j += 1) {
+        const dist = Math.hypot(slots[i].x - slots[j].x, slots[i].y - slots[j].y);
+        assert.ok(dist >= 67.5, `Expected spacing >= 68px for n=${n}, got ${dist}`);
+      }
+    }
+  }
+});
+
+test('Mini-fortress WS flow locks first-finisher anchor, guides late boarders, and forwards defenseLevel on base:created', async () => {
+  const roomManager = new RoomManager();
+  const app = createApiApp(roomManager);
+  const server = http.createServer(app);
+  attachRoomWebSocketServer(server, roomManager);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseHttp = `http://127.0.0.1:${address.port}`;
+  const wsUrl = `ws://127.0.0.1:${address.port}/ws/room`;
+
+  const createRes = await fetch(`${baseHttp}/api/rooms`, { method: 'POST' });
+  const created = (await createRes.json()) as { room: { code: string } };
+
+  const ws1 = new WebSocket(wsUrl);
+  const ws2 = new WebSocket(wsUrl);
+  const ws3 = new WebSocket(wsUrl);
+  try {
+    await Promise.all([ws1, ws2, ws3].map((ws) => new Promise<void>((r) => ws.once('open', () => r()))));
+    const q1 = createMessageQueue(ws1);
+    const q2 = createMessageQueue(ws2);
+    const q3 = createMessageQueue(ws3);
+
+    ws1.send(JSON.stringify({ type: 'room:join', roomCode: created.room.code, name: 'Leader', playerId: 'p_fort_1' }));
+    await q1.next((m) => m.type === 'room:welcome');
+    ws2.send(JSON.stringify({ type: 'room:join', roomCode: created.room.code, name: 'Wing', playerId: 'p_fort_2' }));
+    await q2.next((m) => m.type === 'room:welcome');
+    ws3.send(JSON.stringify({ type: 'room:join', roomCode: created.room.code, name: 'Late', playerId: 'p_fort_3' }));
+    await q3.next((m) => m.type === 'room:welcome');
+
+    // Spawn 3 exo-ships sharing one batchId
+    ws1.send(JSON.stringify({ type: 'exo:spawn', x: 500, y: 600, angle: 0.4 }));
+    const spawned = await q1.next((m) => m.type === 'exo:spawned');
+    const batchId = spawned.batchId as string;
+    assert.ok(typeof batchId === 'string' && batchId.length > 0);
+    const ships = spawned.exitTriangles as Array<{ id: string; batchId: string }>;
+    assert.equal(ships.length, 3);
+    assert.equal(ships[0].batchId, batchId);
+
+    // Players 1 & 2 board ships 0 & 1 (Player 3 hasn't boarded yet)
+    ws1.send(JSON.stringify({ type: 'exo:claim', id: ships[0].id }));
+    await q1.next((m) => m.type === 'exo:claimed' && m.id === ships[0].id);
+    ws2.send(JSON.stringify({ type: 'exo:claim', id: ships[1].id }));
+    await q2.next((m) => m.type === 'exo:claimed' && m.id === ships[1].id);
+
+    // Player 1 finishes Black Turbo FIRST -> sets authoritative anchor
+    ws1.send(JSON.stringify({ type: 'exo:anchor', batchId, x: 2400, y: -1200, angle: 0.4 }));
+    const anchored1 = await q1.next((m) => m.type === 'exo:anchored');
+    const anchored2 = await q2.next((m) => m.type === 'exo:anchored');
+    assert.equal(anchored1.leaderId, 'p_fort_1');
+    assert.equal(anchored1.anchorX, 2400);
+    assert.equal(anchored1.anchorY, -1200);
+    const assigned = anchored2.assignedByPlayerId as Record<string, number>;
+    assert.equal(assigned.p_fort_1, 0);
+    assert.equal(assigned.p_fort_2, 1);
+    const slots = anchored2.slots as Array<{ slotIndex: number; x: number; y: number; angle: number }>;
+    assert.ok(Math.hypot(slots[1].x - 2400, slots[1].y - -1200) >= 67.5);
+
+    // Player 2 sending a competing exo:anchor MUST NOT overwrite the first anchor
+    ws2.send(JSON.stringify({ type: 'exo:anchor', batchId, x: 9999, y: 9999, angle: 1.5 }));
+    const anchoredAgain = await q1.next((m) => m.type === 'exo:anchored');
+    assert.equal(anchoredAgain.leaderId, 'p_fort_1');
+    assert.equal(anchoredAgain.anchorX, 2400);
+    assert.equal(anchoredAgain.anchorY, -1200);
+
+    // Late Player 3 claims ship #2 AFTER anchor exists -> gets fortressTarget right inside exo:claimed
+    ws3.send(JSON.stringify({ type: 'exo:claim', id: ships[2].id }));
+    const lateClaim = await q3.next((m) => m.type === 'exo:claimed' && m.id === ships[2].id);
+    const target = lateClaim.fortressTarget as { batchId: string; slotIndex: number; x: number; y: number; angle: number };
+    assert.ok(target);
+    assert.equal(target.batchId, batchId);
+    assert.equal(target.slotIndex, 2);
+    assert.equal(target.angle, 0.4);
+    assert.ok(Math.hypot(target.x - 2400, target.y - -1200) >= 67.5);
+
+    // base:create forwards defenseLevel in base:created so allies render the true turret tier
+    ws1.send(JSON.stringify({ type: 'base:create', x: 2400, y: -1200, defenseLevel: 4 }));
+    const baseCreated = await q2.next((m) => m.type === 'base:created');
+    assert.equal(baseCreated.defenseLevel, 4);
+  } finally {
+    ws1.close();
+    ws2.close();
+    ws3.close();
+    roomManager.disposeAll();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

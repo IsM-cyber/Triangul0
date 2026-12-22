@@ -5,6 +5,7 @@ import { isOriginAllowed, parseAllowedOrigins } from './cors.ts';
 import {
   MAX_ROOM_PLAYERS,
   applyServerEnemyDamage,
+  buildExoShipFortressSlots,
   buildExoShipSquadPositions,
   compactEnemySnapshotForWire,
   createShipWreckRecord,
@@ -22,6 +23,8 @@ import {
   sanitizePickupSpawn,
   sanitizePlayerName,
   sanitizePlayerStateInput,
+  type ExoBatchAnchorRecord,
+  type ExoFortressTarget,
   type RoomShipWreckRecord,
   type SanitizedPlayerState,
   type SharedExtraBase,
@@ -84,6 +87,9 @@ interface RoomRecord {
   pickups: Map<string, SyncedAmmoPickup>;
   exitTriangles: SyncedExitTriangle[];
   exoBatchSeq: number;
+  exoBatchSizes: Map<string, number>;
+  exoBatchAnchors: Map<string, ExoBatchAnchorRecord>;
+  exoBatchClaimers: Map<string, Set<string>>;
   colorCycleDirection: 'to-red' | 'to-blue';
   colorCycleAnchorCount: number;
   players: Map<string, InternalRoomPlayer>;
@@ -223,6 +229,9 @@ export class RoomManager {
       pickups: new Map(),
       exitTriangles: [],
       exoBatchSeq: 0,
+      exoBatchSizes: new Map(),
+      exoBatchAnchors: new Map(),
+      exoBatchClaimers: new Map(),
       colorCycleDirection: options.colorCycleDirection === 'to-blue' ? 'to-blue' : 'to-red',
       colorCycleAnchorCount:
         Number.isFinite(options.colorCycleAnchorCount) && Number(options.colorCycleAnchorCount) >= 1
@@ -447,6 +456,7 @@ export class RoomManager {
       killedEnemyIds: Array.from(room.killedEnemyIds),
       pickups: Array.from(room.pickups.values()),
       exitTriangles: room.exitTriangles,
+      exoBatchAnchors: Array.from(room.exoBatchAnchors.values()).slice(-6),
       colorCycleDirection: room.colorCycleDirection,
       colorCycleAnchorCount: room.colorCycleAnchorCount,
       serverTime: Date.now(),
@@ -632,6 +642,7 @@ export class RoomManager {
             playerId: player.id,
             x: merged.x,
             y: merged.y,
+            defenseLevel: merged.defenseLevel ?? 0,
             colorCycleDirection: room.colorCycleDirection,
             colorCycleAnchorCount: room.colorCycleAnchorCount,
           },
@@ -846,8 +857,20 @@ export class RoomManager {
           squadSize,
           46,
         );
+        room.exoBatchSizes.set(batchId, squadSize);
+        room.exoBatchClaimers.set(batchId, new Set());
+        if (room.exoBatchSizes.size > 24) {
+          const oldestBatch = room.exoBatchSizes.keys().next().value;
+          if (oldestBatch !== undefined) {
+            room.exoBatchSizes.delete(oldestBatch);
+            room.exoBatchClaimers.delete(oldestBatch);
+            room.exoBatchAnchors.delete(oldestBatch);
+          }
+        }
         room.exitTriangles = positions.map((pos, idx) => ({
           id: `exo_${batchId}_${idx}`,
+          batchId,
+          slotIndex: idx,
           x: pos.x,
           y: pos.y,
           angle: pos.angle,
@@ -855,6 +878,7 @@ export class RoomManager {
         this.broadcastToRoom(room, {
           type: 'exo:spawned',
           roomCode: room.code,
+          batchId,
           triggeredBy: player.id,
           playerCount: squadSize,
           exitTriangles: room.exitTriangles,
@@ -868,14 +892,110 @@ export class RoomManager {
         const idx = room.exitTriangles.findIndex((s) => s.id === shipId);
         if (idx === -1) return;
         const [claimed] = room.exitTriangles.splice(idx, 1);
+        const batchId = claimed.batchId;
+        let fortressTarget: ExoFortressTarget | null = null;
+        if (batchId) {
+          let claimers = room.exoBatchClaimers.get(batchId);
+          if (!claimers) {
+            claimers = new Set();
+            room.exoBatchClaimers.set(batchId, claimers);
+          }
+          claimers.add(player.id);
+          const anchor = room.exoBatchAnchors.get(batchId);
+          if (anchor) {
+            let slotIdx = anchor.assignedByPlayerId[player.id];
+            if (slotIdx === undefined) {
+              const usedSlots = new Set(Object.values(anchor.assignedByPlayerId));
+              slotIdx = anchor.slots.find((s) => !usedSlots.has(s.slotIndex))?.slotIndex ?? (anchor.slots.length - 1);
+              anchor.assignedByPlayerId[player.id] = slotIdx;
+            }
+            const slot = anchor.slots[slotIdx] || anchor.slots[anchor.slots.length - 1];
+            if (slot) {
+              fortressTarget = {
+                batchId,
+                slotIndex: slot.slotIndex,
+                x: slot.x,
+                y: slot.y,
+                angle: slot.angle,
+                anchorX: anchor.anchorX,
+                anchorY: anchor.anchorY,
+              };
+            }
+          }
+        }
         this.broadcastToRoom(room, {
           type: 'exo:claimed',
           roomCode: room.code,
           id: claimed.id,
+          batchId: batchId || null,
           claimerId: player.id,
           angle: claimed.angle,
+          fortressTarget,
           remainingCount: room.exitTriangles.length,
           exitTriangles: room.exitTriangles,
+        });
+        break;
+      }
+
+      case 'exo:anchor': {
+        const rawBatchId = typeof msg.batchId === 'string' ? normalizeEnemyId(msg.batchId) : null;
+        const spawnInput = sanitizeExoSpawnInput(msg);
+        if (!rawBatchId || !spawnInput) return;
+
+        let anchor = room.exoBatchAnchors.get(rawBatchId);
+        if (!anchor) {
+          const claimers = room.exoBatchClaimers.get(rawBatchId);
+          const knownSize = room.exoBatchSizes.get(rawBatchId) || (claimers ? claimers.size : 1);
+          const connectedCount = Array.from(room.players.values()).filter((p) => p.connected).length;
+          const squadSize = Math.max(knownSize, claimers ? claimers.size : 0, Math.min(MAX_ROOM_PLAYERS, connectedCount), 1);
+          const slots = buildExoShipFortressSlots(
+            spawnInput.x,
+            spawnInput.y,
+            spawnInput.angle,
+            squadSize,
+            68,
+          );
+          const assignedByPlayerId: Record<string, number> = { [player.id]: 0 };
+          let nextSlot = 1;
+          if (claimers) {
+            for (const cid of claimers) {
+              if (cid === player.id) continue;
+              assignedByPlayerId[cid] = Math.min(nextSlot, slots.length - 1);
+              nextSlot += 1;
+            }
+          }
+          anchor = {
+            batchId: rawBatchId,
+            leaderId: player.id,
+            anchorX: spawnInput.x,
+            anchorY: spawnInput.y,
+            angle: spawnInput.angle,
+            squadSize,
+            slots,
+            assignedByPlayerId,
+            createdAt: Date.now(),
+          };
+          room.exoBatchAnchors.set(rawBatchId, anchor);
+          if (room.exoBatchAnchors.size > 24) {
+            const oldestKey = room.exoBatchAnchors.keys().next().value;
+            if (oldestKey !== undefined) room.exoBatchAnchors.delete(oldestKey);
+          }
+        } else if (anchor.assignedByPlayerId[player.id] === undefined) {
+          const usedSlots = new Set(Object.values(anchor.assignedByPlayerId));
+          const freeSlot = anchor.slots.find((s) => !usedSlots.has(s.slotIndex))?.slotIndex ?? (anchor.slots.length - 1);
+          anchor.assignedByPlayerId[player.id] = freeSlot;
+        }
+
+        this.broadcastToRoom(room, {
+          type: 'exo:anchored',
+          roomCode: room.code,
+          batchId: anchor.batchId,
+          leaderId: anchor.leaderId,
+          anchorX: anchor.anchorX,
+          anchorY: anchor.anchorY,
+          angle: anchor.angle,
+          slots: anchor.slots,
+          assignedByPlayerId: anchor.assignedByPlayerId,
         });
         break;
       }

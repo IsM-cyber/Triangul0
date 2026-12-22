@@ -12,6 +12,7 @@ const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export interface SharedExtraBase {
   x: number;
   y: number;
+  defenseLevel?: number;
 }
 
 export interface SanitizedShipVisualState {
@@ -277,7 +278,11 @@ export function mergeSharedExtraBase(
     }
   }
 
-  const nextBase = { x: roundedX, y: roundedY };
+  const rawDef = Number(b.defenseLevel);
+  const nextBase: SharedExtraBase = { x: roundedX, y: roundedY };
+  if (Number.isFinite(rawDef) && rawDef >= 0) {
+    nextBase.defenseLevel = Math.min(999, Math.floor(rawDef));
+  }
   extraBases.push(nextBase);
   return nextBase;
 }
@@ -602,9 +607,40 @@ export function sanitizePickupSpawn(raw: unknown): SyncedAmmoPickup | null {
 
 export interface SyncedExitTriangle {
   id: string;
+  batchId?: string;
+  slotIndex?: number;
   x: number;
   y: number;
   angle: number;
+}
+
+export interface ExoFortressSlot {
+  slotIndex: number;
+  x: number;
+  y: number;
+  angle: number;
+}
+
+export interface ExoFortressTarget {
+  batchId: string;
+  slotIndex: number;
+  x: number;
+  y: number;
+  angle: number;
+  anchorX: number;
+  anchorY: number;
+}
+
+export interface ExoBatchAnchorRecord {
+  batchId: string;
+  leaderId: string;
+  anchorX: number;
+  anchorY: number;
+  angle: number;
+  squadSize: number;
+  slots: ExoFortressSlot[];
+  assignedByPlayerId: Record<string, number>;
+  createdAt: number;
 }
 
 export interface ExoShipSpawnInput {
@@ -675,6 +711,52 @@ export function buildExoShipSquadPositions(
   }
 
   return localOffsets.slice(0, count).map((offset) => ({
+    x: Math.round((anchorX + fx * offset.fwd + rx * offset.side) * 10) / 10,
+    y: Math.round((anchorY + fy * offset.fwd + ry * offset.side) * 10) / 10,
+    angle: cleanAngle,
+  }));
+}
+
+export function buildExoShipFortressSlots(
+  anchorX: number,
+  anchorY: number,
+  angle: number,
+  squadSize: number,
+  spacingPx = 68,
+): ExoFortressSlot[] {
+  const count = Math.max(1, Math.min(MAX_ROOM_PLAYERS, Math.floor(Number.isFinite(squadSize) ? squadSize : 1)));
+  const cleanAngle = Math.round(normalizeAngleRad(Number.isFinite(angle) ? angle : 0) * 10000) / 10000;
+  const s = Math.max(48, Math.min(160, Number.isFinite(spacingPx) ? spacingPx : 68));
+  const fx = Math.cos(cleanAngle);
+  const fy = Math.sin(cleanAngle);
+  const rx = -fy;
+  const ry = fx;
+
+  let localOffsets: Array<{ fwd: number; side: number }>;
+  if (count === 1) {
+    localOffsets = [{ fwd: 0, side: 0 }];
+  } else if (count === 2) {
+    localOffsets = [
+      { fwd: 0, side: 0 },
+      { fwd: 0, side: s },
+    ];
+  } else if (count === 3) {
+    localOffsets = [
+      { fwd: 0, side: 0 },
+      { fwd: -0.866 * s, side: -0.5 * s },
+      { fwd: -0.866 * s, side: 0.5 * s },
+    ];
+  } else {
+    localOffsets = [
+      { fwd: 0, side: 0 },
+      { fwd: -0.866 * s, side: -0.5 * s },
+      { fwd: -0.866 * s, side: 0.5 * s },
+      { fwd: -1.732 * s, side: 0 },
+    ];
+  }
+
+  return localOffsets.slice(0, count).map((offset, idx) => ({
+    slotIndex: idx,
     x: Math.round((anchorX + fx * offset.fwd + rx * offset.side) * 10) / 10,
     y: Math.round((anchorY + fy * offset.fwd + ry * offset.side) * 10) / 10,
     angle: cleanAngle,

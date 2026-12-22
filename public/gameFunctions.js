@@ -921,7 +921,11 @@ function updateTurbo(deltaTime) {
         }
         gameState.blackTurboRemainingMs -= dt * 1000;
         if (gameState.blackTurboRemainingMs <= 0) {
-            finishBlackTurbo();
+            if (shouldKeepBlackTurboFlyingForFortress()) {
+                restartBlackTurboSoundLoop();
+            } else {
+                finishBlackTurbo();
+            }
         }
         if (changed) {
             updateTurboBar();
@@ -3705,9 +3709,44 @@ function updatePlayerPosition(deltaTime = 0.016) {
         const exoRadius = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC && SHIP_EFFECTS_LOGIC.EXO_BOOSTER_SPEC && SHIP_EFFECTS_LOGIC.EXO_BOOSTER_SPEC.collisionRadius) || 15;
         const collisionSystem = (typeof window !== 'undefined' && window.CollisionSystem) || (typeof CollisionSystem !== 'undefined' ? CollisionSystem : null);
 
+        let arrivedAtFortress = false;
         for (let i = 0; i < steps; i++) {
             const stepStartX = gameState.playerX;
             const stepStartY = gameState.playerY;
+
+            if (gameState.blackTurboActive && gameState.blackTurboTarget && Number.isFinite(gameState.blackTurboTarget.x) && Number.isFinite(gameState.blackTurboTarget.y)) {
+                const target = gameState.blackTurboTarget;
+                const tdx = target.x - stepStartX;
+                const tdy = target.y - stepStartY;
+                const tdist = Math.hypot(tdx, tdy);
+                if (tdist <= Math.max(10, stepSpeed)) {
+                    const snapAngle = Number.isFinite(target.angle) ? target.angle : gameState.turboAngle;
+                    destroyAllObstaclesAlongSegment(stepStartX, stepStartY, target.x, target.y, exoRadius);
+                    gameState.playerX = target.x;
+                    gameState.playerY = target.y;
+                    gameState.turboAngle = snapAngle;
+                    gameState.playerRotation = snapAngle * (180 / Math.PI) + 90;
+                    arrivedAtFortress = true;
+                    finishBlackTurbo({
+                        isFortressFollower: true,
+                        exactX: target.x,
+                        exactY: target.y,
+                        exactAngle: snapAngle,
+                    });
+                    break;
+                }
+                const desiredAngle = Math.atan2(tdy, tdx);
+                if (tdist <= 180) {
+                    gameState.turboAngle = desiredAngle;
+                } else {
+                    let diff = desiredAngle - gameState.turboAngle;
+                    while (diff > Math.PI) diff -= Math.PI * 2;
+                    while (diff < -Math.PI) diff += Math.PI * 2;
+                    const maxTurn = 0.08;
+                    gameState.turboAngle += Math.max(-maxTurn, Math.min(maxTurn, diff));
+                }
+            }
+
             const newX = stepStartX + Math.cos(gameState.turboAngle) * stepSpeed;
             const newY = stepStartY + Math.sin(gameState.turboAngle) * stepSpeed;
 
@@ -3772,7 +3811,9 @@ function updatePlayerPosition(deltaTime = 0.016) {
             }
         }
         
-        gameState.playerRotation = gameState.turboAngle * (180 / Math.PI) + 90;
+        if (!arrivedAtFortress) {
+            gameState.playerRotation = gameState.turboAngle * (180 / Math.PI) + 90;
+        }
         
     } else {
         player.classList.remove('turbo-active');
@@ -5867,6 +5908,8 @@ function endGame() {
     gameState.blackTurboActive = false;
     gameState.blackTurboRemainingMs = 0;
     gameState.blackTurboTotalMs = 0;
+    gameState.activeExoBatchId = null;
+    gameState.blackTurboTarget = null;
     gameState.detachedExoShip = null;
     gameState.bluePlayerActive = false;
     gameState.preBlackTurboBlueActive = false;
@@ -6370,6 +6413,8 @@ function createExitTriangleEntity(raw) {
     const launchAngle = Number.isFinite(raw.angle) ? raw.angle : 0;
     const entity = {
         id: raw.id || `exo_local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        batchId: raw.batchId || null,
+        slotIndex: Number.isFinite(Number(raw.slotIndex)) ? Number(raw.slotIndex) : null,
         x: raw.x,
         y: raw.y,
         width: 24,
@@ -6469,6 +6514,8 @@ function applySyncedExitTriangles(rawList, options = null) {
             reused.x = Number(raw.x);
             reused.y = Number(raw.y);
             reused.angle = Number.isFinite(Number(raw.angle)) ? Number(raw.angle) : reused.angle;
+            if (raw.batchId) reused.batchId = raw.batchId;
+            if (Number.isFinite(Number(raw.slotIndex))) reused.slotIndex = Number(raw.slotIndex);
             if (reused.element && reused.element.style) {
                 reused.element.style.left = `${reused.x - 12}px`;
                 reused.element.style.top = `${reused.y - 12}px`;
@@ -6477,6 +6524,8 @@ function applySyncedExitTriangles(rawList, options = null) {
         } else {
             nextList.push(createExitTriangleEntity({
                 id,
+                batchId: raw.batchId || null,
+                slotIndex: Number.isFinite(Number(raw.slotIndex)) ? Number(raw.slotIndex) : null,
                 x: Number(raw.x),
                 y: Number(raw.y),
                 angle: Number.isFinite(Number(raw.angle)) ? Number(raw.angle) : 0,
@@ -6537,8 +6586,49 @@ function handleRemoteExitTriangleClaimed(msg) {
 
     if (msg.claimerId && localPlayerId && msg.claimerId === localPlayerId) {
         if (typeof gameState !== 'undefined' && gameState && !gameState.blackTurboActive && typeof startBlackTurbo === 'function') {
-            startBlackTurbo(Number.isFinite(Number(msg.angle)) ? Number(msg.angle) : undefined);
+            startBlackTurbo(
+                Number.isFinite(Number(msg.angle)) ? Number(msg.angle) : undefined,
+                {
+                    batchId: msg.batchId || null,
+                    fortressTarget: msg.fortressTarget || null,
+                }
+            );
         }
+    }
+}
+
+function handleRemoteExoAnchored(msg) {
+    if (!msg || typeof msg !== 'object' || !msg.batchId) return;
+    if (typeof gameState === 'undefined' || !gameState || !gameState.blackTurboActive) return;
+    if (!gameState.activeExoBatchId || gameState.activeExoBatchId !== msg.batchId) return;
+    const localPlayerId = (typeof window !== 'undefined' && window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.getLocalPlayerId === 'function')
+        ? window.MULTIPLAYER_CLIENT.getLocalPlayerId()
+        : gameState.localPlayerId;
+    if (!localPlayerId || msg.leaderId === localPlayerId) return;
+    const assigned = msg.assignedByPlayerId && typeof msg.assignedByPlayerId === 'object' ? msg.assignedByPlayerId : {};
+    const slotIdx = assigned[localPlayerId];
+    const slots = Array.isArray(msg.slots) ? msg.slots : [];
+    const slot = slots.find((s) => s && s.slotIndex === slotIdx) || slots[slots.length - 1];
+    if (!slot || !Number.isFinite(Number(slot.x)) || !Number.isFinite(Number(slot.y))) return;
+
+    gameState.blackTurboTarget = {
+        batchId: msg.batchId,
+        slotIndex: Number.isFinite(Number(slot.slotIndex)) ? Number(slot.slotIndex) : 1,
+        x: Number(slot.x),
+        y: Number(slot.y),
+        angle: Number.isFinite(Number(slot.angle)) ? Number(slot.angle) : (Number.isFinite(Number(msg.angle)) ? Number(msg.angle) : gameState.turboAngle),
+        anchorX: Number.isFinite(Number(msg.anchorX)) ? Number(msg.anchorX) : Number(slot.x),
+        anchorY: Number.isFinite(Number(msg.anchorY)) ? Number(msg.anchorY) : Number(slot.y),
+    };
+    if (typeof emitWorldAnnouncement === 'function') {
+        emitWorldAnnouncement('ALINEANDO EN FORTALEZA', gameState.playerX, gameState.playerY - 36, '#7dd3fc');
+    }
+}
+
+function applySyncedExoAnchors(anchors) {
+    if (!Array.isArray(anchors) || anchors.length === 0) return;
+    for (let i = 0; i < anchors.length; i++) {
+        handleRemoteExoAnchored(anchors[i]);
     }
 }
 
@@ -6736,6 +6826,8 @@ if (typeof window !== 'undefined') {
     window.applySyncedExitTriangles = applySyncedExitTriangles;
     window.removeExitTriangleById = removeExitTriangleById;
     window.handleRemoteExitTriangleClaimed = handleRemoteExitTriangleClaimed;
+    window.handleRemoteExoAnchored = handleRemoteExoAnchored;
+    window.applySyncedExoAnchors = applySyncedExoAnchors;
 }
 
 function emitWorldAnnouncement(text, worldX, worldY, color = '#7dd3fc') {
@@ -7709,16 +7801,20 @@ function getBlackTurboSoundDurationMs() {
     return specDur;
 }
 
-function finishBlackTurbo() {
+function finishBlackTurbo(options = null) {
     if (!gameState) return;
     if (gameState.blackTurboTimer) {
         clearTimeout(gameState.blackTurboTimer);
         gameState.blackTurboTimer = null;
     }
     const wasBlackTurbo = Boolean(gameState.blackTurboActive);
+    const activeBatchId = gameState.activeExoBatchId || null;
+    const wasFollower = Boolean(options && options.isFortressFollower);
     gameState.blackTurboRemainingMs = 0;
     gameState.blackTurboTotalMs = 0;
     gameState.blackTurboActive = false;
+    gameState.activeExoBatchId = null;
+    gameState.blackTurboTarget = null;
 
     if (!wasBlackTurbo) return;
 
@@ -7785,22 +7881,27 @@ function finishBlackTurbo() {
     const invulnMs = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC && SHIP_EFFECTS_LOGIC.EXO_BOOSTER_SPEC && SHIP_EFFECTS_LOGIC.EXO_BOOSTER_SPEC.postReleaseInvulnMs) || 1500;
     gameState.spawnInvulnerableUntil = Math.max(gameState.spawnInvulnerableUntil || 0, Date.now() + invulnMs);
 
-    const releaseAngle = Number.isFinite(gameState.turboAngle)
-        ? gameState.turboAngle
-        : ((Number.isFinite(gameState.playerRotation) ? gameState.playerRotation - 90 : -90) * (Math.PI / 180));
+    const hasExactAnchor = Boolean(wasFollower && options && Number.isFinite(options.exactX) && Number.isFinite(options.exactY));
+    const releaseAngle = (wasFollower && options && Number.isFinite(options.exactAngle))
+        ? options.exactAngle
+        : (Number.isFinite(gameState.turboAngle)
+            ? gameState.turboAngle
+            : ((Number.isFinite(gameState.playerRotation) ? gameState.playerRotation - 90 : -90) * (Math.PI / 180)));
+    const detachAnchorX = hasExactAnchor ? options.exactX : gameState.playerX;
+    const detachAnchorY = hasExactAnchor ? options.exactY : gameState.playerY;
 
     // Limpiar cualquier obstáculo alrededor del punto de desacople y donde la exonave se transformará en base
-    const aheadX = gameState.playerX + Math.cos(releaseAngle) * 10;
-    const aheadY = gameState.playerY + Math.sin(releaseAngle) * 10;
-    const backX = gameState.playerX - Math.cos(releaseAngle) * 24;
-    const backY = gameState.playerY - Math.sin(releaseAngle) * 24;
+    const aheadX = detachAnchorX + Math.cos(releaseAngle) * 10;
+    const aheadY = detachAnchorY + Math.sin(releaseAngle) * 10;
+    const backX = detachAnchorX - Math.cos(releaseAngle) * 24;
+    const backY = detachAnchorY - Math.sin(releaseAngle) * 24;
     destroyAllObstaclesAlongSegment(backX, backY, aheadX, aheadY, 24, true);
 
-    gameState.detachedExoShip = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC && typeof SHIP_EFFECTS_LOGIC.createDetachedExoShipState === 'function')
-        ? SHIP_EFFECTS_LOGIC.createDetachedExoShipState(gameState.playerX, gameState.playerY, releaseAngle)
+    const detachedState = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC && typeof SHIP_EFFECTS_LOGIC.createDetachedExoShipState === 'function')
+        ? SHIP_EFFECTS_LOGIC.createDetachedExoShipState(detachAnchorX, detachAnchorY, releaseAngle)
         : {
-            x: gameState.playerX - Math.cos(releaseAngle) * 6,
-            y: gameState.playerY - Math.sin(releaseAngle) * 6,
+            x: detachAnchorX - Math.cos(releaseAngle) * 6,
+            y: detachAnchorY - Math.sin(releaseAngle) * 6,
             angle: releaseAngle,
             targetAngle: -Math.PI * 0.5,
             vx: -Math.cos(releaseAngle) * 85,
@@ -7818,8 +7919,35 @@ function finishBlackTurbo() {
             maxLife: 1.8
         };
 
+    if (hasExactAnchor) {
+        // Las naves que llegan al slot de la fortaleza se posan exactas sin deriva trasera
+        detachedState.x = detachAnchorX;
+        detachedState.y = detachAnchorY;
+        detachedState.angle = releaseAngle;
+        detachedState.vx = 0;
+        detachedState.vy = 0;
+        detachedState.rotVel = 0;
+    } else if (
+        activeBatchId &&
+        typeof window !== 'undefined' &&
+        window.MULTIPLAYER_CLIENT &&
+        typeof window.MULTIPLAYER_CLIENT.isConnected === 'function' &&
+        window.MULTIPLAYER_CLIENT.isConnected() &&
+        typeof window.MULTIPLAYER_CLIENT.sendExoAnchor === 'function'
+    ) {
+        // Primera exonave del escuadrón en terminar: fija el ancla de la fortaleza en el servidor
+        window.MULTIPLAYER_CLIENT.sendExoAnchor({
+            batchId: activeBatchId,
+            x: detachedState.x,
+            y: detachedState.y,
+            angle: releaseAngle,
+        });
+    }
+
+    gameState.detachedExoShip = detachedState;
+
     // Separación física inmediata de la nave hacia adelante al liberarse
-    const releaseCheck = checkPlayerCollisionAtPosition(aheadX, aheadY, gameState.playerX, gameState.playerY);
+    const releaseCheck = checkPlayerCollisionAtPosition(aheadX, aheadY, detachAnchorX, detachAnchorY);
     gameState.playerX = releaseCheck.collided ? releaseCheck.safeX : aheadX;
     gameState.playerY = releaseCheck.collided ? releaseCheck.safeY : aheadY;
     gameState.playerPrevX = gameState.playerX;
@@ -8155,11 +8283,51 @@ function updateDuneWorms(_deltaTime) {
     }
 }
 
+let _restartingBlackTurboSound = false;
+
+function shouldKeepBlackTurboFlyingForFortress() {
+    if (typeof gameState === 'undefined' || !gameState || !gameState.blackTurboActive) return false;
+    const target = gameState.blackTurboTarget;
+    if (!target || !Number.isFinite(target.x) || !Number.isFinite(target.y)) return false;
+    return Math.hypot(target.x - gameState.playerX, target.y - gameState.playerY) > 10;
+}
+
+function restartBlackTurboSoundLoop() {
+    if (_restartingBlackTurboSound) return;
+    if (typeof gameState === 'undefined' || !gameState || !gameState.blackTurboActive) return;
+    _restartingBlackTurboSound = true;
+    try {
+        const durationMs = getBlackTurboSoundDurationMs();
+        gameState.blackTurboTotalMs = durationMs;
+        gameState.blackTurboRemainingMs = durationMs;
+        if (window.SOUND_SYSTEM) {
+            SOUND_SYSTEM.stop('turbo_on');
+            if (window.currentTurboSound) {
+                if (typeof SOUND_SYSTEM.stopSource === 'function') {
+                    SOUND_SYSTEM.stopSource(window.currentTurboSound.source);
+                } else {
+                    try { window.currentTurboSound.source.stop(); } catch (_) {}
+                }
+                window.currentTurboSound = null;
+            }
+        }
+        if (!gameState.isPaused && gameState.gameActive) {
+            playBlackTurboSoundSynced(0);
+        }
+    } finally {
+        _restartingBlackTurboSound = false;
+    }
+}
+
 function playBlackTurboSoundSynced(offsetSec = 0) {
     if (!window.SOUND_SYSTEM) return;
     const onEnded = () => {
         if (typeof gameState !== 'undefined' && gameState && gameState.blackTurboActive && !gameState.isPaused && gameState.gameActive) {
-            finishBlackTurbo();
+            if (shouldKeepBlackTurboFlyingForFortress()) {
+                restartBlackTurboSoundLoop();
+            } else {
+                finishBlackTurbo();
+            }
         }
     };
     window.currentTurboSound = SOUND_SYSTEM.play('turbo_on', 0.5, 1.0, false, true, {
@@ -8177,7 +8345,11 @@ function playBlackTurboSoundSynced(offsetSec = 0) {
                 gameState.blackTurboTotalMs = actualTotalMs;
                 gameState.blackTurboRemainingMs = Math.max(0, actualTotalMs - elapsedMs);
                 if (gameState.blackTurboRemainingMs <= 0) {
-                    finishBlackTurbo();
+                    if (shouldKeepBlackTurboFlyingForFortress()) {
+                        restartBlackTurboSoundLoop();
+                    } else {
+                        finishBlackTurbo();
+                    }
                     return;
                 }
                 if (!gameState.isPaused && (!SOUND_SYSTEM.activeSounds || !SOUND_SYSTEM.activeSounds['turbo_on'])) {
@@ -8191,7 +8363,7 @@ function playBlackTurboSoundSynced(offsetSec = 0) {
     }
 }
 
-function startBlackTurbo(launchAngle) {
+function startBlackTurbo(launchAngle, options = null) {
     if (gameState.blackTurboActive) return;
 
     if (typeof TENTACLE_SYSTEM !== 'undefined' && TENTACLE_SYSTEM && typeof TENTACLE_SYSTEM.releaseAllPlayerGrabs === 'function') {
@@ -8207,11 +8379,28 @@ function startBlackTurbo(launchAngle) {
     gameState.bluePlayerActive = false;
     gameState.blackTurboTotalMs = durationMs;
     gameState.blackTurboRemainingMs = durationMs;
+    gameState.activeExoBatchId = (options && options.batchId) ? String(options.batchId) : null;
+    gameState.blackTurboTarget = (
+        options &&
+        options.fortressTarget &&
+        Number.isFinite(Number(options.fortressTarget.x)) &&
+        Number.isFinite(Number(options.fortressTarget.y))
+    )
+        ? {
+            batchId: options.fortressTarget.batchId || gameState.activeExoBatchId,
+            slotIndex: Number.isFinite(Number(options.fortressTarget.slotIndex)) ? Number(options.fortressTarget.slotIndex) : 1,
+            x: Number(options.fortressTarget.x),
+            y: Number(options.fortressTarget.y),
+            angle: Number.isFinite(Number(options.fortressTarget.angle)) ? Number(options.fortressTarget.angle) : launchAngle,
+            anchorX: Number.isFinite(Number(options.fortressTarget.anchorX)) ? Number(options.fortressTarget.anchorX) : Number(options.fortressTarget.x),
+            anchorY: Number.isFinite(Number(options.fortressTarget.anchorY)) ? Number(options.fortressTarget.anchorY) : Number(options.fortressTarget.y),
+        }
+        : null;
     gameState.detachedExoShip = null;
     gameState.decompressionMode = true; // T6: Iniciar entropía inversa al activar Turbo Negro
     gameState.decompressionOrigin = { x: gameState.playerX, y: gameState.playerY };
     
-    // T6: Disparo AUTOMÁTICO del Turbo en la dirección que apunta la exonave
+    // T6: Disparo AUTOMÁTICO del Turbo en la dirección que apunta la exonave (o hacia el slot de fortaleza si ya se ancló)
     gameState.turboRequested = true;
     gameState.turboRunning = true;
     gameState.turboActive = true;
@@ -8227,15 +8416,22 @@ function startBlackTurbo(launchAngle) {
         : (gameState.exitTriangle && Number.isFinite(gameState.exitTriangle.angle) ? gameState.exitTriangle.angle : null);
     const mouseWorldX = gameState.mouseX + gameState.cameraX;
     const mouseWorldY = gameState.mouseY + gameState.cameraY;
-    gameState.turboAngle = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC && typeof SHIP_EFFECTS_LOGIC.resolveBlackTurboLaunchAngle === 'function')
-        ? SHIP_EFFECTS_LOGIC.resolveBlackTurboLaunchAngle({
-            exoAngle,
-            playerX: gameState.playerX,
-            playerY: gameState.playerY,
-            mouseWorldX,
-            mouseWorldY,
-        })
-        : (exoAngle !== null ? exoAngle : Math.atan2(mouseWorldY - gameState.playerY, mouseWorldX - gameState.playerX));
+    if (gameState.blackTurboTarget) {
+        gameState.turboAngle = Math.atan2(
+            gameState.blackTurboTarget.y - gameState.playerY,
+            gameState.blackTurboTarget.x - gameState.playerX
+        );
+    } else {
+        gameState.turboAngle = (typeof SHIP_EFFECTS_LOGIC !== 'undefined' && SHIP_EFFECTS_LOGIC && typeof SHIP_EFFECTS_LOGIC.resolveBlackTurboLaunchAngle === 'function')
+            ? SHIP_EFFECTS_LOGIC.resolveBlackTurboLaunchAngle({
+                exoAngle,
+                playerX: gameState.playerX,
+                playerY: gameState.playerY,
+                mouseWorldX,
+                mouseWorldY,
+            })
+            : (exoAngle !== null ? exoAngle : Math.atan2(mouseWorldY - gameState.playerY, mouseWorldX - gameState.playerX));
+    }
     gameState.playerRotation = gameState.turboAngle * (180 / Math.PI) + 90;
     
     // SONIDO: Turbo Negro (dura exactamente lo que dura el audio asignado)
