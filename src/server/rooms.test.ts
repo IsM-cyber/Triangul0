@@ -447,3 +447,31 @@ test('Co-op exo-ship squad spawns N=players from any trigger without duplication
   }
 });
 
+test('Room endpoints return 503 MP_SERVER_NOT_CONFIGURED on Vercel serverless instead of ephemeral 201/404', async () => {
+  const prevVercel = process.env.VERCEL;
+  process.env.VERCEL = '1';
+  const app = createApiApp(new RoomManager());
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseHttp = `http://127.0.0.1:${address.port}`;
+  try {
+    const createRes = await fetch(`${baseHttp}/api/rooms`, { method: 'POST' });
+    assert.equal(createRes.status, 503);
+    const createJson = (await createRes.json()) as { code?: string };
+    assert.equal(createJson.code, 'MP_SERVER_NOT_CONFIGURED');
+
+    const getRes = await fetch(`${baseHttp}/api/rooms/ABCD`);
+    assert.equal(getRes.status, 503);
+    const getJson = (await getRes.json()) as { code?: string };
+    assert.equal(getJson.code, 'MP_SERVER_NOT_CONFIGURED');
+  } finally {
+    if (prevVercel === undefined) {
+      delete process.env.VERCEL;
+    } else {
+      process.env.VERCEL = prevVercel;
+    }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

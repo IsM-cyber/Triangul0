@@ -782,6 +782,9 @@
                 endpoints.isExternal
             );
             if (!res.ok || !data.room) {
+                if (!endpoints.isExternal && window.location.hostname.endsWith('.vercel.app') && (res.status === 404 || res.status === 503)) {
+                    throw new Error('Falta configurar VITE_MP_SERVER_URL en Vercel apuntando al servidor WebSocket (Render) y volver a desplegar.');
+                }
                 throw new Error(data.error || 'No se pudo crear la sala.');
             }
 
@@ -821,6 +824,9 @@
                 endpoints.isExternal
             );
             if (!checkRes.ok || !checkData.room) {
+                if (!endpoints.isExternal && window.location.hostname.endsWith('.vercel.app') && (checkRes.status === 404 || checkRes.status === 503)) {
+                    throw new Error('Falta configurar VITE_MP_SERVER_URL en Vercel apuntando al servidor WebSocket (Render) y volver a desplegar.');
+                }
                 throw new Error(checkData.error || 'Sala no encontrada.');
             }
 

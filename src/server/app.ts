@@ -239,6 +239,15 @@ export function createApiApp(roomManager: RoomManager = new RoomManager()): expr
   });
 
   app.post('/api/rooms', (req, res) => {
+    if (process.env.VERCEL === '1') {
+      res.status(503).json({
+        ok: false,
+        code: 'MP_SERVER_NOT_CONFIGURED',
+        error:
+          'Las salas Co-op requieren un servidor WebSocket persistente (Render). Configura VITE_MP_SERVER_URL en Vercel apuntando a tu servidor y vuelve a desplegar.',
+      });
+      return;
+    }
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
     const room = roomManager.createRoom({
       roomCode: typeof body.roomCode === 'string' ? body.roomCode : undefined,
@@ -263,6 +272,15 @@ export function createApiApp(roomManager: RoomManager = new RoomManager()): expr
   });
 
   app.get('/api/rooms/:code', (req, res) => {
+    if (process.env.VERCEL === '1') {
+      res.status(503).json({
+        ok: false,
+        code: 'MP_SERVER_NOT_CONFIGURED',
+        error:
+          'Las salas Co-op requieren un servidor WebSocket persistente (Render). Configura VITE_MP_SERVER_URL en Vercel apuntando a tu servidor y vuelve a desplegar.',
+      });
+      return;
+    }
     const code = normalizeRoomCode(req.params.code);
     const room = roomManager.getRoomSummary(code);
     if (!room) {
