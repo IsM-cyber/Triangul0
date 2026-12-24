@@ -653,6 +653,20 @@
                 window.MULTIPLAYER_CLIENT.maybeSendEnemiesSync(gameState.enemies, performance.now(), true);
             }
         }
+        if (inCoopRoom && window.MULTIPLAYER_CLIENT) {
+            if (typeof window.MULTIPLAYER_CLIENT.getLatestCorpses === 'function' && typeof window.applyRemoteCorpseList === 'function') {
+                const cachedCorpses = window.MULTIPLAYER_CLIENT.getLatestCorpses();
+                if (cachedCorpses.length > 0) {
+                    window.applyRemoteCorpseList(cachedCorpses);
+                }
+            }
+            if (typeof window.MULTIPLAYER_CLIENT.getLatestExitTriangles === 'function' && typeof window.applySyncedExitTriangles === 'function') {
+                const cachedExos = window.MULTIPLAYER_CLIENT.getLatestExitTriangles();
+                if (cachedExos.length > 0) {
+                    window.applySyncedExitTriangles(cachedExos, { isWelcome: true });
+                }
+            }
+        }
         updateExistingRegionBackgrounds();
         updateCamera();
 
@@ -1578,9 +1592,15 @@
         instructionsToggle.addEventListener('click', toggleInstructions);
     }
     
-    updateScoreDisplay();
-    updateHealthBar();
-    updateTurboBar();
+    function runInitialHudSync() {
+        if (typeof updateScoreDisplay === 'function') updateScoreDisplay();
+        if (typeof updateHealthBar === 'function') updateHealthBar();
+        if (typeof updateTurboBar === 'function') updateTurboBar();
+    }
+    runInitialHudSync();
+    if (typeof updateScoreDisplay !== 'function' || typeof updateHealthBar !== 'function' || typeof updateTurboBar !== 'function') {
+        window.addEventListener('load', runInitialHudSync, { once: true });
+    }
     
     // ========== RESPONSIVE: zoom IN to cover full screen ==========
     let cachedGameContainerRect = null;

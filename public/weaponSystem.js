@@ -1743,74 +1743,123 @@
                 bazooka: this.BAZOOKA,
                 minigun: this.MINIGUN,
             };
-            const weaponDef = weaponMap[msg.weaponType] || this.RIFLE;
+            const baseDef = weaponMap[msg.weaponType] || this.RIFLE;
+            const isTurret = Boolean(msg.fromBaseDefense);
+            const weaponDef = isTurret
+                ? {
+                    ...baseDef,
+                    speed: Number.isFinite(Number(msg.speed)) ? Number(msg.speed) : baseDef.speed,
+                    maxDistance: Number.isFinite(Number(msg.maxDistance)) ? Number(msg.maxDistance) : baseDef.maxDistance,
+                    explosionRadius: Number.isFinite(Number(msg.explosionRadius)) && Number(msg.explosionRadius) > 0
+                        ? Number(msg.explosionRadius)
+                        : baseDef.explosionRadius,
+                }
+                : baseDef;
             const x = Number(msg.x);
             const y = Number(msg.y);
             const angle = Number(msg.angle);
             if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(angle)) return;
 
+            if (isTurret && typeof window.pulseNearestBaseTurretVisual === 'function') {
+                window.pulseNearestBaseTurretVisual(x, y, angle, weaponDef.id);
+            }
+
             const dist = Math.hypot(x - (gameState.playerX || 0), y - (gameState.playerY || 0));
-            if (dist <= 950 && window.SOUND_SYSTEM) {
-                const vol = Math.max(0.06, 0.34 * (1 - dist / 950));
-                SOUND_SYSTEM.play('shot_' + weaponDef.type, vol, 0.95 + Math.random() * 0.1);
+            const soundRange = isTurret ? 560 : 950;
+            if (dist <= soundRange && window.SOUND_SYSTEM) {
+                const skipAutoLoop = isTurret && (weaponDef.id === 3 || weaponDef.id === 6);
+                if (!skipAutoLoop) {
+                    const vol = isTurret
+                        ? Math.max(0.06, 0.24 * (1 - dist / soundRange))
+                        : Math.max(0.06, 0.34 * (1 - dist / soundRange));
+                    SOUND_SYSTEM.play('shot_' + weaponDef.type, vol, 0.95 + Math.random() * 0.14);
+                }
             }
 
             if (dist > 1400) return;
 
             if (weaponDef.type === 'contact') {
-                const originX = Number.isFinite(msg.muzzleX) ? msg.muzzleX : (x + Math.cos(angle) * 15);
-                const originY = Number.isFinite(msg.muzzleY) ? msg.muzzleY : (y + Math.sin(angle) * 15);
+                const originX = Number.isFinite(msg.muzzleX) ? msg.muzzleX : (x + Math.cos(angle) * (isTurret ? 0 : 15));
+                const originY = Number.isFinite(msg.muzzleY) ? msg.muzzleY : (y + Math.sin(angle) * (isTurret ? 0 : 15));
                 const endX = Number.isFinite(msg.visualEndX) ? msg.visualEndX : (originX + Math.cos(angle) * 25);
                 const endY = Number.isFinite(msg.visualEndY) ? msg.visualEndY : (originY + Math.sin(angle) * 25);
                 if (typeof RAYO !== 'undefined' && window.CANVAS_RENDER) {
-                    CANVAS_RENDER.spawnParticle({
-                        x: x + Math.cos(angle) * 8,
-                        y: y + Math.sin(angle) * 8,
-                        life: 0.06,
-                        shape: 'muzzle-flash',
-                        angle,
-                        length: 8,
-                        width: 4,
-                        spikes: 3,
-                        spread: 0.45,
-                        color: '#00ffcc',
-                        coreColor: '#ffffff',
-                        alphaDecay: 0.9,
-                        followPlayer: false,
-                    });
-                    const bolt = RAYO.crearBolt(originX, originY, endX, endY, { VIDA: 0.18 });
+                    if (!isTurret) {
+                        CANVAS_RENDER.spawnParticle({
+                            x: x + Math.cos(angle) * 8,
+                            y: y + Math.sin(angle) * 8,
+                            life: 0.06,
+                            shape: 'muzzle-flash',
+                            angle,
+                            length: 8,
+                            width: 4,
+                            spikes: 3,
+                            spread: 0.45,
+                            color: '#00ffcc',
+                            coreColor: '#ffffff',
+                            alphaDecay: 0.9,
+                            followPlayer: false,
+                        });
+                    }
+                    const bolt = RAYO.crearBolt(originX, originY, endX, endY, isTurret ? { VIDA: 0.16, ESPESOR: 0.55 } : { VIDA: 0.18 });
                     CANVAS_RENDER.spawnParticle(bolt);
+                    if (isTurret && typeof RAYO.crearChispas === 'function') {
+                        const chispas = RAYO.crearChispas(endX, endY, Math.cos(angle), Math.sin(angle), 4, { VIDA: 0.15 });
+                        for (let c = 0; c < chispas.length; c++) CANVAS_RENDER.spawnParticle(chispas[c]);
+                    }
                 }
                 return;
             }
 
             if (window.CANVAS_RENDER) {
-                CANVAS_RENDER.spawnParticle({
-                    x: x + Math.cos(angle) * 8,
-                    y: y + Math.sin(angle) * 8,
-                    life: 0.07,
-                    shape: 'muzzle-flash',
-                    angle,
-                    length: weaponDef.type === 'bazooka' ? 18 : 13,
-                    width: weaponDef.type === 'bazooka' ? 12 : 6,
-                    spikes: 3,
-                    spread: 0.45,
-                    color: weaponDef.projectileColor || '#ffdd66',
-                    coreColor: '#ffffff',
-                    alphaDecay: 0.92,
-                    followPlayer: false,
-                });
+                if (isTurret) {
+                    const sparkCount = weaponDef.id === 5 || weaponDef.id === 4 ? 4 : 2;
+                    for (let s = 0; s < sparkCount; s++) {
+                        const sang = angle + (Math.random() - 0.5) * 0.65;
+                        const sspd = 70 + Math.random() * 55;
+                        CANVAS_RENDER.spawnParticle({
+                            x,
+                            y,
+                            vx: Math.cos(sang) * sspd,
+                            vy: Math.sin(sang) * sspd,
+                            life: 0.08 + Math.random() * 0.05,
+                            size: 1.5 + Math.random() * 0.8,
+                            color: msg.color || weaponDef.projectileColor || '#ffdd88',
+                            shape: 'shard',
+                            angle: sang,
+                            alphaDecay: 0.9,
+                        });
+                    }
+                } else {
+                    CANVAS_RENDER.spawnParticle({
+                        x: x + Math.cos(angle) * 8,
+                        y: y + Math.sin(angle) * 8,
+                        life: 0.07,
+                        shape: 'muzzle-flash',
+                        angle,
+                        length: weaponDef.type === 'bazooka' ? 18 : 13,
+                        width: weaponDef.type === 'bazooka' ? 12 : 6,
+                        spikes: 3,
+                        spread: 0.45,
+                        color: weaponDef.projectileColor || '#ffdd66',
+                        coreColor: '#ffffff',
+                        alphaDecay: 0.92,
+                        followPlayer: false,
+                    });
+                }
             }
 
             if (weaponDef.type === 'shotgun' && Array.isArray(msg.pellets) && msg.pellets.length > 0) {
                 msg.pellets.forEach((pAngle, i) => {
                     const proj = this.createProjectile(x, y, pAngle, weaponDef, i);
                     proj.isRemote = true;
+                    proj.fromBaseDefense = isTurret;
                     gameState.projectiles.push(proj);
                 });
             } else {
                 const proj = this.createProjectile(x, y, angle, weaponDef, 0);
                 proj.isRemote = true;
+                proj.fromBaseDefense = isTurret;
                 gameState.projectiles.push(proj);
             }
         },

@@ -54,6 +54,9 @@
         killedEnemyIds: new Set(),
         latestEnemies: [],
         latestPickups: [],
+        latestCorpses: [],
+        latestExitTriangles: [],
+        activeBlackTurbos: [],
         lastSentEnemyMap: new Map(),
         forceFullEnemySync: true,
         lastSeq: 0,
@@ -471,6 +474,9 @@
                     state.killedEnemyIds = new Set(Array.isArray(msg.killedEnemyIds) ? msg.killedEnemyIds : []);
                     state.latestEnemies = Array.isArray(msg.enemies) ? msg.enemies.slice() : [];
                     state.latestPickups = Array.isArray(msg.pickups) ? msg.pickups.slice() : [];
+                    state.latestCorpses = Array.isArray(msg.corpses) ? msg.corpses.slice(-250) : [];
+                    state.latestExitTriangles = Array.isArray(msg.exitTriangles) ? msg.exitTriangles.slice() : [];
+                    state.activeBlackTurbos = Array.isArray(msg.activeBlackTurbos) ? msg.activeBlackTurbos.slice() : [];
 
                     if (window.gameState) {
                         window.gameState.roomCode = state.roomCode;
@@ -504,8 +510,18 @@
                                 msg.pickups.forEach((pk) => window.applyRemotePickupSpawned(pk));
                             }
                         }
-                        if (Array.isArray(msg.exitTriangles) && msg.exitTriangles.length > 0 && typeof window.applySyncedExitTriangles === 'function') {
-                            window.applySyncedExitTriangles(msg.exitTriangles, { isWelcome: true });
+                        if (state.latestCorpses.length > 0 && typeof window.applyRemoteCorpseList === 'function') {
+                            window.applyRemoteCorpseList(state.latestCorpses);
+                        }
+                        if (state.latestExitTriangles.length > 0 && typeof window.applySyncedExitTriangles === 'function') {
+                            window.applySyncedExitTriangles(state.latestExitTriangles, { isWelcome: true });
+                        }
+                        if (typeof window.handleRemoteExoUpdated === 'function') {
+                            window.handleRemoteExoUpdated({
+                                exitTriangles: state.latestExitTriangles,
+                                activeBlackTurbos: state.activeBlackTurbos,
+                                reason: 'welcome',
+                            });
                         }
                         state.exoBatchAnchors = Array.isArray(msg.exoBatchAnchors) ? msg.exoBatchAnchors.slice() : [];
                         if (state.exoBatchAnchors.length > 0 && typeof window.applySyncedExoAnchors === 'function') {
@@ -641,6 +657,23 @@
                     if (msg.enemyId) {
                         state.killedEnemyIds.add(msg.enemyId);
                         state.latestEnemies = state.latestEnemies.filter((e) => e && e.id !== msg.enemyId);
+                        if (
+                            msg.enemyType &&
+                            msg.enemyType !== 'mini-worm' &&
+                            Number.isFinite(Number(msg.x)) &&
+                            Number.isFinite(Number(msg.y)) &&
+                            !state.latestCorpses.some((c) => c && c.id === msg.enemyId)
+                        ) {
+                            if (state.latestCorpses.length >= 250) state.latestCorpses.shift();
+                            state.latestCorpses.push({
+                                id: msg.enemyId,
+                                enemyType: msg.enemyType,
+                                x: Number(msg.x),
+                                y: Number(msg.y),
+                                impactAngle: Number.isFinite(Number(msg.impactAngle)) ? Number(msg.impactAngle) : 0,
+                                createdAt: Date.now(),
+                            });
+                        }
                     }
                     if (typeof window.applyRemoteEnemyKilled === 'function') {
                         window.applyRemoteEnemyKilled(msg);
@@ -677,6 +710,12 @@
                 }
 
                 if (msg.type === 'exo:spawned') {
+                    if (Array.isArray(msg.exitTriangles)) {
+                        state.latestExitTriangles = msg.exitTriangles.slice();
+                    }
+                    if (Array.isArray(msg.activeBlackTurbos)) {
+                        state.activeBlackTurbos = msg.activeBlackTurbos.slice();
+                    }
                     if (Array.isArray(msg.exitTriangles) && typeof window.applySyncedExitTriangles === 'function') {
                         window.applySyncedExitTriangles(msg.exitTriangles, {
                             isSpawnEvent: true,
@@ -688,8 +727,37 @@
                 }
 
                 if (msg.type === 'exo:claimed') {
+                    if (Array.isArray(msg.exitTriangles)) {
+                        state.latestExitTriangles = msg.exitTriangles.slice();
+                    }
+                    if (Array.isArray(msg.activeBlackTurbos)) {
+                        state.activeBlackTurbos = msg.activeBlackTurbos.slice();
+                    }
                     if (typeof window.handleRemoteExitTriangleClaimed === 'function') {
                         window.handleRemoteExitTriangleClaimed(msg);
+                    }
+                    return;
+                }
+
+                if (msg.type === 'exo:updated') {
+                    if (Array.isArray(msg.exitTriangles)) {
+                        state.latestExitTriangles = msg.exitTriangles.slice();
+                    }
+                    if (Array.isArray(msg.activeBlackTurbos)) {
+                        state.activeBlackTurbos = msg.activeBlackTurbos.slice();
+                    }
+                    if (msg.cancelledPlayerId) {
+                        const cancelledEntry = state.remoteBuffers.get(msg.cancelledPlayerId);
+                        if (cancelledEntry && cancelledEntry.meta) {
+                            cancelledEntry.meta = {
+                                ...cancelledEntry.meta,
+                                blackTurboActive: false,
+                                turboActive: false,
+                            };
+                        }
+                    }
+                    if (typeof window.handleRemoteExoUpdated === 'function') {
+                        window.handleRemoteExoUpdated(msg);
                     }
                     return;
                 }
@@ -884,6 +952,9 @@
             state.killedEnemyIds.clear();
             state.latestEnemies = [];
             state.latestPickups = [];
+            state.latestCorpses = [];
+            state.latestExitTriangles = [];
+            state.activeBlackTurbos = [];
             state.lastSentEnemyMap.clear();
             state.lastEnemyPosMap.clear();
             state.lastSentPlayerX = null;
@@ -1034,6 +1105,18 @@
             return Array.isArray(state.latestPickups) ? state.latestPickups.slice() : [];
         },
 
+        getLatestCorpses() {
+            return Array.isArray(state.latestCorpses) ? state.latestCorpses.slice() : [];
+        },
+
+        getLatestExitTriangles() {
+            return Array.isArray(state.latestExitTriangles) ? state.latestExitTriangles.slice() : [];
+        },
+
+        getActiveBlackTurbos() {
+            return Array.isArray(state.activeBlackTurbos) ? state.activeBlackTurbos.slice() : [];
+        },
+
         maybeSendEnemiesSync(enemies, nowMs = performance.now(), force = false) {
             if (!this.isConnected() || !this.isHost()) return;
             const elapsedMs = nowMs - state.lastEnemiesSentAt;
@@ -1177,7 +1260,7 @@
             }
         },
 
-        sendEnemyHit(enemyId, amount, impactAngle, enemySnapshot, handledOnHost = false, fatal = Boolean(handledOnHost)) {
+        sendEnemyHit(enemyId, amount, impactAngle, enemySnapshot, handledOnHost = false, fatal = Boolean(handledOnHost), fromNonPlayer = false) {
             if (!this.isConnected() || !enemyId) return;
             sendRaw({
                 type: 'enemy:hit',
@@ -1190,6 +1273,7 @@
                 y: enemySnapshot ? enemySnapshot.y : undefined,
                 hitsRequired: enemySnapshot ? enemySnapshot.hitsRequired : undefined,
                 fatal: Boolean(fatal),
+                fromNonPlayer: Boolean(fromNonPlayer),
             });
         },
 

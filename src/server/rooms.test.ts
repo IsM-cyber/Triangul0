@@ -582,3 +582,135 @@ test('Mini-fortress WS flow locks first-finisher anchor, guides late boarders, a
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('Co-op syncs turret muzzle fx, corpse history on late join, and clears dead player Black Turbo & excess exo-ships', async () => {
+  const roomManager = new RoomManager();
+  const app = createApiApp(roomManager);
+  const server = http.createServer(app);
+  attachRoomWebSocketServer(server, roomManager);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseHttp = `http://127.0.0.1:${address.port}`;
+  const wsUrl = `ws://127.0.0.1:${address.port}/ws/room`;
+
+  const createRes = await fetch(`${baseHttp}/api/rooms`, { method: 'POST' });
+  const created = (await createRes.json()) as { room: { code: string } };
+
+  const ws1 = new WebSocket(wsUrl);
+  const ws2 = new WebSocket(wsUrl);
+  const ws3 = new WebSocket(wsUrl);
+  try {
+    await Promise.all([ws1, ws2].map((ws) => new Promise<void>((r) => ws.once('open', () => r()))));
+    const q1 = createMessageQueue(ws1);
+    const q2 = createMessageQueue(ws2);
+
+    ws1.send(JSON.stringify({ type: 'room:join', roomCode: created.room.code, name: 'Host', playerId: 'p_sync_1' }));
+    await q1.next((m) => m.type === 'room:welcome');
+    ws2.send(JSON.stringify({ type: 'room:join', roomCode: created.room.code, name: 'Guest', playerId: 'p_sync_2' }));
+    await Promise.all([
+      q2.next((m) => m.type === 'room:welcome'),
+      q1.next((m) => m.type === 'room:presence' && m.action === 'joined'),
+    ]);
+
+    // 1. Turret fx:muzzle forwards fromBaseDefense and explosionRadius
+    ws1.send(JSON.stringify({
+      type: 'fx:muzzle',
+      fromBaseDefense: true,
+      weaponType: 'bazooka',
+      x: 910,
+      y: 905,
+      angle: 0.3,
+      speed: 14,
+      maxDistance: 280,
+      explosionRadius: 72,
+      color: '#ff9944',
+    }));
+    const turretFx = await q2.next((m) => m.type === 'fx:muzzle');
+    assert.equal(turretFx.fromBaseDefense, true);
+    assert.equal(turretFx.weaponType, 'bazooka');
+    assert.equal(turretFx.explosionRadius, 72);
+    assert.equal(turretFx.speed, 14);
+    assert.equal(turretFx.maxDistance, 280);
+
+    // 2. Host kills enemy (marked fromNonPlayer turret kill) -> broadcast preserves fromNonPlayer and persists corpse for late joiner
+    ws1.send(JSON.stringify({
+      type: 'enemy:hit',
+      enemyId: 'e_turret_1',
+      amount: 10,
+      fatal: true,
+      fromNonPlayer: true,
+      handledOnHost: false,
+      enemyType: 'fuchsia',
+      x: 1120,
+      y: 980,
+      impactAngle: 0.5,
+    }));
+    const killedGuest = await q2.next((m) => m.type === 'enemy:killed' && m.enemyId === 'e_turret_1');
+    assert.equal(killedGuest.fromNonPlayer, true);
+
+    await new Promise<void>((r) => (ws3.readyState === WebSocket.OPEN ? r() : ws3.once('open', () => r())));
+    const q3 = createMessageQueue(ws3);
+    ws3.send(JSON.stringify({ type: 'room:join', roomCode: created.room.code, name: 'Late', playerId: 'p_sync_3' }));
+    const welcome3 = await q3.next((m) => m.type === 'room:welcome');
+    const corpses = welcome3.corpses as Array<{ id: string; enemyType: string; x: number; y: number }>;
+    assert.equal(corpses.length, 1);
+    assert.equal(corpses[0].id, 'e_turret_1');
+    assert.equal(corpses[0].enemyType, 'fuchsia');
+    assert.equal(corpses[0].x, 1120);
+    assert.equal(corpses[0].y, 980);
+
+    // 3. Spawn 3 exo-ships, Player 1 claims ship 0 (Black Turbo active), Player 2 dies while claiming -> server clears blackTurboActive and trims unclaimed ships
+    ws1.send(JSON.stringify({ type: 'exo:spawn', x: 1000, y: 1000, angle: 0 }));
+    const spawned = await q1.next((m) => m.type === 'exo:spawned');
+    const ships = spawned.exitTriangles as Array<{ id: string }>;
+    assert.equal(ships.length, 3);
+
+    ws1.send(JSON.stringify({ type: 'exo:claim', id: ships[0].id }));
+    const claimed1 = await q2.next((m) => m.type === 'exo:claimed' && m.id === ships[0].id);
+    assert.equal((claimed1.exitTriangles as unknown[]).length, 2);
+    assert.equal((claimed1.activeBlackTurbos as Array<{ playerId: string }>)[0].playerId, 'p_sync_1');
+
+    // Player 1 dies while sending blackTurboActive: true -> server MUST force blackTurboActive=false and emit exo:updated
+    ws1.send(JSON.stringify({
+      type: 'player:state',
+      seq: 10,
+      x: 1300,
+      y: 1000,
+      hp: 0,
+      alive: false,
+      blackTurboActive: true,
+      turboActive: true,
+    }));
+    const exoUpdated1 = await q2.next((m) => m.type === 'exo:updated' && m.cancelledPlayerId === 'p_sync_1');
+    assert.equal(exoUpdated1.reason, 'player_died');
+    assert.equal((exoUpdated1.activeBlackTurbos as unknown[]).length, 0);
+    const snapAfterDeath = await q2.next(
+      (m) => m.type === 'room:snapshot' && Array.isArray(m.players)
+        && (m.players as Array<{ id: string; alive: boolean }>).some((p) => p.id === 'p_sync_1' && !p.alive),
+    );
+    const p1Snap = (snapAfterDeath.players as Array<{ id: string; blackTurboActive: boolean; turboActive: boolean }>).find((p) => p.id === 'p_sync_1');
+    assert.equal(p1Snap?.blackTurboActive, false);
+    assert.equal(p1Snap?.turboActive, false);
+
+    // Dead Player 1 cannot claim remaining exo-ship
+    ws1.send(JSON.stringify({ type: 'exo:claim', id: ships[1].id }));
+    await assert.rejects(
+      () => q2.next((m) => m.type === 'exo:claimed' && m.id === ships[1].id, 150),
+      /Timeout/,
+    );
+
+    // Remaining two alive players die -> exitTriangles trimmed all the way to 0 so future spawns are never blocked
+    ws2.send(JSON.stringify({ type: 'player:state', seq: 11, x: 900, y: 900, hp: 0, alive: false }));
+    await q3.next((m) => m.type === 'exo:updated' && m.cancelledPlayerId === 'p_sync_2');
+    ws3.send(JSON.stringify({ type: 'player:state', seq: 12, x: 900, y: 900, hp: 0, alive: false }));
+    const exoCleared = await q1.next((m) => m.type === 'exo:updated' && m.cancelledPlayerId === 'p_sync_3');
+    assert.equal((exoCleared.exitTriangles as unknown[]).length, 0);
+  } finally {
+    ws1.close();
+    ws2.close();
+    ws3.close();
+    roomManager.disposeAll();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

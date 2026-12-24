@@ -308,6 +308,9 @@ function fireBaseTurretWeapon(base, mount, turret, weaponSpec, target, nowMs) {
     const distToPlayer = Math.hypot((gameState.playerX || 0) - mount.x, (gameState.playerY || 0) - mount.y);
     const audioVol = distToPlayer < 560 ? Math.max(0.06, 0.24 * (1 - distToPlayer / 560)) : 0;
 
+    const inCoopTurret = Boolean(window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isInRoom && window.MULTIPLAYER_CLIENT.isInRoom());
+    const isCoopHostTurret = Boolean(inCoopTurret && window.MULTIPLAYER_CLIENT.isHost && window.MULTIPLAYER_CLIENT.isHost());
+
     if (weaponSpec.id === 0) {
         // Weapon 0: Contact electric arc (autonomous, zero player ammo)
         const arcLen = Math.min(weaponSpec.range, Math.max(8, target.dist - tipDist * 0.4));
@@ -320,6 +323,22 @@ function fireBaseTurretWeapon(base, mount, turret, weaponSpec, target, nowMs) {
                 const chispas = RAYO.crearChispas(endX, endY, Math.cos(aimAngle), Math.sin(aimAngle), 4, { VIDA: 0.15 });
                 for (let c = 0; c < chispas.length; c++) CANVAS_RENDER.spawnParticle(chispas[c]);
             }
+        }
+        if (isCoopHostTurret && typeof window.MULTIPLAYER_CLIENT.sendMuzzleFx === 'function') {
+            window.MULTIPLAYER_CLIENT.sendMuzzleFx({
+                fromBaseDefense: true,
+                weaponType: weaponSpec.key || 'contact',
+                x: mount.x,
+                y: mount.y,
+                muzzleX: tipX,
+                muzzleY: tipY,
+                angle: aimAngle,
+                speed: 0,
+                maxDistance: weaponSpec.range || 75,
+                color: '#00ffcc',
+                visualEndX: endX,
+                visualEndY: endY,
+            });
         }
         if (target.kind === 'enemy' && target.ref && !target.ref.deadClass) {
             const died = handleEnemyHit(target.ref, weaponSpec.damage, aimAngle, {
@@ -379,14 +398,18 @@ function fireBaseTurretWeapon(base, mount, turret, weaponSpec, target, nowMs) {
         penetrationLoss: weaponSpec.penetrationLoss || template.penetrationLoss || 0,
     };
 
+    let firedAngles = null;
+    let mainFiredAngle = aimAngle;
     if (weaponSpec.id === 2) {
         // Shotgun fan (8 pellets)
         const count = weaponSpec.projectileCount || 8;
         const spread = weaponSpec.spreadAngle || (35 * Math.PI) / 180;
         const startAng = aimAngle - spread * 0.5;
         const step = count > 1 ? spread / (count - 1) : 0;
+        firedAngles = [];
         for (let p = 0; p < count; p++) {
             const ang = startAng + step * p + (Math.random() - 0.5) * (spread / 8);
+            firedAngles.push(ang);
             const proj = WEAPON_SYSTEM.createProjectile(tipX, tipY, ang, turretWeapon, p);
             if (proj) {
                 proj.fromBaseDefense = true;
@@ -395,11 +418,29 @@ function fireBaseTurretWeapon(base, mount, turret, weaponSpec, target, nowMs) {
         }
     } else {
         const jitter = weaponSpec.spreadAngle > 0 ? (Math.random() - 0.5) * weaponSpec.spreadAngle : 0;
-        const proj = WEAPON_SYSTEM.createProjectile(tipX, tipY, aimAngle + jitter, turretWeapon, 0);
+        mainFiredAngle = aimAngle + jitter;
+        const proj = WEAPON_SYSTEM.createProjectile(tipX, tipY, mainFiredAngle, turretWeapon, 0);
         if (proj) {
             proj.fromBaseDefense = true;
             gameState.projectiles.push(proj);
         }
+    }
+
+    if (isCoopHostTurret && typeof window.MULTIPLAYER_CLIENT.sendMuzzleFx === 'function') {
+        window.MULTIPLAYER_CLIENT.sendMuzzleFx({
+            fromBaseDefense: true,
+            weaponType: weaponSpec.key || 'rifle',
+            x: tipX,
+            y: tipY,
+            muzzleX: tipX,
+            muzzleY: tipY,
+            angle: mainFiredAngle,
+            speed: turretWeapon.speed,
+            maxDistance: turretWeapon.maxDistance,
+            explosionRadius: turretWeapon.explosionRadius || 0,
+            color: weaponSpec.muzzleColor || '#ffdd88',
+            pellets: firedAngles || undefined,
+        });
     }
 
     // Soft textured muzzle flash sparks (no solid primitive shapes)
@@ -431,6 +472,35 @@ function fireBaseTurretWeapon(base, mount, turret, weaponSpec, target, nowMs) {
         }
     }
     return true;
+}
+
+function pulseNearestBaseTurretVisual(x, y, angle, weaponId) {
+    if (typeof BASE_DEFENSE_LOGIC === 'undefined' || !BASE_DEFENSE_LOGIC) return;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const bases = getAllActiveHomeBases();
+    if (!bases.length) return;
+    let bestTurret = null;
+    let bestDistSq = 36 * 36;
+    for (let b = 0; b < bases.length; b++) {
+        const base = bases[b];
+        if (!base) continue;
+        const mounts = BASE_DEFENSE_LOGIC.getTurretMountPositions(base.x, base.y);
+        const turrets = BASE_DEFENSE_LOGIC.ensureBaseTurretState(base);
+        for (let i = 0; i < mounts.length; i++) {
+            const dx = mounts[i].x - x;
+            const dy = mounts[i].y - y;
+            const dSq = dx * dx + dy * dy;
+            if (dSq < bestDistSq && turrets[i]) {
+                bestDistSq = dSq;
+                bestTurret = turrets[i];
+            }
+        }
+    }
+    if (!bestTurret) return;
+    if (Number.isFinite(angle)) bestTurret.angle = angle;
+    bestTurret.recoil = 1.0;
+    bestTurret.flash = 1.0;
+    if (Number.isFinite(weaponId)) bestTurret.lastWeaponFired = weaponId;
 }
 
 function updateBaseDefenses(deltaTime) {
@@ -2419,7 +2489,9 @@ const SPECIAL_EVENT_WAVE_DURATION_MS = 360;
 // relacion no se desincronice si alguien reequilibra la bazooka. La onda del
 // evento atraviesa paredes y barre 150px, asi que tiene que pegar mas fuerte
 // que una sola explosion de 60px de radio.
-const SPECIAL_EVENT_WAVE_DAMAGE = WEAPON_SYSTEM.BAZOOKA.areaDamage * 2;
+const SPECIAL_EVENT_WAVE_DAMAGE = (typeof WEAPON_SYSTEM !== 'undefined' && WEAPON_SYSTEM && WEAPON_SYSTEM.BAZOOKA && Number.isFinite(WEAPON_SYSTEM.BAZOOKA.areaDamage))
+    ? WEAPON_SYSTEM.BAZOOKA.areaDamage * 2
+    : 22;
 let specialEventWaveActive = false;
 let specialEventWavePending = false;
 // Token de propiedad de la onda: cada frente incrementa el contador, asi un
@@ -4449,7 +4521,7 @@ function handleEnemyHit(enemy, amount, impactAngle, options = null) {
         if (died) {
             window.MULTIPLAYER_CLIENT.markEnemyKilledLocally(enemy.id);
         }
-        window.MULTIPLAYER_CLIENT.sendEnemyHit(enemy.id, amount, impactAngle, enemy, died, died);
+        window.MULTIPLAYER_CLIENT.sendEnemyHit(enemy.id, amount, impactAngle, enemy, died, died, !allowSpecialEvent);
     }
 
     return died;
@@ -5931,6 +6003,28 @@ function endGame() {
     gameState._gameOverPending = true;
     gameState.gameActive = false;
     gameState.playerLives = 0;
+    if (gameState.blackTurboTimer) {
+        clearTimeout(gameState.blackTurboTimer);
+        gameState.blackTurboTimer = null;
+    }
+    // Clear Black Turbo & Turbo flags BEFORE sending final Game Over snapshot so other players never see a stuck turbo
+    gameState.blackTurboActive = false;
+    gameState.blackTurboRemainingMs = 0;
+    gameState.blackTurboTotalMs = 0;
+    gameState.turboActive = false;
+    gameState.turboRunning = false;
+    gameState.turboRequested = false;
+    gameState.turboMode = false;
+    gameState.activeExoBatchId = null;
+    gameState.blackTurboTarget = null;
+    gameState.detachedExoShip = null;
+    if (typeof window !== 'undefined') {
+        window._pendingExoClaimId = null;
+        if (window._pendingExoClaimTimer) {
+            clearTimeout(window._pendingExoClaimTimer);
+            window._pendingExoClaimTimer = null;
+        }
+    }
     if (window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.maybeSendPlayerState === 'function') {
         window.MULTIPLAYER_CLIENT.maybeSendPlayerState(gameState, performance.now(), true);
     }
@@ -5940,16 +6034,6 @@ function endGame() {
         if (typeof WEAPON_SYSTEM.stopMachinegun === 'function') WEAPON_SYSTEM.stopMachinegun();
         if (typeof WEAPON_SYSTEM.stopMinigun === 'function') WEAPON_SYSTEM.stopMinigun();
     }
-    if (gameState.blackTurboTimer) {
-        clearTimeout(gameState.blackTurboTimer);
-        gameState.blackTurboTimer = null;
-    }
-    gameState.blackTurboActive = false;
-    gameState.blackTurboRemainingMs = 0;
-    gameState.blackTurboTotalMs = 0;
-    gameState.activeExoBatchId = null;
-    gameState.blackTurboTarget = null;
-    gameState.detachedExoShip = null;
     gameState.bluePlayerActive = false;
     gameState.preBlackTurboBlueActive = false;
     gameState.blueBeastsUnlocked = false;
@@ -6623,6 +6707,10 @@ function handleRemoteExitTriangleClaimed(msg) {
         }
     }
 
+    if (Array.isArray(msg.activeBlackTurbos) && typeof gameState !== 'undefined' && gameState) {
+        gameState.remoteBlackTurbos = msg.activeBlackTurbos.slice();
+    }
+
     if (msg.claimerId && localPlayerId && msg.claimerId === localPlayerId) {
         if (typeof gameState !== 'undefined' && gameState && !gameState.blackTurboActive && typeof startBlackTurbo === 'function') {
             startBlackTurbo(
@@ -6633,6 +6721,39 @@ function handleRemoteExitTriangleClaimed(msg) {
                 }
             );
         }
+    } else if (msg.claimerId && typeof emitWorldAnnouncement === 'function' && typeof gameState !== 'undefined' && gameState) {
+        const who = (msg.claimerName || 'PILOTO').toString().toUpperCase().slice(0, 14);
+        emitWorldAnnouncement(
+            `${who} · TURBO NEGRO`,
+            gameState.playerX,
+            gameState.playerY - 40,
+            msg.claimerColor || '#7dd3fc'
+        );
+    }
+}
+
+function handleRemoteExoUpdated(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    if (Array.isArray(msg.exitTriangles)) {
+        applySyncedExitTriangles(msg.exitTriangles);
+    }
+    if (typeof gameState !== 'undefined' && gameState) {
+        gameState.remoteBlackTurbos = Array.isArray(msg.activeBlackTurbos)
+            ? msg.activeBlackTurbos.slice()
+            : [];
+    }
+    const localPlayerId = (typeof window !== 'undefined' && window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.getLocalPlayerId === 'function')
+        ? window.MULTIPLAYER_CLIENT.getLocalPlayerId()
+        : (typeof gameState !== 'undefined' && gameState ? gameState.localPlayerId : null);
+    if (
+        msg.cancelledPlayerId &&
+        msg.cancelledPlayerId !== localPlayerId &&
+        (msg.reason === 'player_died' || msg.reason === 'player_left' || msg.reason === 'player_disconnected') &&
+        typeof emitWorldAnnouncement === 'function' &&
+        typeof gameState !== 'undefined' &&
+        gameState
+    ) {
+        emitWorldAnnouncement('TURBO NEGRO PERDIDO', gameState.playerX, gameState.playerY - 40, '#fca5a5');
     }
 }
 
@@ -7381,6 +7502,9 @@ function applyRemoteShipWreck(wreck) {
 function onRemotePlayerDestroyed(msg) {
     if (!msg || !Number.isFinite(msg.x) || !Number.isFinite(msg.y)) return null;
     const pid = typeof msg.playerId === 'string' && msg.playerId ? msg.playerId : 'remote';
+    if (typeof gameState !== 'undefined' && gameState && Array.isArray(gameState.remoteBlackTurbos)) {
+        gameState.remoteBlackTurbos = gameState.remoteBlackTurbos.filter((t) => t && t.playerId !== pid);
+    }
     const now = Date.now();
     const prev = _recentShipWreckBursts.get(pid);
     if (prev && now - prev.at < 700 && Math.abs(prev.x - msg.x) <= 24 && Math.abs(prev.y - msg.y) <= 24) {
@@ -7475,6 +7599,25 @@ function applyRemoteBaseCreated(payload) {
         fromRemote: true,
         defenseLevel: payload.defenseLevel,
     });
+    // Ensure global floor color flips on all squadmates when a base is formed
+    gameState._forceWorldColorRefresh = true;
+    if (typeof COLOR_SYSTEM !== 'undefined' && COLOR_SYSTEM) {
+        if (typeof COLOR_SYSTEM.updateVisualProgress === 'function') {
+            COLOR_SYSTEM.updateVisualProgress(gameState);
+        }
+        const cycleFloor = typeof COLOR_SYSTEM.getFloorColorForState === 'function'
+            ? COLOR_SYSTEM.getFloorColorForState(gameState)
+            : COLOR_SYSTEM.getColorForLevel(gameState.currentLevel || 0);
+        if (typeof updateGameContainerColor === 'function') {
+            updateGameContainerColor(cycleFloor);
+        }
+        if (typeof updateExistingRegionBackgrounds === 'function') {
+            updateExistingRegionBackgrounds();
+        }
+        if (typeof COLOR_SYSTEM.applyColorTransition === 'function') {
+            COLOR_SYSTEM.applyColorTransition(cycleFloor);
+        }
+    }
 }
 
 function syncRemoteEnemiesFromServer(serverEnemies, sampleTimeMs) {
@@ -7697,8 +7840,9 @@ function applyRemoteEnemyKilled(msg) {
     const isHost = Boolean(window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.isHost && window.MULTIPLAYER_CLIENT.isHost());
     const localId = window.MULTIPLAYER_CLIENT && window.MULTIPLAYER_CLIENT.getLocalPlayerId ? window.MULTIPLAYER_CLIENT.getLocalPlayerId() : null;
     const runHostSpawns = isHost && msg.killerId !== localId;
+    const allowSpecialEvent = Boolean(localId && msg.killerId === localId && !msg.fromNonPlayer);
 
-    finalizeEnemyDeathEffects(enemy, Number.isFinite(msg.impactAngle) ? msg.impactAngle : 0, runHostSpawns);
+    finalizeEnemyDeathEffects(enemy, Number.isFinite(msg.impactAngle) ? msg.impactAngle : 0, runHostSpawns, allowSpecialEvent);
 }
 
 function applyRemoteAcidVolley(volley) {
@@ -7756,6 +7900,78 @@ function applyRemotePickupCollected(msg) {
     }
 }
 
+function applyRemoteCorpseList(corpses) {
+    if (!Array.isArray(corpses) || corpses.length === 0) return 0;
+    if (typeof DIRECTED_CORPSE_SYSTEM === 'undefined' || !DIRECTED_CORPSE_SYSTEM) return 0;
+    if (!Array.isArray(DIRECTED_CORPSE_SYSTEM.permanentCorpses)) {
+        DIRECTED_CORPSE_SYSTEM.permanentCorpses = [];
+    }
+    const maxCount = Number.isFinite(DIRECTED_CORPSE_SYSTEM.MAX_PERMANENT_CORPSES)
+        ? DIRECTED_CORPSE_SYSTEM.MAX_PERMANENT_CORPSES
+        : 250;
+    const existingIds = new Set();
+    for (let i = 0; i < DIRECTED_CORPSE_SYSTEM.permanentCorpses.length; i++) {
+        const pc = DIRECTED_CORPSE_SYSTEM.permanentCorpses[i];
+        if (pc && pc.id) existingIds.add(pc.id);
+    }
+    if (Array.isArray(DIRECTED_CORPSE_SYSTEM.activeCorpses)) {
+        for (let i = 0; i < DIRECTED_CORPSE_SYSTEM.activeCorpses.length; i++) {
+            const ac = DIRECTED_CORPSE_SYSTEM.activeCorpses[i];
+            if (ac && ac.id) existingIds.add(ac.id);
+        }
+    }
+    let added = 0;
+    for (let i = 0; i < corpses.length; i++) {
+        const c = corpses[i];
+        if (!c || !c.enemyType || c.enemyType === 'mini-worm') continue;
+        const x = Number(c.x);
+        const y = Number(c.y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        if (c.id && existingIds.has(c.id)) continue;
+        const nearActive = Array.isArray(DIRECTED_CORPSE_SYSTEM.activeCorpses) && DIRECTED_CORPSE_SYSTEM.activeCorpses.some(
+            (ac) => ac && Math.abs(ac.x - x) <= 6 && Math.abs(ac.y - y) <= 6 && ac.variant === c.enemyType
+        );
+        if (nearActive) continue;
+        const nearPerm = DIRECTED_CORPSE_SYSTEM.permanentCorpses.some(
+            (pc) => pc && Math.abs(pc.x - x) <= 6 && Math.abs(pc.y - y) <= 6 && pc.variant === c.enemyType
+        );
+        if (nearPerm) continue;
+        const isGreen = c.enemyType === 'green';
+        const isBlue = c.enemyType === 'blue';
+        const isViolet = c.enemyType === 'violet';
+        const isOrange = c.enemyType === 'orange';
+        const radius = isGreen
+            ? (DIRECTED_CORPSE_SYSTEM.GREEN_CORPSE_RADIUS || 80)
+            : (isViolet
+                ? (DIRECTED_CORPSE_SYSTEM.VIOLET_CORPSE_RADIUS || 160)
+                : (isBlue
+                    ? (DIRECTED_CORPSE_SYSTEM.BLUE_CORPSE_RADIUS || 45)
+                    : (isOrange
+                        ? (DIRECTED_CORPSE_SYSTEM.ORANGE_CORPSE_RADIUS || 10)
+                        : (DIRECTED_CORPSE_SYSTEM.CORPSE_RADIUS || 20))));
+        if (DIRECTED_CORPSE_SYSTEM.permanentCorpses.length >= maxCount) {
+            DIRECTED_CORPSE_SYSTEM.permanentCorpses.shift();
+        }
+        DIRECTED_CORPSE_SYSTEM.permanentCorpses.push({
+            id: c.id || undefined,
+            x,
+            y,
+            radius,
+            impactAngle: Number.isFinite(Number(c.impactAngle)) ? Number(c.impactAngle) : 0,
+            variant: c.enemyType,
+            visualVariant: 0,
+            isGreen,
+            isBlue,
+            isViolet,
+            isOrange,
+            isPermanent: true,
+        });
+        if (c.id) existingIds.add(c.id);
+        added++;
+    }
+    return added;
+}
+
 if (typeof window !== 'undefined') {
     window.SHIP_DESTRUCTION_DURATION_MS = SHIP_DESTRUCTION_DURATION_MS;
     window.clearPendingShipDestruction = clearPendingShipDestruction;
@@ -7769,9 +7985,15 @@ if (typeof window !== 'undefined') {
     window.resetEnemySyncTimeline = resetEnemySyncTimeline;
     window.applyRemoteEnemyDamaged = applyRemoteEnemyDamaged;
     window.applyRemoteEnemyKilled = applyRemoteEnemyKilled;
+    window.applyRemoteCorpseList = applyRemoteCorpseList;
     window.applyRemoteAcidVolley = applyRemoteAcidVolley;
     window.applyRemotePickupSpawned = applyRemotePickupSpawned;
     window.applyRemotePickupCollected = applyRemotePickupCollected;
+    window.handleRemoteExoUpdated = handleRemoteExoUpdated;
+    window.pulseNearestBaseTurretVisual = pulseNearestBaseTurretVisual;
+    window.updateScoreDisplay = updateScoreDisplay;
+    window.updateHealthBar = updateHealthBar;
+    window.updateTurboBar = updateTurboBar;
 }
 
 function updateDetachedExoShip(deltaTime) {

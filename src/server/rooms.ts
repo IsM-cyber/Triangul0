@@ -73,6 +73,23 @@ interface InternalRoomPlayer {
   disconnectedAt: number | null;
 }
 
+export interface RoomCorpseRecord {
+  id: string;
+  enemyType: string;
+  x: number;
+  y: number;
+  impactAngle: number;
+  createdAt: number;
+}
+
+export interface ActiveBlackTurboRecord {
+  playerId: string;
+  name: string;
+  color: string;
+  x: number;
+  y: number;
+}
+
 interface RoomRecord {
   code: string;
   seed: string;
@@ -81,6 +98,7 @@ interface RoomRecord {
   destroyedBricks: Set<string>;
   damagedBricks: Map<string, number>;
   shipWrecks: RoomShipWreckRecord[];
+  corpses: RoomCorpseRecord[];
   extraBases: SharedExtraBase[];
   enemies: Map<string, SyncedEnemySnapshot>;
   killedEnemyIds: Set<string>;
@@ -111,6 +129,8 @@ export interface RoomSummary {
 const SNAPSHOT_INTERVAL_MS = 33; // 30 Hz
 const RECONNECT_GRACE_MS = 20_000;
 const IDLE_ROOM_TTL_MS = 10 * 60_000;
+const MAX_ROOM_CORPSES = 250;
+const CORPSE_ENEMY_TYPES = new Set(['orange', 'fuchsia', 'blue', 'green', 'violet']);
 
 function createInitialPlayerState(): SanitizedPlayerState {
   return {
@@ -223,6 +243,7 @@ export class RoomManager {
       destroyedBricks,
       damagedBricks: new Map(),
       shipWrecks: [],
+      corpses: [],
       extraBases,
       enemies: new Map(),
       killedEnemyIds: new Set(),
@@ -333,6 +354,82 @@ export class RoomManager {
       if (!player.connected) continue;
       if (excludePlayerId && player.id === excludePlayerId) continue;
       sendJson(player.socket, payload);
+    }
+  }
+
+  private recordRoomCorpse(
+    room: RoomRecord,
+    enemyId: string,
+    enemyType: string,
+    x: number,
+    y: number,
+    impactAngle: number,
+  ): void {
+    if (!CORPSE_ENEMY_TYPES.has(enemyType)) return;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (room.corpses.some((c) => c.id === enemyId)) return;
+    if (room.corpses.length >= MAX_ROOM_CORPSES) {
+      room.corpses.shift();
+    }
+    room.corpses.push({
+      id: enemyId,
+      enemyType,
+      x: Math.round(x * 10) / 10,
+      y: Math.round(y * 10) / 10,
+      impactAngle: Number.isFinite(impactAngle) ? Math.round(impactAngle * 1000) / 1000 : 0,
+      createdAt: Date.now(),
+    });
+  }
+
+  private serializeActiveBlackTurbos(room: RoomRecord): ActiveBlackTurboRecord[] {
+    const active: ActiveBlackTurboRecord[] = [];
+    for (const p of room.players.values()) {
+      if (!p.connected || !p.state.alive || p.state.hp <= 0 || !p.state.blackTurboActive) continue;
+      active.push({
+        playerId: p.id,
+        name: p.name,
+        color: p.color,
+        x: p.state.x,
+        y: p.state.y,
+      });
+    }
+    return active;
+  }
+
+  private reconcileRoomExoState(
+    room: RoomRecord,
+    reason: string,
+    cancelledPlayerId?: string,
+    forceBroadcast = false,
+  ): void {
+    let changed = false;
+    if (cancelledPlayerId) {
+      for (const claimers of room.exoBatchClaimers.values()) {
+        if (claimers.delete(cancelledPlayerId)) {
+          changed = true;
+        }
+      }
+    }
+
+    const aliveEligible = Array.from(room.players.values()).filter(
+      (p) => p.connected && p.state.alive && p.state.hp > 0 && !p.state.blackTurboActive,
+    ).length;
+    const targetMaxUnclaimed = Math.max(0, aliveEligible);
+
+    if (room.exitTriangles.length > targetMaxUnclaimed) {
+      room.exitTriangles = room.exitTriangles.slice(0, targetMaxUnclaimed);
+      changed = true;
+    }
+
+    if (changed || forceBroadcast) {
+      this.broadcastToRoom(room, {
+        type: 'exo:updated',
+        roomCode: room.code,
+        reason,
+        cancelledPlayerId: cancelledPlayerId || null,
+        exitTriangles: room.exitTriangles,
+        activeBlackTurbos: this.serializeActiveBlackTurbos(room),
+      });
     }
   }
 
@@ -451,11 +548,13 @@ export class RoomManager {
       destroyedBricks: Array.from(room.destroyedBricks),
       damagedBricks: Object.fromEntries(room.damagedBricks),
       shipWrecks: room.shipWrecks,
+      corpses: room.corpses,
       extraBases: room.extraBases,
       enemies: Array.from(room.enemies.values()).map(compactEnemySnapshotForWire),
       killedEnemyIds: Array.from(room.killedEnemyIds),
       pickups: Array.from(room.pickups.values()),
       exitTriangles: room.exitTriangles,
+      activeBlackTurbos: this.serializeActiveBlackTurbos(room),
       exoBatchAnchors: Array.from(room.exoBatchAnchors.values()).slice(-6),
       colorCycleDirection: room.colorCycleDirection,
       colorCycleAnchorCount: room.colorCycleAnchorCount,
@@ -510,10 +609,18 @@ export class RoomManager {
               turboActive: Boolean(sanitized.turboActive || player.state.turboActive),
             }
           : sanitized;
+        const wasBlackTurbo = Boolean(player.state.blackTurboActive);
         const nowSnap = Date.now();
         player.lastSeq = Math.max(player.lastSeq, sanitized.seq);
         player.updatedAt = nowSnap;
-        player.state = sanitized;
+        // Dead players can never keep active Black Turbo or Turbo state stuck on the server
+        player.state = nowDead
+          ? {
+              ...sanitized,
+              blackTurboActive: false,
+              turboActive: false,
+            }
+          : sanitized;
 
         // Reenvío inmediato al resto de la sala para eliminar latencia y tirones del timer
         const connectedPlayers = Array.from(room.players.values()).filter((p) => p.connected);
@@ -548,6 +655,7 @@ export class RoomManager {
             },
             player.id,
           );
+          this.reconcileRoomExoState(room, 'player_died', player.id, wasBlackTurbo || wreckState.blackTurboActive);
         }
         break;
       }
@@ -571,6 +679,8 @@ export class RoomManager {
             muzzleY: Number.isFinite(Number(msg.muzzleY)) ? Number(msg.muzzleY) : y,
             speed: Number.isFinite(Number(msg.speed)) ? Math.max(1, Math.min(80, Number(msg.speed))) : 15,
             maxDistance: Number.isFinite(Number(msg.maxDistance)) ? Math.max(20, Math.min(3000, Number(msg.maxDistance))) : 600,
+            explosionRadius: Number.isFinite(Number(msg.explosionRadius)) ? Math.max(0, Math.min(300, Number(msg.explosionRadius))) : undefined,
+            fromBaseDefense: Boolean(msg.fromBaseDefense),
             color: typeof msg.color === 'string' ? msg.color.slice(0, 24) : '#00ffff',
             pellets: Array.isArray(msg.pellets)
               ? msg.pellets.slice(0, 12).filter((a) => Number.isFinite(Number(a))).map(Number)
@@ -694,11 +804,13 @@ export class RoomManager {
           for (const dead of delta.autoKilled) {
             if (room.killedEnemyIds.has(dead.id)) continue;
             room.killedEnemyIds.add(dead.id);
+            this.recordRoomCorpse(room, dead.id, dead.type, dead.x, dead.y, 0);
             this.broadcastToRoom(room, {
               type: 'enemy:killed',
               enemyId: dead.id,
               enemyType: dead.type,
               killerId: player.id,
+              fromNonPlayer: true,
               impactAngle: 0,
               x: dead.x,
               y: dead.y,
@@ -719,11 +831,13 @@ export class RoomManager {
           for (const dead of autoKilled) {
             if (room.killedEnemyIds.has(dead.id)) continue;
             room.killedEnemyIds.add(dead.id);
+            this.recordRoomCorpse(room, dead.id, dead.type, dead.x, dead.y, 0);
             this.broadcastToRoom(room, {
               type: 'enemy:killed',
               enemyId: dead.id,
               enemyType: dead.type,
               killerId: player.id,
+              fromNonPlayer: true,
               impactAngle: 0,
               x: dead.x,
               y: dead.y,
@@ -748,6 +862,9 @@ export class RoomManager {
         const handledLocallyByHost = Boolean(msg.handledOnHost && player.id === room.hostId);
 
         if (result.action === 'killed') {
+          if (result.enemyType) {
+            this.recordRoomCorpse(room, result.enemyId, result.enemyType, result.x, result.y, impactAngle);
+          }
           this.broadcastToRoom(
             room,
             {
@@ -755,6 +872,7 @@ export class RoomManager {
               enemyId: result.enemyId,
               enemyType: result.enemyType,
               killerId: player.id,
+              fromNonPlayer: Boolean(msg.fromNonPlayer),
               impactAngle,
               x: result.x,
               y: result.y,
@@ -882,16 +1000,19 @@ export class RoomManager {
           triggeredBy: player.id,
           playerCount: squadSize,
           exitTriangles: room.exitTriangles,
+          activeBlackTurbos: this.serializeActiveBlackTurbos(room),
         });
         break;
       }
 
       case 'exo:claim': {
+        if (!player.state.alive || player.state.hp <= 0) return;
         const shipId = normalizeEnemyId(msg.id);
         if (!shipId) return;
         const idx = room.exitTriangles.findIndex((s) => s.id === shipId);
         if (idx === -1) return;
         const [claimed] = room.exitTriangles.splice(idx, 1);
+        player.state.blackTurboActive = true;
         const batchId = claimed.batchId;
         let fortressTarget: ExoFortressTarget | null = null;
         if (batchId) {
@@ -929,15 +1050,19 @@ export class RoomManager {
           id: claimed.id,
           batchId: batchId || null,
           claimerId: player.id,
+          claimerName: player.name,
+          claimerColor: player.color,
           angle: claimed.angle,
           fortressTarget,
           remainingCount: room.exitTriangles.length,
           exitTriangles: room.exitTriangles,
+          activeBlackTurbos: this.serializeActiveBlackTurbos(room),
         });
         break;
       }
 
       case 'exo:anchor': {
+        if (!player.state.alive || player.state.hp <= 0) return;
         const rawBatchId = typeof msg.batchId === 'string' ? normalizeEnemyId(msg.batchId) : null;
         const spawnInput = sanitizeExoSpawnInput(msg);
         if (!rawBatchId || !spawnInput) return;
@@ -1014,6 +1139,10 @@ export class RoomManager {
       return;
     }
 
+    const wasBlackTurbo = Boolean(player.state.blackTurboActive);
+    player.state.blackTurboActive = false;
+    player.state.turboActive = false;
+
     if (permanent) {
       room.players.delete(playerId);
     } else {
@@ -1034,6 +1163,7 @@ export class RoomManager {
     if (activePlayers.length === 0 && room.snapshotTimer) {
       clearInterval(room.snapshotTimer);
       room.snapshotTimer = null;
+      room.exitTriangles = [];
     } else {
       this.broadcastToRoom(room, {
         type: 'room:presence',
@@ -1043,6 +1173,7 @@ export class RoomManager {
         playerId,
         players: activePlayers,
       });
+      this.reconcileRoomExoState(room, permanent ? 'player_left' : 'player_disconnected', playerId, wasBlackTurbo);
     }
   }
 

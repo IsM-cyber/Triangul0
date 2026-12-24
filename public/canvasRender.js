@@ -3494,6 +3494,26 @@
                     ctx.globalAlpha = 1;
                 }
 
+                if (rp.blackTurboActive) {
+                    const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.014 + i);
+                    const haloR = 16 + pulse * 8;
+                    ctx.save();
+                    const grad = ctx.createRadialGradient(sx, sy, 4, sx, sy, haloR);
+                    grad.addColorStop(0, 'rgba(0, 0, 0, 0.55)');
+                    grad.addColorStop(0.65, `rgba(125, 211, 252, ${(0.28 + pulse * 0.22).toFixed(3)})`);
+                    grad.addColorStop(1, 'rgba(14, 165, 233, 0)');
+                    ctx.fillStyle = grad;
+                    ctx.beginPath();
+                    ctx.arc(sx, sy, haloR, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.strokeStyle = `rgba(186, 230, 253, ${(0.55 + pulse * 0.35).toFixed(3)})`;
+                    ctx.lineWidth = 1.1;
+                    ctx.beginPath();
+                    ctx.arc(sx, sy, 12.5 + pulse * 4, 0, Math.PI * 2);
+                    ctx.stroke();
+                    ctx.restore();
+                }
+
                 this.drawShipHull(ctx, sx, sy, rotRad, {
                     blackTurboActive: rp.blackTurboActive,
                     turboActive: rp.turboActive,

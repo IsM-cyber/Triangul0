@@ -239,7 +239,7 @@ test('applyRemoteEnemyKilled synthesizes corpse when pruned early by delta/full 
     'function applyRemoteAcidVolley(',
   );
 
-  const deathCalls: Array<{ id: string; type: string; x: number; y: number; runHostSpawns: boolean }> = [];
+  const deathCalls: Array<{ id: string; type: string; x: number; y: number; runHostSpawns: boolean; allowSpecialEvent: boolean }> = [];
   const finalized = new Set<string>();
   const gameState = {
     enemies: [] as Array<Record<string, unknown>>,
@@ -259,7 +259,7 @@ test('applyRemoteEnemyKilled synthesizes corpse when pruned early by delta/full 
       },
     },
     _finalizedRemoteKillIds: finalized,
-    finalizeEnemyDeathEffects: (enemy: Record<string, unknown>, _angle: number, runHostSpawns: boolean) => {
+    finalizeEnemyDeathEffects: (enemy: Record<string, unknown>, _angle: number, runHostSpawns: boolean, allowSpecialEvent = true) => {
       const id = String(enemy.id || '');
       if (id && finalized.has(id)) return;
       if (id) finalized.add(id);
@@ -269,6 +269,7 @@ test('applyRemoteEnemyKilled synthesizes corpse when pruned early by delta/full 
         x: Number(enemy.x),
         y: Number(enemy.y),
         runHostSpawns,
+        allowSpecialEvent,
       });
     },
   };
@@ -297,6 +298,7 @@ test('applyRemoteEnemyKilled synthesizes corpse when pruned early by delta/full 
   assert.equal(deathCalls[0].x, 840);
   assert.equal(deathCalls[0].y, 920);
   assert.equal(deathCalls[0].runHostSpawns, false);
+  assert.equal(deathCalls[0].allowSpecialEvent, false);
 
   // 2. Duplicate enemy:killed echo must NOT spawn a second corpse
   applyKilled({
@@ -323,5 +325,32 @@ test('applyRemoteEnemyKilled synthesizes corpse when pruned early by delta/full 
   assert.equal(gameState.enemies.length, 0);
   assert.equal(deathCalls.length, 2);
   assert.equal(deathCalls[1].id, 'dyn_ab12_8_blue');
+  assert.equal(deathCalls[1].allowSpecialEvent, false);
+
+  // 4. Local kill marked fromNonPlayer (turret/shockwave) must NOT trigger Special Event either
+  applyKilled({
+    enemyId: 'dyn_ab12_9_orange',
+    enemyType: 'orange',
+    killerId: 'p_guest1',
+    fromNonPlayer: true,
+    impactAngle: 0.2,
+    x: 1050,
+    y: 1150,
+  });
+  assert.equal(deathCalls.length, 3);
+  assert.equal(deathCalls[2].allowSpecialEvent, false);
+});
+
+test('endGame clears blackTurboActive before maybeSendPlayerState and fireBaseTurretWeapon broadcasts fx:muzzle', () => {
+  const endGameSlice = extractSlice(gameFunctionsCode, 'function endGame()', 'gameState.keys = {};');
+  const clearIdx = endGameSlice.indexOf('gameState.blackTurboActive = false;');
+  const sendIdx = endGameSlice.indexOf('maybeSendPlayerState(');
+  assert.ok(clearIdx > 0, 'endGame must clear blackTurboActive');
+  assert.ok(sendIdx > 0, 'endGame must call maybeSendPlayerState');
+  assert.ok(clearIdx < sendIdx, 'endGame must clear blackTurboActive BEFORE sending final player state');
+
+  const turretSlice = extractSlice(gameFunctionsCode, 'function fireBaseTurretWeapon(', 'function pulseNearestBaseTurretVisual(');
+  assert.ok(turretSlice.includes('fromBaseDefense: true'), 'turret must broadcast fromBaseDefense: true');
+  assert.ok(turretSlice.includes('sendMuzzleFx('), 'turret must call sendMuzzleFx for guests');
 });
 
