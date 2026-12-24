@@ -287,6 +287,82 @@ export function mergeSharedExtraBase(
   return nextBase;
 }
 
+export interface SharedEntropyState {
+  decompressionMode: boolean;
+  decompressionOrigin: { x: number; y: number } | null;
+  contractionOrigin: { x: number; y: number } | null;
+  contractionBaseScale: number;
+  contractionRadiusOffset: number;
+}
+
+export function createInitialEntropyState(): SharedEntropyState {
+  return {
+    decompressionMode: false,
+    decompressionOrigin: null,
+    contractionOrigin: null,
+    contractionBaseScale: 1.0,
+    contractionRadiusOffset: 2,
+  };
+}
+
+function sanitizeOriginPoint(raw: unknown): { x: number; y: number } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const pt = raw as Record<string, unknown>;
+  const x = Number(pt.x);
+  const y = Number(pt.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return {
+    x: Math.round(clampFinite(x, -1e7, 1e7, 0) * 100) / 100,
+    y: Math.round(clampFinite(y, -1e7, 1e7, 0) * 100) / 100,
+  };
+}
+
+export function sanitizeEntropyState(raw: unknown): SharedEntropyState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const input = raw as Record<string, unknown>;
+  const baseScaleRaw = Number(input.contractionBaseScale);
+  const radiusOffsetRaw = Number(input.contractionRadiusOffset);
+  return {
+    decompressionMode: Boolean(input.decompressionMode),
+    decompressionOrigin: sanitizeOriginPoint(input.decompressionOrigin),
+    contractionOrigin: sanitizeOriginPoint(input.contractionOrigin),
+    contractionBaseScale: Number.isFinite(baseScaleRaw)
+      ? Math.round(Math.min(1000, Math.max(0.4, baseScaleRaw)) * 10000) / 10000
+      : 1.0,
+    contractionRadiusOffset: Number.isFinite(radiusOffsetRaw)
+      ? Math.max(0, Math.min(200, Math.floor(radiusOffsetRaw)))
+      : 2,
+  };
+}
+
+export function mergeRegionScalesIntoMap(
+  target: Map<string, number>,
+  rawScales: unknown,
+  maxEntries = 4000,
+): Array<[string, number]> {
+  if (!rawScales || typeof rawScales !== 'object') return [];
+  const added: Array<[string, number]> = [];
+  for (const [rawKey, rawVal] of Object.entries(rawScales as Record<string, unknown>)) {
+    const key = rawKey.trim();
+    if (!/^-?\d+,-?\d+$/.test(key)) continue;
+    // T8 invariant: once a region scale is sealed in the room, never overwrite it
+    if (target.has(key)) continue;
+    if (target.size >= maxEntries) break;
+    const parsed = Number(rawVal);
+    if (!Number.isFinite(parsed)) continue;
+    const clamped = Math.round(Math.min(1000, Math.max(0.4, parsed)) * 10000) / 10000;
+    target.set(key, clamped);
+    added.push([key, clamped]);
+  }
+  return added;
+}
+
+export function sanitizeRegionScalesMap(rawScales: unknown, maxEntries = 4000): Record<string, number> {
+  const map = new Map<string, number>();
+  mergeRegionScalesIntoMap(map, rawScales, maxEntries);
+  return Object.fromEntries(map);
+}
+
 export type SyncedEnemyType = 'orange' | 'fuchsia' | 'blue' | 'green' | 'violet';
 
 export const ENEMY_DEFAULT_HITS: Record<SyncedEnemyType, number> = {

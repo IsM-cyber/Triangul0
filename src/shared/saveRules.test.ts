@@ -1583,7 +1583,7 @@ test('home base plays recargaEnergetica MP3 continuously while recharging and st
   );
   assert.match(
     mainJsCode,
-    /'energy_recharge'\s*:\s*'assets\/aistudio\/recargaEnergetica_a00758fe\.mp3'/
+    /'energy_recharge'\s*:\s*'\/?assets\/aistudio\/recargaEnergetica_a00758fe\.mp3'/
   );
 
   const plays: Array<{ name: string; vol: number; loop: boolean }> = [];
@@ -2380,5 +2380,219 @@ test('buildGameOverWorldSave respawns at the latest valid extra base when extra 
     regionX: Math.floor(27840 / 600),
     regionY: Math.floor(1260 / 600),
   });
+});
+
+test('SOUND_SYSTEM bounds concurrent fetches, deduplicates shared URLs, retries Failed to fetch, normalizes subpaths, and cools down play() retries', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const path = await import('node:path');
+  const soundCode = fs.readFileSync(path.resolve(process.cwd(), 'public/soundSystem.js'), 'utf8');
+
+  class FakeAudioContext {
+    state = 'running';
+    currentTime = 0;
+    destination = {};
+    createGain() {
+      return { gain: { value: 1 }, connect: () => {}, disconnect: () => {} };
+    }
+    decodeAudioData(buf: ArrayBuffer) {
+      return Promise.resolve({ duration: 1, length: buf.byteLength });
+    }
+  }
+
+  let activeFetches = 0;
+  let maxConcurrentFetches = 0;
+  const fetchCounts: Record<string, number> = {};
+  const errorLogs: unknown[] = [];
+  const warnLogs: unknown[] = [];
+
+  const sandbox: Record<string, unknown> = {
+    window: {
+      AudioContext: FakeAudioContext,
+      location: { pathname: '/juego/sala' },
+    },
+    fetch: async (url: string) => {
+      activeFetches += 1;
+      if (activeFetches > maxConcurrentFetches) maxConcurrentFetches = activeFetches;
+      fetchCounts[url] = (fetchCounts[url] || 0) + 1;
+      await new Promise((r) => setTimeout(r, 10));
+      try {
+        // Simulate transient "Failed to fetch" on first attempt for bazooka and permanent failure for missing_sfx
+        if (url.includes('bazooka.mp3') && fetchCounts[url] === 1) {
+          throw new TypeError('Failed to fetch');
+        }
+        if (url.includes('always_fail.mp3')) {
+          throw new TypeError('Failed to fetch');
+        }
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => new ArrayBuffer(8),
+        };
+      } finally {
+        activeFetches -= 1;
+      }
+    },
+    console: {
+      log: () => {},
+      warn: (...args: unknown[]) => warnLogs.push(args),
+      error: (...args: unknown[]) => errorLogs.push(args),
+    },
+    Date,
+    Math,
+    Set,
+    Object,
+    Array,
+    encodeURI,
+    setTimeout,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(soundCode, sandbox);
+
+  const SOUND_SYSTEM = (sandbox.window as { SOUND_SYSTEM: {
+    init: () => void;
+    ensureLoaded: (m: Record<string, string>) => Promise<unknown>[];
+    buffers: Record<string, unknown>;
+    play: (name: string) => unknown;
+    retryBackoffMs: number[];
+    maxConcurrentLoads: number;
+  } }).SOUND_SYSTEM;
+
+  SOUND_SYSTEM.retryBackoffMs = [1, 2];
+  SOUND_SYSTEM.init();
+
+  const catalog: Record<string, string> = {
+    shot_bazooka: 'sounds/bazooka.mp3',
+    shot_sniper: '/sounds/sniper.mp3',
+    shot_contact: '/sounds/bolt.mp3',
+    shot_machinegun: '/sounds/machinegun.mp3',
+    shot_minigun: '/sounds/minigun.mp3',
+    brick_hit: '/sounds/brick_hit.mp3',
+    shot_rifle: '/sounds/rifle.mp3',
+    shot_shotgun: '/sounds/shotgun.mp3',
+    ship_idle: '/assets/aistudio/IDLE_40739431.mp3',
+    ship_move: '/assets/aistudio/IDLE_40739431.mp3',
+  };
+
+  await Promise.all(SOUND_SYSTEM.ensureLoaded(catalog));
+
+  // Nested subpath normalized relative URL to root-relative /sounds/bazooka.mp3 and retried once
+  assert.equal(fetchCounts['/sounds/bazooka.mp3'], 2);
+  assert.equal(Boolean(SOUND_SYSTEM.buffers.shot_bazooka), true);
+  // Bounded concurrency respected
+  assert.ok(maxConcurrentFetches <= SOUND_SYSTEM.maxConcurrentLoads, `expected <= ${SOUND_SYSTEM.maxConcurrentLoads}, got ${maxConcurrentFetches}`);
+  // Shared ambient track fetched only once
+  assert.equal(fetchCounts['/assets/aistudio/IDLE_40739431.mp3'], 1);
+  assert.equal(Boolean(SOUND_SYSTEM.buffers.ship_idle), true);
+  assert.equal(Boolean(SOUND_SYSTEM.buffers.ship_move), true);
+  // Zero console.error logs for transient recovery
+  assert.equal(errorLogs.length, 0);
+
+  // Permanent failure logs warn (not error) and respects play() cooldown without spamming fetches
+  await Promise.all(SOUND_SYSTEM.ensureLoaded({ broken_sfx: '/sounds/always_fail.mp3' }));
+  assert.equal(fetchCounts['/sounds/always_fail.mp3'], 3); // 1 initial + 2 retries
+  assert.equal(errorLogs.length, 0);
+  SOUND_SYSTEM.play('broken_sfx');
+  SOUND_SYSTEM.play('broken_sfx');
+  SOUND_SYSTEM.play('broken_sfx');
+  assert.equal(fetchCounts['/sounds/always_fail.mp3'], 3); // no extra fetch during cooldown
+  assert.ok(warnLogs.length >= 1);
+});
+
+test('black blocks and slow zones receive deterministic brickKey, skip destroyed keys, and reload on remote region scale sync', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const path = await import('node:path');
+  const gameFunctionsCode = fs.readFileSync(path.resolve(process.cwd(), 'public/gameFunctions.js'), 'utf8');
+
+  const reloadedRegions: Array<[number, number]> = [];
+  const gameState = {
+    obstacles: [] as Array<Record<string, unknown>>,
+    destroyedBricks: new Set<string>(['5,4:2:0']),
+    decompressionMode: false,
+    decompressionOrigin: null,
+    contractionOrigin: null,
+    contractionBaseScale: 1.0,
+    contractionRadiusOffset: 2,
+  };
+  const regionState = {
+    regionScales: new Map<string, number>([['5,4', 1.0]]),
+    loadedRegions: new Map<string, boolean>([['5,4', true]]),
+  };
+
+  const sandbox: Record<string, unknown> = {
+    gameState,
+    regionState,
+    REGION_WIDTH: 600,
+    REGION_HEIGHT: 600,
+    USE_CANVAS_RENDER: true,
+    worldContainer: { appendChild() {}, contains: () => false },
+    obstacleGrid: { addObstacle() {}, removeObstacle() {} },
+    BRICK_SYSTEM: {
+      destroyBrick(obs: Record<string, unknown>, _idx: number, opts: { fromRemote?: boolean; silentScore?: boolean }) {
+        assert.equal(opts.fromRemote, true);
+        assert.equal(opts.silentScore, true);
+        if (obs.brickKey) gameState.destroyedBricks.add(String(obs.brickKey));
+        const i = gameState.obstacles.indexOf(obs);
+        if (i >= 0) gameState.obstacles.splice(i, 1);
+      },
+    },
+    document: { createElement: () => ({ className: '', classList: { add() {}, remove() {} }, style: {}, remove() {} }), getElementById: () => null },
+    Math,
+    Date,
+    Set,
+    Map,
+    Array,
+    Number,
+    Object,
+    String,
+    Boolean,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  };
+  sandbox.window = {
+    ...sandbox,
+    reloadRegionObstacles: (rx: number, ry: number) => reloadedRegions.push([rx, ry]),
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${gameFunctionsCode}; this.__createScaled = createScaledObstacleFromTemplate; this.__applyRemoteBrickDestroyed = applyRemoteBrickDestroyed; this.__applyRemoteEntropy = applyRemoteEntropyUpdated;`,
+    sandbox
+  );
+
+  const createScaled = sandbox.__createScaled as (tpl: Record<string, unknown>, rx: number, ry: number, scale: number, idx: number) => unknown;
+  const applyDestroyed = sandbox.__applyRemoteBrickDestroyed as (bk: string) => void;
+  const applyEntropy = sandbox.__applyRemoteEntropy as (e: Record<string, unknown>, s: Record<string, number>) => void;
+
+  // Black block (index 0) is created with deterministic key "5,4:0:0"
+  createScaled({ isBlack: true, isSlow: false, relX: 0.25, relY: 0.25, width: 40, height: 40 }, 5, 4, 1.0, 0);
+  // Slow zone (index 2) is already in destroyedBricks -> skipped
+  createScaled({ isBlack: false, isSlow: true, relX: 0.5, relY: 0.5, width: 80, height: 80 }, 5, 4, 1.0, 2);
+
+  assert.equal(gameState.obstacles.length, 1);
+  assert.equal(gameState.obstacles[0].brickKey, '5,4:0:0');
+  assert.equal(gameState.obstacles[0].isBlack, true);
+
+  // Remote destruction of a black block removes it from gameState.obstacles and records key
+  applyDestroyed('5,4:0:0');
+  assert.equal(gameState.obstacles.length, 0);
+  assert.equal(gameState.destroyedBricks.has('5,4:0:0'), true);
+
+  // Remote entropy + scale update updates state and triggers in-place reload for loaded region 5,4
+  applyEntropy(
+    {
+      decompressionMode: true,
+      decompressionOrigin: { x: 3300, y: 2700 },
+      contractionOrigin: { x: 900, y: 900 },
+      contractionBaseScale: 2.8,
+      contractionRadiusOffset: 2,
+    },
+    { '5,4': 2.8, '7,7': 1.9 }
+  );
+  assert.equal(gameState.decompressionMode, true);
+  assert.equal(regionState.regionScales.get('5,4'), 2.8);
+  assert.equal(regionState.regionScales.get('7,7'), 1.9);
+  assert.deepEqual(reloadedRegions, [[5, 4]]);
 });
 

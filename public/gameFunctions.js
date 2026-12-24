@@ -1877,7 +1877,19 @@ function createCentralRegionTemplate(seedOverride) {
     }
 }
 
-function createScaledObstacleFromTemplate(template, regionX, regionY, scaleFactor) {
+function createScaledObstacleFromTemplate(template, regionX, regionY, scaleFactor, templateIndex = -1) {
+    // Clave determinista para sincronizar destrucción de bloques negros y zonas azules (mismo formato que ladrillos)
+    const obstacleKey = templateIndex >= 0 ? `${regionX},${regionY}:${templateIndex}:0` : null;
+    if (
+        obstacleKey &&
+        typeof gameState !== 'undefined' &&
+        gameState &&
+        gameState.destroyedBricks instanceof Set &&
+        gameState.destroyedBricks.has(obstacleKey)
+    ) {
+        return null;
+    }
+
     // Con canvas render activo, black/slow son estáticos (nunca cambian de estado visual)
     // y el canvas los dibuja directo. NO creamos su div en el DOM: esto elimina de verdad
     // esos nodos (memoria) y evita que acompañen al world-container al mover la cámara.
@@ -1917,6 +1929,7 @@ function createScaledObstacleFromTemplate(template, regionX, regionY, scaleFacto
     
     const obstacleObj = {
         element: obstacle,  // null con canvas activo
+        brickKey: obstacleKey,
         x: worldX,
         y: worldY,
         width: scaledWidth,
@@ -7064,12 +7077,17 @@ function finalizeTransformedExoBase(anchorX, anchorY, options = {}) {
     gameState.homeBases.push(newBase);
 
     if (!fromRemote && window.MULTIPLAYER_CLIENT && typeof window.MULTIPLAYER_CLIENT.sendBaseCreated === 'function') {
+        const scalesObj = (typeof regionState !== 'undefined' && regionState && regionState.regionScales instanceof Map)
+            ? Object.fromEntries(regionState.regionScales)
+            : undefined;
         window.MULTIPLAYER_CLIENT.sendBaseCreated({
             x: newBase.x,
             y: newBase.y,
             defenseLevel: newBase.defenseLevel || 0,
             colorCycleDirection: gameState.colorCycleDirection,
             colorCycleAnchorCount: gameState.colorCycleAnchorCount,
+            entropyState: getCurrentEntropyStatePayload(),
+            regionScales: scalesObj,
         });
     }
 
@@ -7579,12 +7597,88 @@ function applyRemoteBrickDestroyed(brickKey) {
         gameState.restoredRubbleBricks.add(brickKey);
     }
     if (Array.isArray(gameState.obstacles)) {
-        const brick = gameState.obstacles.find((o) => o && o.isBrick && o.brickKey === brickKey);
-        if (brick && typeof BRICK_SYSTEM !== 'undefined' && typeof BRICK_SYSTEM.destroyBrick === 'function') {
+        const targetObstacle = gameState.obstacles.find((o) => o && o.brickKey === brickKey);
+        if (targetObstacle && typeof BRICK_SYSTEM !== 'undefined' && typeof BRICK_SYSTEM.destroyBrick === 'function') {
             gameState.destroyedBricks.delete(brickKey);
-            BRICK_SYSTEM.destroyBrick(brick, -1, { fromRemote: true, silentScore: true });
+            BRICK_SYSTEM.destroyBrick(targetObstacle, -1, { fromRemote: true, silentScore: true });
         }
     }
+}
+
+function getCurrentEntropyStatePayload() {
+    if (typeof gameState === 'undefined' || !gameState) return null;
+    return {
+        decompressionMode: Boolean(gameState.decompressionMode),
+        decompressionOrigin: gameState.decompressionOrigin && Number.isFinite(Number(gameState.decompressionOrigin.x)) && Number.isFinite(Number(gameState.decompressionOrigin.y))
+            ? { x: Number(gameState.decompressionOrigin.x), y: Number(gameState.decompressionOrigin.y) }
+            : null,
+        contractionOrigin: gameState.contractionOrigin && Number.isFinite(Number(gameState.contractionOrigin.x)) && Number.isFinite(Number(gameState.contractionOrigin.y))
+            ? { x: Number(gameState.contractionOrigin.x), y: Number(gameState.contractionOrigin.y) }
+            : null,
+        contractionBaseScale: Number.isFinite(Number(gameState.contractionBaseScale))
+            ? Number(gameState.contractionBaseScale)
+            : 1.0,
+        contractionRadiusOffset: Number.isFinite(Number(gameState.contractionRadiusOffset))
+            ? Math.max(0, Math.floor(Number(gameState.contractionRadiusOffset)))
+            : 2,
+    };
+}
+
+function applyRemoteRegionScales(scalesObj) {
+    if (!scalesObj || typeof scalesObj !== 'object') return 0;
+    if (typeof regionState === 'undefined' || !regionState || !(regionState.regionScales instanceof Map)) return 0;
+    let changedCount = 0;
+    const regionsToReload = [];
+    Object.entries(scalesObj).forEach(([regionKey, rawVal]) => {
+        if (!/^-?\d+,-?\d+$/.test(regionKey)) return;
+        const parsed = Number(rawVal);
+        if (!Number.isFinite(parsed)) return;
+        const clamped = Math.min(1000, Math.max(0.4, parsed));
+        const prev = regionState.regionScales.get(regionKey);
+        if (prev !== undefined && Math.abs(prev - clamped) <= 0.001) return;
+        regionState.regionScales.set(regionKey, clamped);
+        changedCount += 1;
+        if (regionState.loadedRegions instanceof Map && regionState.loadedRegions.has(regionKey)) {
+            const parts = regionKey.split(',');
+            const rx = Number(parts[0]);
+            const ry = Number(parts[1]);
+            if (Number.isFinite(rx) && Number.isFinite(ry)) {
+                regionsToReload.push([rx, ry]);
+            }
+        }
+    });
+    if (regionsToReload.length > 0 && typeof window.reloadRegionObstacles === 'function') {
+        regionsToReload.forEach(([rx, ry]) => window.reloadRegionObstacles(rx, ry));
+        if (typeof minimapRegionCache !== 'undefined') minimapRegionCache = null;
+        if (typeof updateMinimapCached === 'function') updateMinimapCached();
+    }
+    return changedCount;
+}
+
+function applyRemoteEntropyUpdated(entropyState, scalesObj) {
+    if (scalesObj && typeof scalesObj === 'object') {
+        applyRemoteRegionScales(scalesObj);
+    }
+    if (!entropyState || typeof entropyState !== 'object' || typeof gameState === 'undefined' || !gameState) return;
+    gameState.decompressionMode = Boolean(entropyState.decompressionMode);
+    gameState.decompressionOrigin = entropyState.decompressionOrigin && Number.isFinite(Number(entropyState.decompressionOrigin.x)) && Number.isFinite(Number(entropyState.decompressionOrigin.y))
+        ? { x: Number(entropyState.decompressionOrigin.x), y: Number(entropyState.decompressionOrigin.y) }
+        : null;
+    gameState.contractionOrigin = entropyState.contractionOrigin && Number.isFinite(Number(entropyState.contractionOrigin.x)) && Number.isFinite(Number(entropyState.contractionOrigin.y))
+        ? { x: Number(entropyState.contractionOrigin.x), y: Number(entropyState.contractionOrigin.y) }
+        : null;
+    if (Number.isFinite(Number(entropyState.contractionBaseScale))) {
+        gameState.contractionBaseScale = Math.min(1000, Math.max(0.4, Number(entropyState.contractionBaseScale)));
+    }
+    if (Number.isFinite(Number(entropyState.contractionRadiusOffset))) {
+        gameState.contractionRadiusOffset = Math.max(0, Math.floor(Number(entropyState.contractionRadiusOffset)));
+    }
+}
+
+if (typeof window !== 'undefined') {
+    window.applyRemoteRegionScales = applyRemoteRegionScales;
+    window.applyRemoteEntropyUpdated = applyRemoteEntropyUpdated;
+    window.getCurrentEntropyStatePayload = getCurrentEntropyStatePayload;
 }
 
 function applyRemoteBaseCreated(payload) {
@@ -7594,6 +7688,9 @@ function applyRemoteBaseCreated(payload) {
     }
     if (Number.isFinite(Number(payload.colorCycleAnchorCount))) {
         gameState.colorCycleAnchorCount = Math.max(gameState.colorCycleAnchorCount || 1, Number(payload.colorCycleAnchorCount));
+    }
+    if (payload.regionScales || payload.entropyState) {
+        applyRemoteEntropyUpdated(payload.entropyState, payload.regionScales);
     }
     finalizeTransformedExoBase(payload.x, payload.y, {
         fromRemote: true,
@@ -8258,6 +8355,16 @@ function finishBlackTurbo(options = null) {
         gameState.contractionBaseScale = Number.isFinite(existingLandingScale) ? existingLandingScale : 1.0;
         gameState.contractionRadiusOffset = 2;
     }
+    if (
+        typeof window !== 'undefined' &&
+        window.MULTIPLAYER_CLIENT &&
+        typeof window.MULTIPLAYER_CLIENT.sendEntropyState === 'function'
+    ) {
+        const scalesObj = (typeof regionState !== 'undefined' && regionState && regionState.regionScales instanceof Map)
+            ? Object.fromEntries(regionState.regionScales)
+            : undefined;
+        window.MULTIPLAYER_CLIENT.sendEntropyState(getCurrentEntropyStatePayload(), scalesObj);
+    }
 
     // Sensación completa de comienzo de nivel al abrirse el nuevo sector y desplegar la base
     if (window.SOUND_SYSTEM) {
@@ -8660,6 +8767,16 @@ function startBlackTurbo(launchAngle, options = null) {
     gameState.detachedExoShip = null;
     gameState.decompressionMode = true; // T6: Iniciar entropía inversa al activar Turbo Negro
     gameState.decompressionOrigin = { x: gameState.playerX, y: gameState.playerY };
+    if (
+        typeof window !== 'undefined' &&
+        window.MULTIPLAYER_CLIENT &&
+        typeof window.MULTIPLAYER_CLIENT.sendEntropyState === 'function'
+    ) {
+        const scalesObj = (typeof regionState !== 'undefined' && regionState && regionState.regionScales instanceof Map)
+            ? Object.fromEntries(regionState.regionScales)
+            : undefined;
+        window.MULTIPLAYER_CLIENT.sendEntropyState(getCurrentEntropyStatePayload(), scalesObj);
+    }
     
     // T6: Disparo AUTOMÁTICO del Turbo en la dirección que apunta la exonave (o hacia el slot de fortaleza si ya se ancló)
     gameState.turboRequested = true;

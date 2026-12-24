@@ -49,6 +49,14 @@ interface WelcomePayload {
   pickups?: Array<Record<string, unknown>>;
   colorCycleDirection?: 'to-red' | 'to-blue';
   colorCycleAnchorCount?: number;
+  regionScales?: Record<string, number>;
+  entropyState?: {
+    decompressionMode: boolean;
+    decompressionOrigin: { x: number; y: number } | null;
+    contractionOrigin: { x: number; y: number } | null;
+    contractionBaseScale: number;
+    contractionRadiusOffset: number;
+  } | null;
 }
 
 declare global {
@@ -86,6 +94,14 @@ declare global {
         centralRegionTemplate?: Record<string, unknown> | null;
         destroyedBricks?: string[];
         extraBases?: Array<{ x: number; y: number }>;
+        regionScales?: Record<string, number>;
+        entropyState?: {
+          decompressionMode: boolean;
+          decompressionOrigin: { x: number; y: number } | null;
+          contractionOrigin: { x: number; y: number } | null;
+          contractionBaseScale: number;
+          contractionRadiusOffset: number;
+        } | null;
         colorCycleDirection?: 'to-red' | 'to-blue';
         colorCycleAnchorCount?: number;
       }) => Promise<WelcomePayload>;
@@ -151,6 +167,11 @@ function buildRoomLaunchHydration(
     }
   }
 
+  const entropy =
+    welcome.entropyState && typeof welcome.entropyState === 'object'
+      ? welcome.entropyState
+      : null;
+
   return {
     ...(base || {}),
     schemaVersion: 2,
@@ -164,6 +185,27 @@ function buildRoomLaunchHydration(
       welcome.damagedBricks && typeof welcome.damagedBricks === 'object'
         ? welcome.damagedBricks
         : {},
+    regionScales:
+      welcome.regionScales && typeof welcome.regionScales === 'object'
+        ? welcome.regionScales
+        : {},
+    decompressionMode: entropy ? Boolean(entropy.decompressionMode) : false,
+    decompressionOrigin:
+      entropy && entropy.decompressionOrigin
+        ? { x: Number(entropy.decompressionOrigin.x), y: Number(entropy.decompressionOrigin.y) }
+        : null,
+    contractionOrigin:
+      entropy && entropy.contractionOrigin
+        ? { x: Number(entropy.contractionOrigin.x), y: Number(entropy.contractionOrigin.y) }
+        : null,
+    contractionBaseScale:
+      entropy && Number.isFinite(Number(entropy.contractionBaseScale))
+        ? Math.min(1000, Math.max(0.4, Number(entropy.contractionBaseScale)))
+        : 1.0,
+    contractionRadiusOffset:
+      entropy && Number.isFinite(Number(entropy.contractionRadiusOffset))
+        ? Math.max(0, Math.floor(Number(entropy.contractionRadiusOffset)))
+        : 2,
     permanentStains,
     extraBases,
     enemies: Array.isArray(welcome.enemies) ? welcome.enemies : [],

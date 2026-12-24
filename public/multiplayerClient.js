@@ -77,6 +77,8 @@
         manualDisconnect: false,
         pendingJoinParams: null,
         exoBatchAnchors: [],
+        pendingRegionScales: {},
+        regionScaleFlushTimer: null,
     };
 
     function mapServerTimeToLocal(serverTime, localNow, updateOffset = true) {
@@ -430,6 +432,8 @@
                     centralRegionTemplate: joinPayload.centralRegionTemplate || null,
                     destroyedBricks: joinPayload.destroyedBricks,
                     extraBases: joinPayload.extraBases,
+                    regionScales: joinPayload.regionScales,
+                    entropyState: joinPayload.entropyState,
                     colorCycleDirection: joinPayload.colorCycleDirection,
                     colorCycleAnchorCount: joinPayload.colorCycleAnchorCount,
                 });
@@ -483,6 +487,11 @@
                         window.gameState.localPlayerId = state.playerId;
                         window.gameState.squadColor = state.color;
                         if (isReconnect) {
+                            if (typeof window.applyRemoteEntropyUpdated === 'function') {
+                                window.applyRemoteEntropyUpdated(msg.entropyState, msg.regionScales);
+                            } else if (msg.regionScales && typeof window.applyRemoteRegionScales === 'function') {
+                                window.applyRemoteRegionScales(msg.regionScales);
+                            }
                             if (msg.damagedBricks && typeof msg.damagedBricks === 'object' && typeof window.applyRemoteBrickDamaged === 'function') {
                                 Object.entries(msg.damagedBricks).forEach(([brickKey, health]) => {
                                     window.applyRemoteBrickDamaged({ brickKey, health, silentFx: true });
@@ -642,6 +651,20 @@
                 if (msg.type === 'base:created') {
                     if (msg.playerId !== state.playerId && typeof window.applyRemoteBaseCreated === 'function') {
                         window.applyRemoteBaseCreated(msg);
+                    }
+                    return;
+                }
+
+                if (msg.type === 'region:scales') {
+                    if (msg.playerId !== state.playerId && typeof window.applyRemoteRegionScales === 'function') {
+                        window.applyRemoteRegionScales(msg.scales);
+                    }
+                    return;
+                }
+
+                if (msg.type === 'entropy:updated') {
+                    if (msg.playerId !== state.playerId && typeof window.applyRemoteEntropyUpdated === 'function') {
+                        window.applyRemoteEntropyUpdated(msg.entropyState, msg.scales);
                     }
                     return;
                 }
@@ -862,6 +885,8 @@
                         centralRegionTemplate: options.centralRegionTemplate || null,
                         destroyedBricks: options.destroyedBricks,
                         extraBases: options.extraBases,
+                        regionScales: options.regionScales,
+                        entropyState: options.entropyState,
                         colorCycleDirection: options.colorCycleDirection,
                         colorCycleAnchorCount: options.colorCycleAnchorCount,
                     }),
@@ -883,6 +908,8 @@
                 centralRegionTemplate: options.centralRegionTemplate || null,
                 destroyedBricks: options.destroyedBricks,
                 extraBases: options.extraBases,
+                regionScales: options.regionScales,
+                entropyState: options.entropyState,
                 colorCycleDirection: options.colorCycleDirection,
                 colorCycleAnchorCount: options.colorCycleAnchorCount,
             });
@@ -966,6 +993,11 @@
             state.lastEnemiesSentAt = 0;
             state.pendingJoinParams = null;
             state.exoBatchAnchors = [];
+            state.pendingRegionScales = {};
+            if (state.regionScaleFlushTimer) {
+                clearTimeout(state.regionScaleFlushTimer);
+                state.regionScaleFlushTimer = null;
+            }
             if (typeof window.resetEnemySyncTimeline === 'function') {
                 window.resetEnemySyncTimeline();
             }
@@ -1085,8 +1117,58 @@
             });
         },
 
+        flushPendingRegionScales() {
+            if (state.regionScaleFlushTimer) {
+                clearTimeout(state.regionScaleFlushTimer);
+                state.regionScaleFlushTimer = null;
+            }
+            const scales = state.pendingRegionScales;
+            const keys = scales ? Object.keys(scales) : [];
+            if (keys.length === 0) return {};
+            state.pendingRegionScales = {};
+            if (this.isConnected()) {
+                sendRaw({
+                    type: 'region:scales',
+                    scales,
+                });
+            }
+            return scales;
+        },
+
+        sendRegionScale(regionKey, scale) {
+            if (!regionKey || !/^-?\d+,-?\d+$/.test(regionKey)) return;
+            const parsed = Number(scale);
+            if (!Number.isFinite(parsed)) return;
+            if (!this.isConnected()) return;
+            state.pendingRegionScales[regionKey] = Math.round(Math.min(1000, Math.max(0.4, parsed)) * 10000) / 10000;
+            if (!state.regionScaleFlushTimer) {
+                state.regionScaleFlushTimer = setTimeout(() => {
+                    this.flushPendingRegionScales();
+                }, 40);
+            }
+        },
+
+        sendEntropyState(entropyState, scales) {
+            if (!this.isConnected() || !entropyState || typeof entropyState !== 'object') return;
+            const flushed = this.flushPendingRegionScales();
+            const mergedScales = {
+                ...flushed,
+                ...(scales && typeof scales === 'object' ? scales : {}),
+            };
+            sendRaw({
+                type: 'entropy:update',
+                entropyState,
+                scales: Object.keys(mergedScales).length > 0 ? mergedScales : undefined,
+            });
+        },
+
         sendBaseCreated(payload) {
             if (!this.isConnected() || !payload) return;
+            const flushed = this.flushPendingRegionScales();
+            const mergedScales = {
+                ...flushed,
+                ...(payload.regionScales && typeof payload.regionScales === 'object' ? payload.regionScales : {}),
+            };
             sendRaw({
                 type: 'base:create',
                 x: payload.x,
@@ -1094,6 +1176,8 @@
                 defenseLevel: Number.isFinite(Number(payload.defenseLevel)) ? Math.max(0, Math.floor(Number(payload.defenseLevel))) : 0,
                 colorCycleDirection: payload.colorCycleDirection,
                 colorCycleAnchorCount: payload.colorCycleAnchorCount,
+                entropyState: payload.entropyState || undefined,
+                regionScales: Object.keys(mergedScales).length > 0 ? mergedScales : undefined,
             });
         },
 

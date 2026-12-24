@@ -4,6 +4,16 @@ const SOUND_SYSTEM = {
     buffers: {},
     soundUrls: {},
     loadingPromises: {},
+    urlLoadPromises: {},
+    decodedByUrl: {},
+    loadQueue: [],
+    activeLoadCount: 0,
+    maxConcurrentLoads: 4,
+    maxLoadRetries: 2,
+    retryBackoffMs: [250, 600],
+    retryCooldownMs: 5000,
+    failedRetryAfter: {},
+    lastMissingWarnAt: {},
     pendingPlays: {},
     masterGain: null,
 
@@ -57,41 +67,183 @@ const SOUND_SYSTEM = {
         }
     },
 
-    async load(name, url) {
+    resolveSoundUrl(rawUrl) {
+        if (!rawUrl || typeof rawUrl !== 'string') return '';
+        const trimmed = rawUrl.trim();
+        if (!trimmed) return '';
+        if (/^(?:https?:)?\/\//i.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
+            return encodeURI(trimmed);
+        }
+        const pathname = (typeof window !== 'undefined' && window.location && typeof window.location.pathname === 'string')
+            ? window.location.pathname
+            : '';
+        const isNestedPath = Boolean(pathname && pathname !== '/' && pathname !== '/index.html');
+        if (isNestedPath) {
+            return encodeURI('/' + trimmed.replace(/^\.?\//, ''));
+        }
+        return encodeURI(trimmed);
+    },
+
+    isRetryableLoadError(err) {
+        if (!err) return false;
+        if (err.retryable === true) return true;
+        return err.name === 'TypeError' || /failed to fetch|networkerror|load failed/i.test(String(err.message || ''));
+    },
+
+    waitLoadBackoff(delayMs) {
+        if (!delayMs || delayMs <= 0 || typeof setTimeout !== 'function') {
+            return Promise.resolve();
+        }
+        return new Promise((resolve) => setTimeout(resolve, delayMs));
+    },
+
+    enqueueLoadTask(fn, priority = 0) {
+        return new Promise((resolve, reject) => {
+            const task = { fn, priority, resolve, reject };
+            let inserted = false;
+            for (let i = 0; i < this.loadQueue.length; i++) {
+                if (priority > this.loadQueue[i].priority) {
+                    this.loadQueue.splice(i, 0, task);
+                    inserted = true;
+                    break;
+                }
+            }
+            if (!inserted) {
+                this.loadQueue.push(task);
+            }
+            this.drainLoadQueue();
+        });
+    },
+
+    drainLoadQueue() {
+        const limit = Math.max(1, this.maxConcurrentLoads || 4);
+        while (this.activeLoadCount < limit && this.loadQueue.length > 0) {
+            const task = this.loadQueue.shift();
+            this.activeLoadCount += 1;
+            Promise.resolve()
+                .then(task.fn)
+                .then(task.resolve, task.reject)
+                .finally(() => {
+                    this.activeLoadCount = Math.max(0, this.activeLoadCount - 1);
+                    this.drainLoadQueue();
+                });
+        }
+    },
+
+    async fetchAndDecodeUrl(encodedUrl, rawUrl) {
+        if (this.decodedByUrl[encodedUrl]) {
+            return this.decodedByUrl[encodedUrl];
+        }
+        if (this.urlLoadPromises[encodedUrl]) {
+            return this.urlLoadPromises[encodedUrl];
+        }
+
+        const isRelative = Boolean(
+            rawUrl &&
+            !/^(?:https?:)?\/\//i.test(rawUrl) &&
+            !rawUrl.startsWith('/') &&
+            !rawUrl.startsWith('data:') &&
+            !rawUrl.startsWith('blob:')
+        );
+        const rootFallbackUrl = isRelative ? encodeURI('/' + rawUrl.trim().replace(/^\.?\//, '')) : null;
+        const maxRetries = Math.max(0, this.maxLoadRetries || 0);
+
+        const promise = (async () => {
+            try {
+                let lastError = null;
+                let activeUrl = encodedUrl;
+                for (let attempt = 0; attempt <= maxRetries; attempt++) {
+                    try {
+                        const response = await fetch(activeUrl);
+                        if (!response.ok) {
+                            const httpErr = new Error(`HTTP ${response.status}`);
+                            httpErr.status = response.status;
+                            httpErr.retryable = response.status === 408 || response.status === 429 || response.status >= 500;
+                            if (response.status === 404 && rootFallbackUrl && activeUrl !== rootFallbackUrl) {
+                                activeUrl = rootFallbackUrl;
+                                httpErr.retryable = true;
+                            }
+                            throw httpErr;
+                        }
+                        const arrayBuffer = await response.arrayBuffer();
+                        const audioBuffer = await this.context.decodeAudioData(arrayBuffer);
+                        this.decodedByUrl[encodedUrl] = audioBuffer;
+                        if (activeUrl !== encodedUrl) {
+                            this.decodedByUrl[activeUrl] = audioBuffer;
+                        }
+                        return audioBuffer;
+                    } catch (err) {
+                        lastError = err;
+                        if (rootFallbackUrl && activeUrl !== rootFallbackUrl && this.isRetryableLoadError(err)) {
+                            activeUrl = rootFallbackUrl;
+                        }
+                        if (attempt >= maxRetries || !this.isRetryableLoadError(err)) {
+                            throw lastError;
+                        }
+                        const delays = Array.isArray(this.retryBackoffMs) ? this.retryBackoffMs : [250, 600];
+                        const delay = delays[Math.min(attempt, delays.length - 1)] || 250;
+                        await this.waitLoadBackoff(delay);
+                    }
+                }
+                throw lastError;
+            } finally {
+                delete this.urlLoadPromises[encodedUrl];
+            }
+        })();
+
+        this.urlLoadPromises[encodedUrl] = promise;
+        return promise;
+    },
+
+    load(name, url, options = null) {
         if (url) {
             this.soundUrls[name] = url;
         }
         if (this.buffers[name]) {
-            return this.buffers[name];
+            return Promise.resolve(this.buffers[name]);
         }
         if (this.loadingPromises[name]) {
             return this.loadingPromises[name];
         }
+        if (options && options.fromPlay && (this.failedRetryAfter[name] || 0) > Date.now()) {
+            return Promise.resolve(null);
+        }
         const targetUrl = url || this.soundUrls[name];
-        if (!targetUrl) return null;
+        if (!targetUrl) return Promise.resolve(null);
         if (!this.context) {
             this.init();
         }
-        if (!this.context) return null;
+        if (!this.context) return Promise.resolve(null);
 
-        const encodedUrl = encodeURI(targetUrl);
-        const promise = (async () => {
+        const encodedUrl = this.resolveSoundUrl(targetUrl);
+        if (this.decodedByUrl[encodedUrl]) {
+            this.buffers[name] = this.decodedByUrl[encodedUrl];
+            delete this.failedRetryAfter[name];
+            delete this.lastMissingWarnAt[name];
+            return Promise.resolve(this.buffers[name]);
+        }
+
+        const priority = typeof (this.priorities && this.priorities[name]) === 'number'
+            ? this.priorities[name]
+            : 0;
+
+        const promise = this.enqueueLoadTask(async () => {
             try {
-                const response = await fetch(encodedUrl);
-                if (!response.ok) {
-                    throw new Error(`HTTP ${response.status}`);
+                const audioBuffer = await this.fetchAndDecodeUrl(encodedUrl, targetUrl);
+                if (audioBuffer) {
+                    this.buffers[name] = audioBuffer;
+                    delete this.failedRetryAfter[name];
+                    delete this.lastMissingWarnAt[name];
                 }
-                const arrayBuffer = await response.arrayBuffer();
-                const audioBuffer = await this.context.decodeAudioData(arrayBuffer);
-                this.buffers[name] = audioBuffer;
-                return audioBuffer;
+                return audioBuffer || null;
             } catch (e) {
-                console.error(`Error cargando sonido ${name} (${targetUrl}):`, e);
+                this.failedRetryAfter[name] = Date.now() + (this.retryCooldownMs || 5000);
+                console.warn(`No se pudo cargar sonido ${name} (${encodedUrl}):`, e);
                 return null;
             } finally {
                 delete this.loadingPromises[name];
             }
-        })();
+        }, priority);
 
         this.loadingPromises[name] = promise;
         return promise;
@@ -99,8 +251,13 @@ const SOUND_SYSTEM = {
 
     ensureLoaded(soundsMap) {
         if (!soundsMap || typeof soundsMap !== 'object') return [];
+        const entries = Object.entries(soundsMap).sort(([nameA], [nameB]) => {
+            const pA = this.priorities && typeof this.priorities[nameA] === 'number' ? this.priorities[nameA] : 0;
+            const pB = this.priorities && typeof this.priorities[nameB] === 'number' ? this.priorities[nameB] : 0;
+            return pB - pA;
+        });
         const tasks = [];
-        Object.entries(soundsMap).forEach(([name, url]) => {
+        entries.forEach(([name, url]) => {
             this.soundUrls[name] = url;
             if (!this.buffers[name]) {
                 tasks.push(this.load(name, url));
@@ -230,10 +387,14 @@ const SOUND_SYSTEM = {
                 }
                 return null;
             }
-            if (this.soundUrls[name]) {
-                this.load(name, this.soundUrls[name]);
+            const nowMs = Date.now();
+            if (this.soundUrls[name] && (this.failedRetryAfter[name] || 0) <= nowMs) {
+                this.load(name, this.soundUrls[name], { fromPlay: true });
             }
-            console.warn(`Sonido no encontrado: ${name}`);
+            if ((this.lastMissingWarnAt[name] || 0) <= nowMs) {
+                this.lastMissingWarnAt[name] = nowMs + (this.retryCooldownMs || 5000);
+                console.warn(`Sonido no encontrado: ${name}`);
+            }
             return null;
         }
 

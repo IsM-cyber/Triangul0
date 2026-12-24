@@ -116,6 +116,13 @@ function getScaleFactorForRegion(regionX, regionY) {
     
     // Sellar la escala para esta región para siempre
     regionState.regionScales.set(regionKey, scale);
+    if (
+        typeof window !== 'undefined' &&
+        window.MULTIPLAYER_CLIENT &&
+        typeof window.MULTIPLAYER_CLIENT.sendRegionScale === 'function'
+    ) {
+        window.MULTIPLAYER_CLIENT.sendRegionScale(regionKey, scale);
+    }
     return scale;
 }
 
@@ -150,9 +157,9 @@ function createRegionContent(regionX, regionY) {
         regionY: regionY
     });
     
-    gameState.centralRegionTemplate.obstacles.forEach(obstacleTemplate => {
+    gameState.centralRegionTemplate.obstacles.forEach((obstacleTemplate, templateIndex) => {
         if (obstacleTemplate.isSlow) {
-            createScaledObstacleFromTemplate(obstacleTemplate, regionX, regionY, scaleFactor);
+            createScaledObstacleFromTemplate(obstacleTemplate, regionX, regionY, scaleFactor, templateIndex);
         }
     });
     
@@ -162,9 +169,9 @@ function createRegionContent(regionX, regionY) {
         }
     });
     
-    gameState.centralRegionTemplate.obstacles.forEach(obstacleTemplate => {
+    gameState.centralRegionTemplate.obstacles.forEach((obstacleTemplate, templateIndex) => {
         if (obstacleTemplate.isBlack) {
-            createScaledObstacleFromTemplate(obstacleTemplate, regionX, regionY, scaleFactor);
+            createScaledObstacleFromTemplate(obstacleTemplate, regionX, regionY, scaleFactor, templateIndex);
         }
     });
     
@@ -585,4 +592,55 @@ function getActiveEnemies() {
     _cachedActiveFrame = frameId;
     _cachedActiveEnemyCount = len;
     return _cachedActiveEnemies;
+}
+
+function reloadRegionObstacles(regionX, regionY) {
+    const regionKey = getRegionKey(regionX, regionY);
+    if (!regionState.loadedRegions.has(regionKey)) return;
+    if (typeof gameState === 'undefined' || !gameState) return;
+    const rawScaleFactor = getScaleFactorForRegion(regionX, regionY);
+    const scaleFactor = Math.min(3.5, Math.max(0.4, Number.isFinite(Number(rawScaleFactor)) ? Number(rawScaleFactor) : 1.0));
+
+    gameState.obstacles = (gameState.obstacles || []).filter((obstacle) => {
+        if (!obstacle) return false;
+        const obsRegionX = Number.isFinite(obstacle.regionX) ? obstacle.regionX : Math.floor(obstacle.x / REGION_WIDTH);
+        const obsRegionY = Number.isFinite(obstacle.regionY) ? obstacle.regionY : Math.floor(obstacle.y / REGION_HEIGHT);
+        if (obsRegionX === regionX && obsRegionY === regionY) {
+            if (typeof obstacleGrid !== 'undefined' && obstacleGrid && typeof obstacleGrid.removeObstacle === 'function') {
+                obstacleGrid.removeObstacle(obstacle);
+            }
+            if (obstacle.element && typeof worldContainer !== 'undefined' && worldContainer && worldContainer.contains(obstacle.element)) {
+                obstacle.element.remove();
+            }
+            return false;
+        }
+        return true;
+    });
+
+    if (
+        !gameState.centralRegionTemplate ||
+        !Array.isArray(gameState.centralRegionTemplate.obstacles) ||
+        gameState.centralRegionTemplate.obstacles.length === 0
+    ) {
+        return;
+    }
+
+    gameState.centralRegionTemplate.obstacles.forEach((obstacleTemplate, templateIndex) => {
+        if (obstacleTemplate.isSlow) {
+            createScaledObstacleFromTemplate(obstacleTemplate, regionX, regionY, scaleFactor, templateIndex);
+        }
+    });
+    gameState.centralRegionTemplate.obstacles.forEach((obstacleTemplate, wallIndex) => {
+        if (obstacleTemplate.isBrickWall) {
+            createBrickWallFromDefinition(obstacleTemplate, regionX, regionY, scaleFactor, wallIndex);
+        }
+    });
+    gameState.centralRegionTemplate.obstacles.forEach((obstacleTemplate, templateIndex) => {
+        if (obstacleTemplate.isBlack) {
+            createScaledObstacleFromTemplate(obstacleTemplate, regionX, regionY, scaleFactor, templateIndex);
+        }
+    });
+}
+if (typeof window !== 'undefined') {
+    window.reloadRegionObstacles = reloadRegionObstacles;
 }

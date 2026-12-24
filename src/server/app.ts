@@ -267,6 +267,14 @@ export function createApiApp(roomManager: RoomManager = new RoomManager()): expr
       colorCycleAnchorCount: Number.isFinite(Number(body.colorCycleAnchorCount))
         ? Number(body.colorCycleAnchorCount)
         : undefined,
+      regionScales:
+        body.regionScales && typeof body.regionScales === 'object'
+          ? (body.regionScales as Record<string, number>)
+          : undefined,
+      entropyState:
+        body.entropyState && typeof body.entropyState === 'object'
+          ? (body.entropyState as Record<string, unknown>)
+          : undefined,
     });
     res.status(201).json({ ok: true, room });
   });

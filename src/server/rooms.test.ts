@@ -714,3 +714,105 @@ test('Co-op syncs turret muzzle fx, corpse history on late join, and clears dead
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('room syncs regionScales, entropyState, and destroyed black/slow obstacle keys to late joiners after Black Turbo base creation', async () => {
+  const roomManager = new RoomManager();
+  const app = createApiApp(roomManager);
+  const server = http.createServer(app);
+  attachRoomWebSocketServer(server, roomManager);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const port = address.port;
+
+  const created = await fetch(`http://127.0.0.1:${port}/api/rooms`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      seed: 'SYNC-MAP-1',
+      regionScales: { '1,1': 1.0 },
+    }),
+  }).then((r) => r.json() as Promise<{ room: { code: string } }>);
+
+  const wsHost = new WebSocket(`ws://127.0.0.1:${port}/ws/room`);
+  const wsPeer = new WebSocket(`ws://127.0.0.1:${port}/ws/room`);
+  const wsLate = new WebSocket(`ws://127.0.0.1:${port}/ws/room`);
+
+  try {
+    await new Promise<void>((r) => wsHost.once('open', () => r()));
+    await new Promise<void>((r) => wsPeer.once('open', () => r()));
+    const qHost = createMessageQueue(wsHost);
+    const qPeer = createMessageQueue(wsPeer);
+
+    wsHost.send(JSON.stringify({ type: 'room:join', roomCode: created.room.code, name: 'Host', playerId: 'p_map_host' }));
+    const wHost = await qHost.next((m) => m.type === 'room:welcome');
+    assert.deepEqual(wHost.regionScales, { '1,1': 1.0 });
+    assert.equal((wHost.entropyState as { decompressionMode: boolean }).decompressionMode, false);
+
+    wsPeer.send(JSON.stringify({ type: 'room:join', roomCode: created.room.code, name: 'Peer', playerId: 'p_map_peer' }));
+    await qPeer.next((m) => m.type === 'room:welcome');
+
+    // Host seals a region scale and broadcasts it
+    wsHost.send(JSON.stringify({ type: 'region:scales', scales: { '2,1': 1.35, '5,4': 2.8 } }));
+    const peerScales = await qPeer.next((m) => m.type === 'region:scales');
+    assert.deepEqual(peerScales.scales, { '2,1': 1.35, '5,4': 2.8 });
+
+    // Peer submits a conflicting scale for already-sealed 5,4 -> server rejects overwrite and sends authoritative 2.8 back
+    wsPeer.send(JSON.stringify({ type: 'region:scales', scales: { '5,4': 0.9, '6,4': 2.2 } }));
+    const peerCorrection = await qPeer.next((m) => m.type === 'region:scales' && m.playerId === 'server');
+    assert.deepEqual(peerCorrection.scales, { '5,4': 2.8 });
+    const hostNewScale = await qHost.next((m) => m.type === 'region:scales');
+    assert.deepEqual(hostNewScale.scales, { '6,4': 2.2 });
+
+    // Host finishes Black Turbo: flips entropyState and destroys a black block (0) and slow zone (2) in region 5,4
+    const entropy = {
+      decompressionMode: true,
+      decompressionOrigin: { x: 3300, y: 2700 },
+      contractionOrigin: { x: 900, y: 900 },
+      contractionBaseScale: 2.8,
+      contractionRadiusOffset: 2,
+    };
+    wsHost.send(JSON.stringify({ type: 'entropy:update', entropyState: entropy, scales: { '5,5': 2.8 } }));
+    const peerEntropy = await qPeer.next((m) => m.type === 'entropy:updated');
+    assert.deepEqual(peerEntropy.entropyState, entropy);
+    assert.deepEqual(peerEntropy.scales, { '5,5': 2.8 });
+
+    wsHost.send(JSON.stringify({ type: 'brick:destroy', brickKey: '5,4:0:0' }));
+    wsHost.send(JSON.stringify({ type: 'brick:destroy', brickKey: '5,4:2:0' }));
+    await qPeer.next((m) => m.type === 'brick:destroyed' && m.brickKey === '5,4:0:0');
+    await qPeer.next((m) => m.type === 'brick:destroyed' && m.brickKey === '5,4:2:0');
+
+    // Host creates new base far away carrying entropyState + regionScales
+    wsHost.send(JSON.stringify({
+      type: 'base:create',
+      x: 3300,
+      y: 2700,
+      defenseLevel: 1,
+      entropyState: entropy,
+      regionScales: { '5,4': 1.1, '5,6': 2.5 },
+    }));
+    const peerBase = await qPeer.next((m) => m.type === 'base:created');
+    assert.equal(peerBase.x, 3300);
+    assert.equal(peerBase.y, 2700);
+    assert.deepEqual(peerBase.entropyState, entropy);
+    assert.deepEqual(peerBase.regionScales, { '5,6': 2.5 }); // 5,4 was already sealed at 2.8
+
+    // Late joiner opens room -> receives exact sealed scales, entropyState, extra base, and destroyed black/slow keys
+    await new Promise<void>((r) => (wsLate.readyState === WebSocket.OPEN ? r() : wsLate.once('open', () => r())));
+    const qLate = createMessageQueue(wsLate);
+    wsLate.send(JSON.stringify({ type: 'room:join', roomCode: created.room.code, name: 'LatePC', playerId: 'p_map_late' }));
+    const wLate = await qLate.next((m) => m.type === 'room:welcome');
+    assert.deepEqual(wLate.regionScales, { '1,1': 1.0, '2,1': 1.35, '5,4': 2.8, '6,4': 2.2, '5,5': 2.8, '5,6': 2.5 });
+    assert.deepEqual(wLate.entropyState, entropy);
+    assert.deepEqual(wLate.destroyedBricks, ['5,4:0:0', '5,4:2:0']);
+    assert.equal((wLate.extraBases as Array<{ x: number; y: number }>).length, 1);
+    assert.equal((wLate.extraBases as Array<{ x: number; y: number }>)[0].x, 3300);
+  } finally {
+    wsHost.close();
+    wsPeer.close();
+    wsLate.close();
+    roomManager.disposeAll();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+

@@ -8,6 +8,7 @@ import {
   buildExoShipFortressSlots,
   buildExoShipSquadPositions,
   compactEnemySnapshotForWire,
+  createInitialEntropyState,
   createShipWreckRecord,
   generateRoomCode,
   getSquadPlayerColor,
@@ -15,10 +16,12 @@ import {
   mergeDamagedBrickState,
   mergeDestroyedBrickKey,
   mergeEnemyDeltaList,
+  mergeRegionScalesIntoMap,
   mergeSharedExtraBase,
   normalizeEnemyId,
   normalizeRoomCode,
   sanitizeEnemySyncList,
+  sanitizeEntropyState,
   sanitizeExoSpawnInput,
   sanitizePickupSpawn,
   sanitizePlayerName,
@@ -27,6 +30,7 @@ import {
   type ExoFortressTarget,
   type RoomShipWreckRecord,
   type SanitizedPlayerState,
+  type SharedEntropyState,
   type SharedExtraBase,
   type SyncedAmmoPickup,
   type SyncedEnemySnapshot,
@@ -110,6 +114,8 @@ interface RoomRecord {
   exoBatchClaimers: Map<string, Set<string>>;
   colorCycleDirection: 'to-red' | 'to-blue';
   colorCycleAnchorCount: number;
+  regionScales: Map<string, number>;
+  entropyState: SharedEntropyState;
   players: Map<string, InternalRoomPlayer>;
   snapshotTimer: ReturnType<typeof setInterval> | null;
   lastSnapshotSentAt: number;
@@ -204,6 +210,8 @@ export class RoomManager {
     extraBases?: SharedExtraBase[];
     colorCycleDirection?: 'to-red' | 'to-blue';
     colorCycleAnchorCount?: number;
+    regionScales?: Record<string, number>;
+    entropyState?: unknown;
   } = {}): RoomSummary {
     const requested = normalizeRoomCode(options.roomCode);
     const existingCodes = new Set(this.rooms.keys());
@@ -229,6 +237,12 @@ export class RoomManager {
         mergeSharedExtraBase(extraBases, b);
       }
     }
+
+    const regionScales = new Map<string, number>();
+    if (options.regionScales && typeof options.regionScales === 'object') {
+      mergeRegionScalesIntoMap(regionScales, options.regionScales);
+    }
+    const entropyState = sanitizeEntropyState(options.entropyState) ?? createInitialEntropyState();
 
     const now = Date.now();
     const record: RoomRecord = {
@@ -258,6 +272,8 @@ export class RoomManager {
         Number.isFinite(options.colorCycleAnchorCount) && Number(options.colorCycleAnchorCount) >= 1
           ? Math.floor(Number(options.colorCycleAnchorCount))
           : 1,
+      regionScales,
+      entropyState,
       players: new Map(),
       snapshotTimer: null,
       lastSnapshotSentAt: 0,
@@ -446,6 +462,8 @@ export class RoomManager {
       extraBases?: SharedExtraBase[];
       colorCycleDirection?: 'to-red' | 'to-blue';
       colorCycleAnchorCount?: number;
+      regionScales?: Record<string, number>;
+      entropyState?: unknown;
     },
   ): { room: RoomRecord; player: InternalRoomPlayer } | { error: string; code: string } {
     let code = normalizeRoomCode(params.roomCode);
@@ -461,6 +479,8 @@ export class RoomManager {
           extraBases: params.extraBases,
           colorCycleDirection: params.colorCycleDirection,
           colorCycleAnchorCount: params.colorCycleAnchorCount,
+          regionScales: params.regionScales,
+          entropyState: params.entropyState,
         });
         code = created.code;
         room = this.rooms.get(code);
@@ -558,6 +578,8 @@ export class RoomManager {
       exoBatchAnchors: Array.from(room.exoBatchAnchors.values()).slice(-6),
       colorCycleDirection: room.colorCycleDirection,
       colorCycleAnchorCount: room.colorCycleAnchorCount,
+      regionScales: Object.fromEntries(room.regionScales),
+      entropyState: room.entropyState,
       serverTime: Date.now(),
       players: Array.from(room.players.values())
         .filter((p) => p.connected)
@@ -745,6 +767,11 @@ export class RoomManager {
         } else {
           room.colorCycleAnchorCount += 1;
         }
+        const addedScales = mergeRegionScalesIntoMap(room.regionScales, msg.regionScales);
+        const nextEntropy = sanitizeEntropyState(msg.entropyState);
+        if (nextEntropy) {
+          room.entropyState = nextEntropy;
+        }
         this.broadcastToRoom(
           room,
           {
@@ -755,6 +782,64 @@ export class RoomManager {
             defenseLevel: merged.defenseLevel ?? 0,
             colorCycleDirection: room.colorCycleDirection,
             colorCycleAnchorCount: room.colorCycleAnchorCount,
+            entropyState: nextEntropy ?? room.entropyState,
+            regionScales: addedScales.length > 0 ? Object.fromEntries(addedScales) : undefined,
+          },
+          player.id,
+        );
+        break;
+      }
+
+      case 'region:scales': {
+        const added = mergeRegionScalesIntoMap(room.regionScales, msg.scales);
+        if (msg.scales && typeof msg.scales === 'object' && !Array.isArray(msg.scales)) {
+          const authoritative: Record<string, number> = {};
+          for (const [k, raw] of Object.entries(msg.scales as Record<string, unknown>)) {
+            const sealed = room.regionScales.get(k);
+            const submitted = Number(raw);
+            if (sealed !== undefined && Number.isFinite(submitted) && Math.abs(sealed - submitted) > 0.001) {
+              authoritative[k] = sealed;
+            }
+          }
+          if (
+            Object.keys(authoritative).length > 0 &&
+            player.socket &&
+            player.socket.readyState === WebSocket.OPEN
+          ) {
+            player.socket.send(
+              JSON.stringify({
+                type: 'region:scales',
+                playerId: 'server',
+                scales: authoritative,
+              }),
+            );
+          }
+        }
+        if (added.length === 0) return;
+        this.broadcastToRoom(
+          room,
+          {
+            type: 'region:scales',
+            playerId: player.id,
+            scales: Object.fromEntries(added),
+          },
+          player.id,
+        );
+        break;
+      }
+
+      case 'entropy:update': {
+        const nextEntropy = sanitizeEntropyState(msg.entropyState);
+        if (!nextEntropy) return;
+        room.entropyState = nextEntropy;
+        const added = mergeRegionScalesIntoMap(room.regionScales, msg.scales);
+        this.broadcastToRoom(
+          room,
+          {
+            type: 'entropy:updated',
+            playerId: player.id,
+            entropyState: nextEntropy,
+            scales: added.length > 0 ? Object.fromEntries(added) : undefined,
           },
           player.id,
         );
@@ -1309,6 +1394,14 @@ export function attachRoomWebSocketServer(
           colorCycleAnchorCount: Number.isFinite(Number(record.colorCycleAnchorCount))
             ? Number(record.colorCycleAnchorCount)
             : undefined,
+          regionScales:
+            record.regionScales && typeof record.regionScales === 'object'
+              ? (record.regionScales as Record<string, number>)
+              : undefined,
+          entropyState:
+            record.entropyState && typeof record.entropyState === 'object'
+              ? (record.entropyState as Record<string, unknown>)
+              : undefined,
         });
         return;
       }
